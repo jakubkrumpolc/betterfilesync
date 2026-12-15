@@ -32,6 +32,7 @@ pub trait Fs: Send + Sync {
     /// Creates `tmp` (it must not exist) and copies `src` into it in 4 MiB
     /// chunks. `on_bytes(chunk_len)` returning false stops with `Interrupted`.
     /// Then sets the modification time from `src` and syncs to disk.
+    /// `Interrupted` means only that stop: interrupted reads and writes are retried.
     fn copy_to_tmp(
         &self,
         src: &Path,
@@ -78,10 +79,13 @@ impl Fs for RealFs {
             .open(long_path(tmp))?;
         let mut buf = vec![0u8; CHUNK];
         loop {
-            let n = input.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
+            let n = match input.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            // write_all retries `Interrupted` itself.
             out.write_all(&buf[..n])?;
             if !on_bytes(n as u64) {
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "copy stopped"));

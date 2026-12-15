@@ -1,5 +1,8 @@
 #![allow(dead_code)]
 
+pub mod fakes;
+pub mod run;
+
 use filesync_engine::excludes::Excludes;
 use filesync_engine::paths::{Key, RelPath};
 use filesync_engine::scan::{Tree, scan};

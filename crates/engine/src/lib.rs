@@ -1,5 +1,6 @@
 pub mod compare;
 pub mod excludes;
+pub mod exec;
 pub mod fs;
 pub mod guards;
 pub mod model;
