@@ -11,7 +11,7 @@ use crate::platform::classify;
 use crate::restore::RestoreBin;
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -153,8 +153,7 @@ pub struct DoneCounts {
     /// Files and folders moved into the restore folder.
     pub removed: u64,
     pub renamed: u64,
-    /// Ops skipped for a problem. A folder kept because it still holds
-    /// something (an excluded file, say) is not counted.
+    /// Ops skipped for a problem, as in [`RunReport::problems`].
     pub skipped: u64,
 }
 
@@ -188,26 +187,47 @@ impl RunReport {
                 ) => c.replaced += 1,
                 (OpOutcome::Done, OpKind::Remove { .. }) => c.removed += 1,
                 (OpOutcome::Done, OpKind::Rename { .. }) => c.renamed += 1,
-                (OpOutcome::Skipped { kind, .. }, _) if *kind != ProblemKind::NotEmpty => {
-                    c.skipped += 1
-                }
                 _ => {}
             }
         }
+        c.skipped = self.reported_skips(plan).count() as u64;
         c
     }
 
-    /// The skipped ops' paths and reasons, in plan order, without `NotEmpty`.
+    /// The skipped ops' paths and reasons, in plan order. A `NotEmpty` skip
+    /// is left out unless it held back later ops of its item.
     pub fn problems(&self, plan: &Plan) -> Vec<(RelPath, ProblemKind, String)> {
+        self.reported_skips(plan)
+            .map(|(op, kind, detail)| (op_path(&op.kind).clone(), kind, detail.to_string()))
+            .collect()
+    }
+
+    /// Every skip except a `NotEmpty` that held nothing back: a folder kept
+    /// only because it still holds something, such as files that are always
+    /// left out. One that held back later ops of its item (some later op with
+    /// the same key ended `NotRun`, ruling R9) is a problem.
+    fn reported_skips<'p>(
+        &'p self,
+        plan: &'p Plan,
+    ) -> impl Iterator<Item = (&'p Op, ProblemKind, &'p str)> {
+        // Ops are in id order, so each key ends up with its last `NotRun` id.
+        let last_not_run: HashMap<&Key, usize> = plan
+            .ops
+            .iter()
+            .filter(|op| self.outcomes[op.id] == OpOutcome::NotRun)
+            .map(|op| (&op.key, op.id))
+            .collect();
         plan.ops
             .iter()
-            .filter_map(|op| match &self.outcomes[op.id] {
-                OpOutcome::Skipped { kind, detail } if *kind != ProblemKind::NotEmpty => {
-                    Some((op_path(&op.kind).clone(), *kind, detail.clone()))
+            .filter_map(move |op| match &self.outcomes[op.id] {
+                OpOutcome::Skipped { kind, detail }
+                    if *kind != ProblemKind::NotEmpty
+                        || last_not_run.get(&op.key).is_some_and(|&j| j > op.id) =>
+                {
+                    Some((op, *kind, detail.as_str()))
                 }
                 _ => None,
             })
-            .collect()
     }
 }
 
@@ -233,6 +253,8 @@ pub fn execute(
         roots,
         fs,
         bins,
+        // Ops are in id order, so each key ends up with its last op's id.
+        last_op: plan.ops.iter().map(|op| (&op.key, op.id)).collect(),
         failed: FailedItems::default(),
     };
     sink.emit(Event::Started {
@@ -287,8 +309,21 @@ struct Ctx<'a> {
     roots: &'a PerSide<PathBuf>,
     fs: &'a dyn Fs,
     bins: &'a PerSide<RestoreBin>,
+    /// The id of each item's last op.
+    last_op: HashMap<&'a Key, usize>,
     failed: FailedItems,
 }
+
+impl Ctx<'_> {
+    /// Whether ops of `op`'s item come after it in the plan.
+    fn has_later_ops(&self, op: &Op) -> bool {
+        self.last_op.get(&op.key).is_some_and(|&last| last > op.id)
+    }
+}
+
+/// The detail of a `NotEmpty` skip that holds back the rest of its item.
+const NOT_EMPTY_HOLDS_BACK: &str = "the folder still holds files, such as ones that are always left out, \
+     so the file could not be put in its place";
 
 /// The keys of items with a skipped op (ruling R9). Behind a mutex, so copy
 /// workers can share it; it is checked when an op is dispatched.
@@ -313,7 +348,8 @@ impl FailedItems {
 
 /// Runs one op with its `OpStarted` and `OpFinished` events. An op whose item
 /// already has a skipped op is held back: no events, no filesystem calls,
-/// `NotRun` (ruling R9).
+/// `NotRun` (ruling R9). A `NotEmpty` skip that holds back the rest of its
+/// item gets a detail saying why, since it is then reported as a problem.
 fn dispatch(
     ctx: &Ctx,
     op: &Op,
@@ -327,8 +363,11 @@ fn dispatch(
         op: op.id,
         path: op_path(&op.kind).clone(),
     });
-    let outcome = run_op(ctx, op, on_bytes);
-    if matches!(outcome, OpOutcome::Skipped { .. }) {
+    let mut outcome = run_op(ctx, op, on_bytes);
+    if let OpOutcome::Skipped { kind, detail } = &mut outcome {
+        if *kind == ProblemKind::NotEmpty && ctx.has_later_ops(op) {
+            *detail = NOT_EMPTY_HOLDS_BACK.to_string();
+        }
         ctx.failed.insert(&op.key);
     }
     sink.emit(Event::OpFinished {

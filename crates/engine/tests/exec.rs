@@ -417,3 +417,59 @@ fn problems_leave_out_folders_kept_for_excluded_files() {
     );
     assert!(rep.restore_dirs.left.is_none() && !l.path().join(".filesync-restore").exists());
 }
+#[test]
+fn a_folder_kept_for_left_out_files_that_holds_back_a_copy_is_reported() {
+    // Ruling R9 (a): this NotEmpty held back the item's copy, so it is a problem.
+    let (l, r) = dirs();
+    write_file(l.path(), "x", b"file", T0);
+    write_file(r.path(), "x/Thumbs.db", b"t", T0);
+    let (_, plan) = plan_for(
+        l.path(),
+        r.path(),
+        Mode::Mirror,
+        &Selection::default(),
+        None,
+    );
+    let lines: Vec<String> = plan.ops.iter().map(|o| o.kind.to_string()).collect();
+    assert_eq!(lines, ["remove R x/", "copy L->R x"]);
+    let rep = exec(
+        l.path(),
+        r.path(),
+        &plan,
+        &RealFs,
+        &ExecOptions::default(),
+        &Control::default(),
+        &NullSink,
+    );
+    assert!(matches!(
+        &rep.outcomes[0],
+        OpOutcome::Skipped {
+            kind: ProblemKind::NotEmpty,
+            ..
+        }
+    ));
+    assert_eq!(rep.outcomes[1], OpOutcome::NotRun);
+    let problems = rep.problems(&plan);
+    assert_eq!(
+        problems
+            .iter()
+            .map(|(p, k, _)| (p.clone(), *k))
+            .collect::<Vec<_>>(),
+        [(RelPath::new("x"), ProblemKind::NotEmpty)]
+    );
+    assert!(
+        problems[0].2.contains("always left out"),
+        "{}",
+        problems[0].2
+    );
+    assert_eq!(
+        rep.counts(&plan),
+        DoneCounts {
+            skipped: 1,
+            ..DoneCounts::default()
+        }
+    );
+    assert_eq!(read(r.path(), "x/Thumbs.db"), b"t");
+    assert_eq!(read(l.path(), "x"), b"file");
+    assert!(!l.path().join(".filesync-restore").exists());
+}
