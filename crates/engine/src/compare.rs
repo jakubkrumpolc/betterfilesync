@@ -41,7 +41,7 @@ pub enum Action {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ConflictKind {
     BothNew,
     BothChanged,
@@ -333,6 +333,18 @@ mod tests {
     fn row_at(mode: Mode, l: Spec, r: Spec, s: Option<Spec>, path: &str) -> (Action, Option<Note>) {
         let st = s.map(state_of);
         act(&compare(mode, tree(l), tree(r), st.as_ref()), path)
+    }
+    #[test]
+    fn struct_variant_fields_serialize_in_camel_case() {
+        let k = ConflictKind::ChangedAndDeleted {
+            deleted_on: Side::Right,
+        };
+        let json = serde_json::to_value(k).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "changedAndDeleted": { "deletedOn": "right" } })
+        );
+        assert_eq!(serde_json::from_value::<ConflictKind>(json).unwrap(), k);
     }
     #[test]
     fn mirror_table() {

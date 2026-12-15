@@ -255,6 +255,53 @@ fn keep_both_leaves_both_versions_on_both_sides() {
         );
     }
 }
+#[cfg(windows)]
+#[test]
+fn a_skipped_op_stops_the_later_ops_of_its_item() {
+    // Ruling R9, with the keep-both rename failing on a locked file.
+    let (l, r) = dirs();
+    write_file(l.path(), "a.txt", b"left", T0 + 100);
+    write_file(r.path(), "a.txt", b"right", T0 + 200);
+    let mut sel = Selection::default();
+    sel.resolutions.insert(key("a.txt"), Resolution::KeepBoth);
+    let (_, plan) = plan_for(l.path(), r.path(), Mode::TwoWay, &sel, None);
+    assert!(
+        matches!(
+            plan.ops[0].kind,
+            filesync_engine::plan::OpKind::Rename { .. }
+        ) && plan.ops.len() == 3
+    );
+    let lock = lock_file(&r.path().join("a.txt"));
+    let rec = Recorder::default();
+    let rep = exec(
+        l.path(),
+        r.path(),
+        &plan,
+        &RealFs,
+        &ExecOptions::default(),
+        &Control::default(),
+        &rec,
+    );
+    drop(lock);
+    assert!(matches!(
+        &rep.outcomes[0],
+        OpOutcome::Skipped {
+            kind: ProblemKind::InUse,
+            ..
+        }
+    ));
+    assert_eq!(rep.outcomes[1..], [OpOutcome::NotRun, OpOutcome::NotRun]);
+    assert_eq!(rec.count(|e| matches!(e, Event::OpStarted { .. })), 1);
+    assert_eq!(
+        (read(l.path(), "a.txt"), read(r.path(), "a.txt")),
+        (b"left".to_vec(), b"right".to_vec())
+    );
+    // Nothing was stashed, so neither side has a restore folder at all.
+    for d in [l.path(), r.path()] {
+        assert!(!d.join(".filesync-restore").exists());
+    }
+    assert_eq!(rep.problems(&plan).len(), 1);
+}
 #[test]
 fn target_appearing_after_compare_is_stashed_not_overwritten() {
     let (l, r) = dirs();

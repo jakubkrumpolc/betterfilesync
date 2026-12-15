@@ -1,18 +1,20 @@
 //! Runs a [`Plan`] against the two folders. Every copy follows spec 6.4: it is
 //! written to a temporary file and verified, the old version moves into the
 //! restore folder, and only then is the copy renamed into place. Nothing is
-//! overwritten or deleted outright, and one op's problem never stops the rest.
+//! overwritten or deleted outright, and one item's problem never stops another's.
 
 use crate::fs::{Fs, ProblemKind, tmp_name};
 use crate::model::{Kind, Meta, PerSide, Side, TIME_TOLERANCE_NS};
-use crate::paths::RelPath;
+use crate::paths::{Key, RelPath};
 use crate::plan::{Op, OpKind, Plan};
 use crate::platform::classify;
 use crate::restore::RestoreBin;
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -124,7 +126,8 @@ pub enum OpOutcome {
         kind: ProblemKind,
         detail: String,
     },
-    /// The run ended before the op started.
+    /// The op never started: the run ended first, or an earlier op of the
+    /// same item was skipped (see [`execute`]).
     NotRun,
 }
 
@@ -210,6 +213,12 @@ impl RunReport {
 
 /// Runs the plan's ops in order, one at a time. `bins` must have the same
 /// roots as `roots`.
+///
+/// The ops of one comparison item (same `Op::key`) depend on each other
+/// (ruling R9). Once one of them is skipped, the item's later ops end
+/// `NotRun`: they send no events and don't touch the filesystem, so the
+/// skipped op's problem is the item's only one. For example, when a keep-both
+/// rename fails, neither copy runs.
 pub fn execute(
     plan: &Plan,
     roots: &PerSide<PathBuf>,
@@ -220,7 +229,12 @@ pub fn execute(
     sink: &dyn EventSink,
 ) -> RunReport {
     let started = Local::now();
-    let ctx = Ctx { roots, fs, bins };
+    let ctx = Ctx {
+        roots,
+        fs,
+        bins,
+        failed: FailedItems::default(),
+    };
     sink.emit(Event::Started {
         ops: plan.ops.len(),
         bytes_total: plan.bytes_total,
@@ -228,20 +242,11 @@ pub fn execute(
     let mut outcomes = vec![OpOutcome::NotRun; plan.ops.len()];
     let mut done = 0u64;
     for op in &plan.ops {
-        sink.emit(Event::OpStarted {
-            op: op.id,
-            path: op_path(&op.kind).clone(),
-        });
-        let outcome = run_op(&ctx, op, &mut |n| {
+        outcomes[op.id] = dispatch(&ctx, op, sink, &mut |n| {
             done += n;
             sink.emit(Event::Bytes { done });
             true
         });
-        sink.emit(Event::OpFinished {
-            op: op.id,
-            outcome: outcome.clone(),
-        });
-        outcomes[op.id] = outcome;
     }
     let end = RunEnd::Completed;
     sink.emit(Event::Finished { end });
@@ -282,6 +287,55 @@ struct Ctx<'a> {
     roots: &'a PerSide<PathBuf>,
     fs: &'a dyn Fs,
     bins: &'a PerSide<RestoreBin>,
+    failed: FailedItems,
+}
+
+/// The keys of items with a skipped op (ruling R9). Behind a mutex, so copy
+/// workers can share it; it is checked when an op is dispatched.
+#[derive(Default)]
+struct FailedItems(Mutex<HashSet<Key>>);
+
+impl FailedItems {
+    fn contains(&self, key: &Key) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(key)
+    }
+
+    fn insert(&self, key: &Key) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone());
+    }
+}
+
+/// Runs one op with its `OpStarted` and `OpFinished` events. An op whose item
+/// already has a skipped op is held back: no events, no filesystem calls,
+/// `NotRun` (ruling R9).
+fn dispatch(
+    ctx: &Ctx,
+    op: &Op,
+    sink: &dyn EventSink,
+    on_bytes: &mut dyn FnMut(u64) -> bool,
+) -> OpOutcome {
+    if ctx.failed.contains(&op.key) {
+        return OpOutcome::NotRun;
+    }
+    sink.emit(Event::OpStarted {
+        op: op.id,
+        path: op_path(&op.kind).clone(),
+    });
+    let outcome = run_op(ctx, op, on_bytes);
+    if matches!(outcome, OpOutcome::Skipped { .. }) {
+        ctx.failed.insert(&op.key);
+    }
+    sink.emit(Event::OpFinished {
+        op: op.id,
+        outcome: outcome.clone(),
+    });
+    outcome
 }
 
 /// Why an op was skipped.
@@ -356,7 +410,8 @@ fn remove(ctx: &Ctx, side: Side, path: &RelPath) -> Result<(), Skip> {
 /// 7. rename the temporary file into place;
 /// 8. set the read-only and hidden attributes.
 ///
-/// Every failure from step 3 to step 7 removes the temporary file.
+/// Every failure from step 3 to step 7 removes the temporary file, except
+/// when step 3 finds its name already taken (ruling R10).
 fn copy(
     ctx: &Ctx,
     from: Side,
@@ -373,8 +428,7 @@ fn copy(
     fs.create_dir_all(parent)?;
     let tmp = parent.join(tmp_name());
     if let Err(e) = fs.copy_to_tmp(&src, &tmp, on_bytes) {
-        // `AlreadyExists` means the name was taken before this copy began, so
-        // the file there is not this copy's to remove.
+        // R10: `AlreadyExists` means the name was already taken, so that file isn't ours.
         if e.kind() != io::ErrorKind::AlreadyExists {
             discard(fs, &tmp);
         }
