@@ -124,7 +124,10 @@ fn parse_run_time(name: &str) -> Option<DateTime<Local>> {
 
 /// Deletes the restore folder's own run folders that are more than
 /// [`RETENTION_DAYS`] old. This is the one place anything is deleted outright.
-/// Folders whose names don't parse are left alone. Returns how many went.
+/// Folders whose names don't parse are left alone. A run folder that can't be
+/// read or deleted is skipped and the rest still go; it is tried again next
+/// time. Returns how many went. Fails only when the restore folder itself
+/// can't be listed.
 pub fn purge_expired(root: &Path, now: DateTime<Local>) -> io::Result<u32> {
     let bin = long_path(root).join(RESTORE_DIR);
     let entries = match std::fs::read_dir(&bin) {
@@ -133,9 +136,8 @@ pub fn purge_expired(root: &Path, now: DateTime<Local>) -> io::Result<u32> {
         Err(e) => return Err(e),
     };
     let mut deleted = 0;
-    for entry in entries {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
         let Some(made) = parse_run_time(&entry.file_name().to_string_lossy()) else {
@@ -144,8 +146,9 @@ pub fn purge_expired(root: &Path, now: DateTime<Local>) -> io::Result<u32> {
         if now - made > Duration::days(RETENTION_DAYS) {
             let dir = entry.path();
             clear_readonly(&dir);
-            std::fs::remove_dir_all(&dir)?;
-            deleted += 1;
+            if std::fs::remove_dir_all(&dir).is_ok() {
+                deleted += 1;
+            }
         }
     }
     Ok(deleted)

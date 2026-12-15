@@ -182,12 +182,15 @@ pub fn next_state(
             if all_done {
                 completed_entry(item, sel.effective_action(item))
             } else if cmp.mode == Mode::Update
-                && ops
-                    .iter()
-                    .any(|&id| matches!(plan.ops[id].kind, OpKind::Copy { .. }))
+                && ops.iter().any(|&id| {
+                    matches!(plan.ops[id].kind, OpKind::Copy { .. })
+                        && matches!(report.outcomes[id], OpOutcome::Skipped { .. })
+                })
             {
-                // A failed replace may have left the destination without the
-                // file. Keeping the old entry would read that as a deletion.
+                // A skipped replace may have left the destination without the
+                // file. Keeping the old entry would read that as a deletion
+                // (R11). A copy that ended `NotRun` moved nothing, so its
+                // entry stays (R11a).
                 None
             } else {
                 keep_old()
@@ -333,6 +336,23 @@ mod tests {
             skipped,
         );
         assert!(!next.entries.contains_key(&key("a")));
+    }
+    #[test]
+    fn update_keeps_the_entry_of_a_copy_that_did_not_run() {
+        // R11a: a copy that ended NotRun (cancel, full disk, held back) moved
+        // nothing, so the deletion on the right is still remembered.
+        let st = state_of(&[("a", 1, 100)]);
+        let mut sel = Selection::default();
+        sel.opted_in.insert(key("a"));
+        let next = run(Mode::Update, &[("a", 1, 100)], &[], Some(&st), &sel, |_| {
+            OpOutcome::NotRun
+        });
+        assert_eq!(next.entries[&key("a")].left, m(1, 100));
+        let again = compare(Mode::Update, tree(&[("a", 1, 100)]), tree(&[]), Some(&next));
+        assert_eq!(
+            act(&again, "a"),
+            (Action::Nothing, Some(Note::DeletedOnRight))
+        );
     }
     #[test]
     fn left_out_and_conflicting_keys_keep_old_entries() {

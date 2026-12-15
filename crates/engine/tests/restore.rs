@@ -88,6 +88,24 @@ fn purge_deletes_only_run_folders_older_than_30_days() {
     assert_eq!(left, ["2026-11-15 10-00-01", "my notes"]);
 }
 
+#[cfg(windows)]
+#[test]
+fn purge_continues_past_a_run_folder_it_cannot_delete() {
+    let d = tempfile::tempdir().unwrap();
+    for name in ["2026-11-01 10-00-00", "2026-11-02 10-00-00"] {
+        write_file(d.path(), &format!(".filesync-restore/{name}/f"), b"x", T0);
+    }
+    // An open file can't be deleted, so the first run folder can't go.
+    let _open = lock_file(&d.path().join(".filesync-restore/2026-11-01 10-00-00/f"));
+    assert_eq!(
+        purge_expired(d.path(), at(2026, 12, 15, 10, 0, 0)).unwrap(),
+        1
+    );
+    let bin = d.path().join(".filesync-restore");
+    assert!(bin.join("2026-11-01 10-00-00").exists());
+    assert!(!bin.join("2026-11-02 10-00-00").exists());
+}
+
 #[test]
 fn concurrent_stashes_share_one_run_folder() {
     let d = tempfile::tempdir().unwrap();
