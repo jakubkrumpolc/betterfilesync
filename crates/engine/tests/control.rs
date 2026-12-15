@@ -7,7 +7,7 @@ use filesync_engine::selection::{Resolution, Selection};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use support::fakes::{Fault, FaultyFs, HookFs, SlowFs};
+use support::fakes::{Fault, FaultyFs, HookFs, SlowFs, UnpluggedFs};
 use support::run::*;
 use support::*;
 use tempfile::TempDir;
@@ -47,15 +47,15 @@ fn wait_for(rec: &Recorder, pred: impl Fn(&Event) -> bool) {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
-/// A recorder that reconnects `fs` 200 ms after each `ConnectionLost`.
-fn reconnecting(fs: &Arc<FaultyFs>) -> Recorder {
-    let fs = fs.clone();
+/// A recorder that calls `reconnect` 200 ms after each `ConnectionLost`.
+fn reconnecting(reconnect: impl Fn() + Send + Sync + 'static) -> Recorder {
+    let reconnect = Arc::new(reconnect);
     Recorder::with_hook(move |e| {
         if matches!(e, Event::ConnectionLost { .. }) {
-            let f = fs.clone();
+            let f = reconnect.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(200));
-                f.reconnect()
+                f()
             });
         }
     })
@@ -339,7 +339,8 @@ fn bytes_never_go_back_or_past_the_total_when_copies_are_retried() {
             None,
         );
         let fs = Arc::new(FaultyFs::new(fail_at, Fault::Drop));
-        let rec = reconnecting(&fs);
+        let fs2 = fs.clone();
+        let rec = reconnecting(move || fs2.reconnect());
         let rep = exec(
             l.path(),
             r.path(),
@@ -565,7 +566,8 @@ fn a_copy_already_in_place_before_the_drop_only_sets_its_attributes() {
         None,
     );
     let fs = Arc::new(FaultyFs::new(7, Fault::Drop));
-    let rec = reconnecting(&fs);
+    let fs2 = fs.clone();
+    let rec = reconnecting(move || fs2.reconnect());
     let rep = exec(
         l.path(),
         r.path(),
@@ -583,4 +585,148 @@ fn a_copy_already_in_place_before_the_drop_only_sets_its_attributes() {
     // The copy already in place was not moved into the restore folder.
     assert!(!r.path().join(".filesync-restore").exists());
     assert!(tmp_files(r.path()).is_empty());
+}
+#[test]
+fn an_unplugged_source_is_waited_for_not_reported_as_changed() {
+    // Ruling R13: on an unplugged drive every file looks missing. With one
+    // worker, call 8 is the second copy's step-1 stat and call 11 its
+    // step-4 stat; with four, the drive goes wherever call 12 falls.
+    for (parallel, fail_at) in [(1, 8), (1, 11), (4, 12)] {
+        let (l, r) = twenty_files();
+        let (_, plan) = plan_for(
+            l.path(),
+            r.path(),
+            Mode::Mirror,
+            &Selection::default(),
+            None,
+        );
+        let fs = Arc::new(UnpluggedFs::new(l.path(), fail_at));
+        let fs2 = fs.clone();
+        let rec = reconnecting(move || fs2.reconnect());
+        let rep = exec(
+            l.path(),
+            r.path(),
+            &plan,
+            &*fs,
+            &opts(parallel),
+            &Control::default(),
+            &rec,
+        );
+        assert!(
+            rec.position(|e| *e == Event::ConnectionLost { side: Side::Left })
+                < rec.position(|e| *e == Event::ConnectionBack { side: Side::Left })
+        );
+        assert_eq!(rep.end, RunEnd::Completed);
+        assert!(
+            rep.outcomes.iter().all(|o| *o == OpOutcome::Done),
+            "{parallel} workers, drive gone at call {fail_at}: {:?}",
+            rep.outcomes
+        );
+        for i in 0..20 {
+            assert_eq!(
+                read(r.path(), &format!("f{i:02}")),
+                format!("content {i}").as_bytes()
+            );
+        }
+    }
+}
+#[test]
+fn a_remove_on_an_unplugged_target_waits_and_then_stashes() {
+    // Ruling R13: a Remove whose target looks missing is not done while the
+    // target's folder is unreachable.
+    let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write_file(r.path(), "old.txt", b"old", T0);
+    let (_, plan) = plan_for(
+        l.path(),
+        r.path(),
+        Mode::Mirror,
+        &Selection::default(),
+        None,
+    );
+    let lines: Vec<String> = plan.ops.iter().map(|o| o.kind.to_string()).collect();
+    assert_eq!(lines, ["remove R old.txt"]);
+    let fs = Arc::new(UnpluggedFs::new(r.path(), 0));
+    let fs2 = fs.clone();
+    let rec = reconnecting(move || fs2.reconnect());
+    let rep = exec(
+        l.path(),
+        r.path(),
+        &plan,
+        &*fs,
+        &opts(1),
+        &Control::default(),
+        &rec,
+    );
+    let finished = rec.position(|e| matches!(e, Event::OpFinished { op: 0, .. }));
+    assert!(rec.position(|e| *e == Event::ConnectionLost { side: Side::Right }) < finished);
+    assert!(rec.position(|e| *e == Event::ConnectionBack { side: Side::Right }) < finished);
+    assert_eq!(
+        (rep.end, &rep.outcomes[..]),
+        (RunEnd::Completed, &[OpOutcome::Done][..])
+    );
+    assert!(!r.path().join("old.txt").exists());
+    assert_eq!(restore_files(r.path()), ["old.txt"]);
+}
+#[test]
+fn a_source_deleted_after_the_comparison_is_skipped_without_waiting() {
+    // Ruling R13: with the folder reachable, a missing source is a change.
+    let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write_file(l.path(), "a.txt", b"a", T0);
+    write_file(l.path(), "b.txt", b"b", T0);
+    let (_, plan) = plan_for(
+        l.path(),
+        r.path(),
+        Mode::Mirror,
+        &Selection::default(),
+        None,
+    );
+    std::fs::remove_file(l.path().join("a.txt")).unwrap();
+    let rec = Recorder::default();
+    let rep = exec(
+        l.path(),
+        r.path(),
+        &plan,
+        &RealFs,
+        &opts(1),
+        &Control::default(),
+        &rec,
+    );
+    assert_eq!(rep.end, RunEnd::Completed);
+    assert!(matches!(
+        &rep.outcomes[0],
+        OpOutcome::Skipped {
+            kind: ProblemKind::SourceChanged,
+            ..
+        }
+    ));
+    assert_eq!(rep.outcomes[1], OpOutcome::Done);
+    assert_eq!(rec.count(|e| matches!(e, Event::ConnectionLost { .. })), 0);
+}
+#[test]
+fn a_remove_target_already_gone_is_done_without_waiting() {
+    let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write_file(r.path(), "old.txt", b"old", T0);
+    let (_, plan) = plan_for(
+        l.path(),
+        r.path(),
+        Mode::Mirror,
+        &Selection::default(),
+        None,
+    );
+    std::fs::remove_file(r.path().join("old.txt")).unwrap();
+    let rec = Recorder::default();
+    let rep = exec(
+        l.path(),
+        r.path(),
+        &plan,
+        &RealFs,
+        &opts(1),
+        &Control::default(),
+        &rec,
+    );
+    assert_eq!(
+        (rep.end, &rep.outcomes[..]),
+        (RunEnd::Completed, &[OpOutcome::Done][..])
+    );
+    assert_eq!(rec.count(|e| matches!(e, Event::ConnectionLost { .. })), 0);
 }

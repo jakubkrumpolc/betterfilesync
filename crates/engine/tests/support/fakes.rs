@@ -4,7 +4,7 @@ use filesync_engine::fs::{Fs, RealFs};
 use filesync_engine::model::{Kind, Meta};
 use filesync_engine::paths::long_path;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -264,5 +264,97 @@ impl Fs for SlowFs {
 
     fn reachable(&self, root: &Path) -> bool {
         self.inner.reachable(root)
+    }
+}
+
+/// `RealFs`, except that the folder `root` disappears at call `fail_at`, as
+/// an unplugged drive does. Calls to every method except `reachable` are
+/// counted from 0. Until `reconnect()`, `stat` finds nothing under `root`,
+/// other calls on paths under it fail with `NotFound`, and `root` is
+/// unreachable.
+pub struct UnpluggedFs {
+    inner: RealFs,
+    root: PathBuf,
+    fail_at: usize,
+    calls: AtomicUsize,
+    gone: AtomicBool,
+}
+
+impl UnpluggedFs {
+    pub fn new(root: &Path, fail_at: usize) -> UnpluggedFs {
+        UnpluggedFs {
+            inner: RealFs,
+            root: long_path(root),
+            fail_at,
+            calls: AtomicUsize::new(0),
+            gone: AtomicBool::new(false),
+        }
+    }
+
+    /// Plugs the folder back in.
+    pub fn reconnect(&self) {
+        self.gone.store(false, Ordering::SeqCst);
+    }
+
+    /// Counts one call; true when one of `paths` is under the missing folder.
+    fn missing(&self, paths: &[&Path]) -> bool {
+        if self.calls.fetch_add(1, Ordering::SeqCst) == self.fail_at {
+            self.gone.store(true, Ordering::SeqCst);
+        }
+        self.gone.load(Ordering::SeqCst)
+            && paths.iter().any(|p| long_path(p).starts_with(&self.root))
+    }
+
+    /// Runs `f` unless one of `paths` is under the missing folder.
+    fn call<T>(&self, paths: &[&Path], f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        if self.missing(paths) {
+            Err(io::Error::new(io::ErrorKind::NotFound, "the drive is gone"))
+        } else {
+            f()
+        }
+    }
+}
+
+impl Fs for UnpluggedFs {
+    fn stat(&self, p: &Path) -> io::Result<Option<(Kind, Meta)>> {
+        if self.missing(&[p]) {
+            Ok(None)
+        } else {
+            self.inner.stat(p)
+        }
+    }
+
+    fn copy_to_tmp(
+        &self,
+        src: &Path,
+        tmp: &Path,
+        on_bytes: &mut dyn FnMut(u64) -> bool,
+    ) -> io::Result<()> {
+        self.call(&[src, tmp], || self.inner.copy_to_tmp(src, tmp, on_bytes))
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.call(&[from, to], || self.inner.rename(from, to))
+    }
+
+    fn create_dir_all(&self, p: &Path) -> io::Result<()> {
+        self.call(&[p], || self.inner.create_dir_all(p))
+    }
+
+    fn remove_empty_dir(&self, p: &Path) -> io::Result<()> {
+        self.call(&[p], || self.inner.remove_empty_dir(p))
+    }
+
+    fn remove_file(&self, p: &Path) -> io::Result<()> {
+        self.call(&[p], || self.inner.remove_file(p))
+    }
+
+    fn set_attributes(&self, p: &Path, readonly: bool, hidden: bool) -> io::Result<()> {
+        self.call(&[p], || self.inner.set_attributes(p, readonly, hidden))
+    }
+
+    fn reachable(&self, root: &Path) -> bool {
+        let gone = self.gone.load(Ordering::SeqCst) && long_path(root) == self.root;
+        !gone && self.inner.reachable(root)
     }
 }

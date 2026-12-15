@@ -593,7 +593,7 @@ impl Ctx<'_> {
                     side: op.kind.target_side(),
                 }),
                 ProblemKind::SourceChanged => {}
-                _ if self.reconnected(op, reconnects) => {
+                _ if self.reconnected(op, reconnects, skip.unreachable) => {
                     if let Some(tmp) = &skip.leftover {
                         discard(self.fs, tmp);
                     }
@@ -618,8 +618,10 @@ impl Ctx<'_> {
     /// when the run is stopping.
     ///
     /// The worker that finds a folder unreachable sends `ConnectionLost` and
-    /// checks again until it is back; the others wait for it.
-    fn reconnected(&self, op: &Op, reconnects: u64) -> bool {
+    /// checks again until it is back; the others wait for it. `unreachable`
+    /// is a side the op already found unreachable (ruling R13), so it is
+    /// not checked twice.
+    fn reconnected(&self, op: &Op, reconnects: u64, unreachable: Option<Side>) -> bool {
         let mut state = self.gate.lock();
         loop {
             if self.stopping(&mut state) {
@@ -633,21 +635,27 @@ impl Ctx<'_> {
             }
             state = self.gate.wait(state, TICK);
         }
-        state.checking = true;
-        drop(state);
-        let target = op.kind.target_side();
-        let source = match op.kind {
-            OpKind::Copy { from, .. } => Some(from),
-            _ => None,
-        };
-        let lost = std::iter::once(target)
-            .chain(source)
-            .find(|&side| !self.fs.reachable(self.roots.get(side)));
-        let mut state = self.gate.lock();
-        state.checking = false;
-        self.gate.changed.notify_all();
-        let Some(side) = lost else {
-            return false;
+        let side = match unreachable {
+            Some(side) => side,
+            None => {
+                state.checking = true;
+                drop(state);
+                let target = op.kind.target_side();
+                let source = match op.kind {
+                    OpKind::Copy { from, .. } => Some(from),
+                    _ => None,
+                };
+                let lost = std::iter::once(target)
+                    .chain(source)
+                    .find(|&side| !self.fs.reachable(self.roots.get(side)));
+                state = self.gate.lock();
+                state.checking = false;
+                self.gate.changed.notify_all();
+                match lost {
+                    Some(side) => side,
+                    None => return false,
+                }
+            }
         };
         if self.stopping(&mut state) {
             return false;
@@ -712,6 +720,8 @@ struct Skip {
     /// A temporary file that could not be removed, for one more try once a
     /// lost connection is back.
     leftover: Option<PathBuf>,
+    /// The side whose folder the op found unreachable (ruling R13).
+    unreachable: Option<Side>,
 }
 
 impl Skip {
@@ -720,6 +730,15 @@ impl Skip {
             kind,
             detail: detail.to_string(),
             leftover: None,
+            unreachable: None,
+        }
+    }
+
+    /// `side`'s sync folder can't be reached.
+    fn unreachable(side: Side) -> Skip {
+        Skip {
+            unreachable: Some(side),
+            ..Skip::new(ProblemKind::Other, "the sync folder could not be reached")
         }
     }
 }
@@ -730,6 +749,7 @@ impl From<io::Error> for Skip {
             kind: classify(&e),
             detail: e.to_string(),
             leftover: None,
+            unreachable: None,
         }
     }
 }
@@ -758,10 +778,11 @@ fn run_op(ctx: &Ctx, op: &Op, on_bytes: &mut dyn FnMut(u64) -> bool) -> Result<(
 }
 
 /// Moves the file or empty folder at `path` into the restore folder. A folder
-/// that still holds something gives `NotEmpty`. Already gone is done.
+/// that still holds something gives `NotEmpty`. Already gone is done, as long
+/// as the side's folder is reachable (ruling R13).
 fn remove(ctx: &Ctx, side: Side, path: &RelPath) -> Result<(), Skip> {
     let (fs, bin) = (ctx.fs, ctx.bins.get(side));
-    match fs.stat(&path.to_os(ctx.roots.get(side)))? {
+    match stat_expected(ctx, side, &path.to_os(ctx.roots.get(side)))? {
         None => Ok(()),
         Some((Kind::File, _)) => Ok(bin.stash_file(fs, path)?),
         Some((Kind::Dir, _)) => Ok(bin.stash_empty_dir(fs, path)?),
@@ -792,7 +813,7 @@ fn copy(
     let (fs, to) = (ctx.fs, from.other());
     let src = path.to_os(ctx.roots.get(from));
     let dest = path.to_os(ctx.roots.get(to));
-    check_source(fs, &src, expect, "it changed after the comparison")?;
+    check_source(ctx, from, &src, expect, "it changed after the comparison")?;
     let parent = dest.parent().expect("a copied file is never the sync root");
     fs.create_dir_all(parent)?;
     let tmp = parent.join(tmp_name());
@@ -805,9 +826,15 @@ fn copy(
         }
         return Err(skip);
     }
-    let placed = check_source(fs, &src, expect, "it changed while it was being copied")
-        .and_then(|()| verify_copy(fs, &tmp, expect))
-        .and_then(|()| put_in_place(ctx, to, &tmp, path, replace));
+    let placed = check_source(
+        ctx,
+        from,
+        &src,
+        expect,
+        "it changed while it was being copied",
+    )
+    .and_then(|()| verify_copy(fs, &tmp, expect))
+    .and_then(|()| put_in_place(ctx, to, &tmp, path, replace));
     if let Err(mut skip) = placed {
         skip.leftover = discard(fs, &tmp);
         return Err(skip);
@@ -845,15 +872,39 @@ fn set_attributes(fs: &dyn Fs, dest: &Path, expect: &Meta) -> Result<(), Skip> {
             kind: classify(&e),
             detail: format!("copied, but its attributes could not be set: {e}"),
             leftover: None,
+            unreachable: None,
         })
 }
 
 /// Steps 1 and 4: the source must have exactly the size and time in `expect`.
-fn check_source(fs: &dyn Fs, src: &Path, expect: &Meta, detail: &str) -> Result<(), Skip> {
-    match fs.stat(src)? {
+/// A missing source counts as changed only while its folder is reachable
+/// (ruling R13).
+fn check_source(
+    ctx: &Ctx,
+    from: Side,
+    src: &Path,
+    expect: &Meta,
+    detail: &str,
+) -> Result<(), Skip> {
+    match stat_expected(ctx, from, src)? {
         Some((Kind::File, m)) if m.size == expect.size && m.mtime_ns == expect.mtime_ns => Ok(()),
         _ => Err(Skip::new(ProblemKind::SourceChanged, detail)),
     }
+}
+
+/// `stat` of `p` on `side`, for something the plan expects to exist (ruling
+/// R13). On an unplugged drive or a dropped share everything looks missing,
+/// so "missing" counts only while the side's folder is reachable; otherwise
+/// this fails as unreachable, and the run waits for the folder. The second
+/// look covers a folder that came back between the first look and the check.
+fn stat_expected(ctx: &Ctx, side: Side, p: &Path) -> Result<Option<(Kind, Meta)>, Skip> {
+    if let Some(found) = ctx.fs.stat(p)? {
+        return Ok(Some(found));
+    }
+    if !ctx.fs.reachable(ctx.roots.get(side)) {
+        return Err(Skip::unreachable(side));
+    }
+    Ok(ctx.fs.stat(p)?)
 }
 
 /// Step 5: the copy has the source's size, and its time is within the tolerance.
