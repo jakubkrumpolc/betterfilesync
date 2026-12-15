@@ -1,8 +1,10 @@
 //! In-memory tree and state builders for unit tests.
 
 use crate::compare::{Action, Comparison, Note};
-use crate::model::{Entry, Kind, Meta};
+use crate::exec::{OpOutcome, RunEnd, RunReport};
+use crate::model::{Entry, Kind, Meta, PerSide};
 use crate::paths::{Key, RelPath};
+use crate::plan::{Op, Plan};
 use crate::scan::{BlockReason, Blocked, Tree};
 use crate::state::{PairState, StateEntry};
 use std::collections::BTreeMap;
@@ -103,4 +105,23 @@ pub fn act(c: &Comparison, path: &str) -> (Action, Option<Note>) {
         .get(&key(path))
         .unwrap_or_else(|| panic!("no item for {path}"));
     (it.action, it.note.clone())
+}
+
+/// A run report whose outcome for each op comes from `f`.
+pub fn report(plan: &Plan, f: impl Fn(&Op) -> OpOutcome) -> RunReport {
+    let now = chrono::Local::now();
+    RunReport {
+        outcomes: plan.ops.iter().map(f).collect(),
+        end: RunEnd::Completed,
+        bytes_copied: 0,
+        restore_dirs: PerSide::new(None, None),
+        started: now,
+        finished: now,
+        log_path: None,
+    }
+}
+
+/// The state's key strings, in order.
+pub fn keys_of(s: &PairState) -> Vec<String> {
+    s.entries.keys().map(|k| k.as_str().to_string()).collect()
 }
