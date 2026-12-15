@@ -4,6 +4,8 @@ pub mod model;
 pub mod paths;
 pub mod platform;
 pub mod scan;
+pub mod selection;
 pub mod state;
+pub mod summary;
 #[cfg(test)]
 pub(crate) mod testutil;
