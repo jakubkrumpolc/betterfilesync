@@ -269,7 +269,7 @@ fn m(size: u64, secs: i64) -> Meta { Meta { size, mtime_ns: secs * 1_000_000_000
   - A root that is missing, is a file, or can't be listed gives `RootUnreachable`.
   - `progress` gets the running entry count at least every 1,000 entries, and once at the end with the final count.
   - `cancel` is checked between entries.
-- Support helpers (`tests/support/mod.rs`), all using `RelPath::to_os`:
+- Support helpers (`tests/support/mod.rs`, which starts with `#![allow(dead_code)]` because each test binary uses only some helpers; later tasks add submodules declared here), all using `RelPath::to_os`:
   - `T0: i64 = 1_700_000_000`
   - `write_file(root, rel, bytes, mtime_s)`: creates parent folders.
   - `mkdir(root, rel)`, `read(root, rel) -> Vec<u8>`, `mtime_s(root, rel) -> i64`, `key(rel) -> Key`
@@ -364,7 +364,10 @@ fn m(size: u64, secs: i64) -> Meta { Meta { size, mtime_ns: secs * 1_000_000_000
 - Produces (`compare`):
   - `compare(mode: Mode, left: Tree, right: Tree, state: Option<&PairState>) -> Comparison`. It takes the trees by value and moves their entries into items, to save memory.
   - `Comparison { mode: Mode, items: BTreeMap<Key, Item>, had_state: bool, entries: PerSide<u64> }`. `entries` counts each tree's entries, including blocked ones.
-  - `Item { path: RelPath, left: Option<Present>, right: Option<Present>, action: Action, note: Option<Note> }`. `path` uses the left side's spelling when the left side has the item.
+  - `Item { path: RelPath, alt: Option<(Side, RelPath)>, left: Option<Present>, right: Option<Present>, action: Action, note: Option<Note> }`.
+    - `path` uses the left side's spelling when the left side has the item (Task 5 refines this for Two-way renames).
+    - `alt` is `None` unless the two sides spell the path differently (their NFC forms differ). It then holds the side whose spelling differs from `path`, and that side's spelling.
+    - `Item::spelling(&self, side: Side) -> &RelPath` returns `alt`'s path for that side, otherwise `path`.
   - `Action { Nothing, Copy(Way), Replace(Way), Remove(Side), RenameCase(Side), KeepBoth }`. `KeepBoth` is produced only by `Selection` (Task 6).
   - `Way { ToRight, ToLeft }` with `source() -> Side` and `target() -> Side`.
   - `Note { ReplacesNewer, NewerOnRight, DeletedOnRight, KindMismatch, Conflict(ConflictKind), Blocked(BlockReason) }`
@@ -769,10 +772,10 @@ fn mirror(l: &[(String,u64,i64)], r: &[(String,u64,i64)]) -> Comparison { compar
   - `PlanOptions { labels: PerSide<String> }`: the device names, used in "Keep both" names.
   - `build_plan(cmp: &Comparison, sel: &Selection, opts: &PlanOptions) -> Plan`
   - `keep_both_name(path: &RelPath, label: &str, taken: &dyn Fn(&Key) -> bool) -> RelPath`. It produces `stem (from LABEL).ext`, then `stem (from LABEL 2).ext`, and so on. It splits the name like `Path::file_stem`/`extension`, so `.bashrc` has no extension.
-- Expansion:
+- Expansion (each side's spelling comes from `Item::spelling`: `Rename.from` is the target side's current spelling, `Copy.path` the source side's, `Copy.replace` the target side's):
   - Copy and Replace become `Copy`, plus `CreateDir` when the item is a folder.
   - Remove becomes `Remove`.
-  - A Mirror kind mismatch becomes a `Remove` of the right entry followed by a `Copy` or `CreateDir`.
+  - A Mirror kind mismatch becomes a `Remove` of the right entry followed by a `Copy` (with `replace: None`, since the target was removed) or `CreateDir`.
   - `KeepBoth` becomes three ops: rename the right copy to `keep_both_name(..., labels.right, taken)`, where `taken` is true for keys in `cmp.items`; copy that renamed file to the left (`expect` = the right meta); copy the left file to the right with `replace: None`.
 - Phase order:
   1. Renames, shallowest first.
