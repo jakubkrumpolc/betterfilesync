@@ -1,0 +1,289 @@
+<style>
+  /* ---------- shared window chrome ---------- */
+  .mk-stage { padding: 28px !important; }
+  .mk-stage.light { background: #d9e1ea !important; }
+  .mk-stage.dark { background: #2a3440 !important; }
+  .win { width: 100%; max-width: 960px; margin: 0 auto; border-radius: 8px; overflow: hidden;
+         font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; font-size: 14px; line-height: 20px;
+         box-shadow: 0 18px 48px rgba(10, 20, 35, .28), 0 0 0 1px rgba(0, 0, 0, .12); text-align: left; }
+  .win button { font: inherit; cursor: default; }
+  .tb { height: 32px; display: flex; align-items: center; padding-left: 14px; font-size: 12px; gap: 10px; }
+  .tb .caps { margin-left: auto; display: flex; }
+  .tb .caps span { width: 46px; height: 32px; display: inline-flex; align-items: center; justify-content: center;
+                   font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets"; font-size: 10px; }
+  .appmark { width: 16px; height: 16px; border-radius: 4px; display: inline-block; }
+  svg.ic { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+  svg.ic.sm { width: 14px; height: 14px; }
+  svg.ic.lg { width: 26px; height: 26px; stroke-width: 1.3; }
+
+  /* ---------- A: familiar ---------- */
+  .a { background: #f3f3f3; color: #1a1a1a; }
+  .a .tb { color: #1a1a1a; }
+  .a .appmark { background: #005fb8; }
+  .a-body { padding: 12px 36px 32px; }
+  .a-title { font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif; font-size: 28px; line-height: 36px; font-weight: 600; margin: 0 0 20px; }
+  .a-panes { display: grid; grid-template-columns: 1fr 48px 1fr; align-items: center; }
+  .a-pane { background: #fbfbfb; border: 1px solid #e5e5e5; border-radius: 8px; padding: 16px 20px 14px; }
+  .a-cap { font-size: 12px; color: #616161; margin-bottom: 10px; }
+  .a-dev { display: flex; gap: 14px; align-items: center; }
+  .a-ico { width: 44px; height: 44px; border-radius: 8px; background: #eaf1f9; color: #005fb8; display: grid; place-items: center; }
+  .a-name { font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif; font-size: 20px; line-height: 26px; font-weight: 600; }
+  .a-path { color: #616161; }
+  .a-bar { height: 4px; border-radius: 2px; background: #e5e5e5; margin: 16px 0 8px; overflow: hidden; }
+  .a-bar i { display: block; height: 100%; background: #005fb8; border-radius: 2px; }
+  .a-meta { display: flex; justify-content: space-between; font-size: 12px; color: #616161; }
+  .a-link { background: none; border: 0; color: #005fb8; padding: 0; font-size: 12px; }
+  .a-swap { justify-self: center; width: 32px; height: 32px; border-radius: 16px; border: 1px solid #e0e0e0; background: #fbfbfb; color: #424242; display: grid; place-items: center; }
+  .a-actions { display: flex; align-items: center; gap: 16px; margin: 20px 0 30px; }
+  .a-seg { display: inline-flex; background: #fbfbfb; border: 1px solid #e5e5e5; border-radius: 4px; padding: 2px; }
+  .a-seg span { padding: 5px 14px; border-radius: 3px; color: #424242; }
+  .a-seg span.on { background: #005fb8; color: #fff; }
+  .a-hint { color: #616161; margin: 0; flex: 1; }
+  .a-primary { background: #005fb8; color: #fff; border: 1px solid #0a5aa8; border-radius: 4px; padding: 6px 28px; font-weight: 600; }
+  .a-h2 { font-size: 14px; font-weight: 600; margin: 0 0 8px; }
+  .a-list { background: #fbfbfb; border: 1px solid #e5e5e5; border-radius: 8px; }
+  .a-row { display: grid; grid-template-columns: 1fr 24px 1fr 90px 90px; align-items: center; gap: 12px; padding: 10px 16px; }
+  .a-row + .a-row { border-top: 1px solid #ededed; }
+  .a-end { display: flex; align-items: center; gap: 10px; color: #1a1a1a; min-width: 0; }
+  .a-end svg { color: #616161; }
+  .a-sub { color: #616161; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .a-row > svg { color: #9e9e9e; }
+  .a-mode { font-size: 12px; color: #424242; }
+  .a-when { font-size: 12px; color: #616161; text-align: right; }
+
+  /* ---------- B: devices ---------- */
+  .b { background: #202020; color: #ffffff; }
+  .b .tb { color: #e0e0e0; }
+  .b .appmark { background: #60cdff; }
+  .b-body { padding: 14px 36px 32px; }
+  .b-hint { color: #c5c5c5; margin: 0 0 16px; }
+  .b-devs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .b-tile { position: relative; background: #2b2b2b; border: 1px solid #383838; border-radius: 8px; padding: 16px 16px 14px; }
+  .b-tile .b-ic { color: #c5c5c5; }
+  .b-tile.from, .b-tile.to { border-color: #60cdff; background: #24313a; }
+  .b-tile.from .b-ic, .b-tile.to .b-ic { color: #60cdff; }
+  .b-tile.off { opacity: .45; }
+  .b-badge { position: absolute; top: 12px; right: 12px; font-size: 12px; line-height: 18px; padding: 0 8px; border-radius: 9px; background: #60cdff; color: #002233; font-weight: 600; }
+  .b-name { font-family: Bahnschrift, "Segoe UI Variable Display", sans-serif; font-size: 18px; line-height: 24px; font-weight: 600; margin-top: 12px; letter-spacing: .01em; }
+  .b-sub { color: #9e9e9e; font-size: 12px; }
+  .b-bar { height: 3px; border-radius: 2px; background: #3a3a3a; margin: 14px 0 6px; overflow: hidden; }
+  .b-bar i { display: block; height: 100%; background: #8a8a8a; }
+  .b-tile.from .b-bar i, .b-tile.to .b-bar i { background: #60cdff; }
+  .b-free { font-family: Bahnschrift, "Segoe UI", sans-serif; font-size: 13px; color: #c5c5c5; }
+  .b-link { position: relative; height: 64px; }
+  .b-link svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  .b-link path { fill: none; vector-effect: non-scaling-stroke; }
+  .b-link .base { stroke: #2f5466; stroke-width: 2; }
+  .b-link .flow { stroke: #60cdff; stroke-width: 2; stroke-dasharray: 3 9; animation: bflow 1.1s linear infinite; }
+  @keyframes bflow { to { stroke-dashoffset: -24; } }
+  @media (prefers-reduced-motion: reduce) { .b-link .flow { animation: none; } }
+  .b-pill { position: absolute; left: 37.5%; top: 44px; transform: translate(-50%, -50%); background: #2b2b2b; border: 1px solid #60cdff; color: #fff; border-radius: 14px; padding: 3px 10px 3px 14px; display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; }
+  .b-pill svg { color: #60cdff; }
+  .b-paths { display: grid; grid-template-columns: 1fr 1fr auto; gap: 12px; align-items: center; margin: 10px 0 30px; }
+  .b-crumb { background: #2b2b2b; border: 1px solid #383838; border-radius: 6px; padding: 8px 12px; display: flex; align-items: center; gap: 6px; color: #e0e0e0; white-space: nowrap; overflow: hidden; }
+  .b-crumb svg { color: #7a7a7a; }
+  .b-k { color: #9e9e9e; font-size: 12px; margin-right: 4px; }
+  .b-primary { background: #60cdff; color: #002233; border: 0; border-radius: 4px; padding: 7px 28px; font-weight: 600; }
+  .b-h2 { font-size: 14px; font-weight: 600; margin: 0 0 8px; color: #e0e0e0; }
+  .b-row { display: grid; grid-template-columns: 1fr 90px 90px; gap: 12px; align-items: center; padding: 9px 4px; border-top: 1px solid #2e2e2e; color: #e0e0e0; }
+  .b-route { display: flex; align-items: center; gap: 8px; }
+  .b-route svg { color: #9e9e9e; }
+  .b-route .dim { color: #9e9e9e; }
+  .b-row .m, .b-row .w { font-size: 12px; color: #9e9e9e; }
+  .b-row .w { text-align: right; }
+
+  /* ---------- C: sentence ---------- */
+  .c { background: #f6f8f9; color: #17222b; }
+  .c .tb { color: #17222b; }
+  .c .appmark { background: #0e7a6d; }
+  .c-body { padding: 26px 48px 36px; }
+  .c-sentence { font-family: "Segoe UI Variable Display", "Segoe UI", sans-serif; font-size: 30px; line-height: 54px; font-weight: 600; margin: 0 0 10px; letter-spacing: -.005em; }
+  .c-slot { display: inline-flex; align-items: center; gap: 8px; vertical-align: middle; background: #fff; border: 1px solid #cfdcdc; border-radius: 10px; padding: 3px 10px 3px 12px; line-height: 40px; box-shadow: 0 1px 0 rgba(0,0,0,.04); }
+  .c-slot svg.ic { width: 22px; height: 22px; color: #0e7a6d; }
+  .c-slot .c-on { font-weight: 400; color: #5b6872; font-size: 22px; }
+  .c-slot .caret { width: 16px; height: 16px; color: #8a979f; }
+  .c-verb { background: #0e7a6d; border-color: #0e7a6d; color: #fff; }
+  .c-verb .caret { color: #bfe3dc !important; }
+  .c-explain { font-size: 15px; line-height: 24px; color: #44515b; max-width: 66ch; margin: 6px 0 22px; }
+  .c-explain code { font-family: inherit; color: #17222b; font-weight: 600; }
+  .c-warn { color: #8a4b00; }
+  .c-actions { display: flex; gap: 10px; margin-bottom: 34px; }
+  .c-primary { background: #0e7a6d; color: #fff; border: 0; border-radius: 6px; padding: 8px 30px; font-weight: 600; font-size: 15px; }
+  .c-ghost { background: transparent; border: 1px solid #cfdcdc; border-radius: 6px; padding: 7px 14px; color: #17222b; display: inline-flex; align-items: center; gap: 8px; }
+  .c-h2 { font-size: 14px; font-weight: 600; margin: 0 0 6px; color: #5b6872; }
+  .c-row { display: grid; grid-template-columns: 1fr 100px 96px; align-items: center; gap: 12px; padding: 11px 0; border-top: 1px solid #e3e8ea; }
+  .c-row p { margin: 0; font-size: 15px; color: #17222b; }
+  .c-row b { font-weight: 600; }
+  .c-row span { font-size: 13px; color: #5b6872; }
+  .c-row button { background: #fff; border: 1px solid #cfdcdc; border-radius: 6px; padding: 4px 0; color: #17222b; font-size: 13px; }
+
+  .mk-note { font-size: .85rem; color: var(--text-secondary); margin-top: .35rem; }
+</style>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-pc" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16v4"/></symbol>
+  <symbol id="i-ssd" viewBox="0 0 24 24"><rect x="2.5" y="6.5" width="19" height="11" rx="2.5"/><path d="M6 12h7"/><circle cx="17.5" cy="12" r="1.1" style="fill:currentColor;stroke:none"/></symbol>
+  <symbol id="i-nas" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2.5"/><path d="M4 9h16M4 15h16M11 6h6M11 12h6M11 18h6"/><circle cx="7.5" cy="6" r=".9" style="fill:currentColor;stroke:none"/><circle cx="7.5" cy="12" r=".9" style="fill:currentColor;stroke:none"/><circle cx="7.5" cy="18" r=".9" style="fill:currentColor;stroke:none"/></symbol>
+  <symbol id="i-laptop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="10" rx="1.5"/><path d="M2.5 19h19"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4l2 2h9A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15M14 7l5 5-5 5"/></symbol>
+  <symbol id="i-both" viewBox="0 0 24 24"><path d="M4 12h16M8 8l-4 4 4 4M16 8l4 4-4 4"/></symbol>
+  <symbol id="i-swap" viewBox="0 0 24 24"><path d="M5 8h14M15 4l4 4-4 4M19 16H5M9 12l-4 4 4 4"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></symbol>
+  <symbol id="i-chevr" viewBox="0 0 24 24"><path d="M10 7l5 5-5 5"/></symbol>
+</svg>
+
+<h2>Main screen: three directions</h2>
+<p class="subtitle">Each one does the same job: pick where the files are, where they go, and how. The colors only vary to give you a feel. The real app would follow your Windows light/dark setting and accent color. Click the one closest to what you want.</p>
+
+<div class="cards" style="grid-template-columns: 1fr; gap: 1.75rem;">
+
+  <!-- ================= A ================= -->
+  <div class="card" data-choice="a-familiar" onclick="toggleSelect(this)">
+    <div class="card-image mk-stage light">
+      <div class="win a">
+        <div class="tb"><span class="appmark"></span><div class="caps"><span>&#xE921;</span><span>&#xE922;</span><span>&#xE8BB;</span></div></div>
+        <div class="a-body">
+          <h1 class="a-title">New transfer</h1>
+          <div class="a-panes">
+            <div class="a-pane">
+              <div class="a-cap">From</div>
+              <div class="a-dev">
+                <div class="a-ico"><svg class="ic lg"><use href="#i-ssd"/></svg></div>
+                <div><div class="a-name">Samsung T7</div><div class="a-path">E:\Projects\Website</div></div>
+              </div>
+              <div class="a-bar"><i style="width:59%"></i></div>
+              <div class="a-meta"><span>412 GB free of 1 TB</span><button class="a-link">Change folder</button></div>
+            </div>
+            <button class="a-swap" title="Swap sides"><svg class="ic sm"><use href="#i-swap"/></svg></button>
+            <div class="a-pane">
+              <div class="a-cap">To</div>
+              <div class="a-dev">
+                <div class="a-ico"><svg class="ic lg"><use href="#i-nas"/></svg></div>
+                <div><div class="a-name">HOMENAS</div><div class="a-path">\\HOMENAS\Backup\Website</div></div>
+              </div>
+              <div class="a-bar"><i style="width:47%"></i></div>
+              <div class="a-meta"><span>2.1 TB free of 4 TB</span><button class="a-link">Change folder</button></div>
+            </div>
+          </div>
+          <div class="a-actions">
+            <div class="a-seg"><span class="on">Mirror</span><span>Two-way</span><span>Update</span></div>
+            <p class="a-hint">The right side becomes an exact copy of the left.</p>
+            <button class="a-primary">Compare</button>
+          </div>
+          <h2 class="a-h2">Recent</h2>
+          <div class="a-list">
+            <div class="a-row">
+              <span class="a-end"><svg class="ic sm"><use href="#i-pc"/></svg>This PC <span class="a-sub">D:\Photos\2026</span></span>
+              <svg class="ic sm"><use href="#i-arrow"/></svg>
+              <span class="a-end"><svg class="ic sm"><use href="#i-nas"/></svg>HOMENAS <span class="a-sub">Media\Photos</span></span>
+              <span class="a-mode">Mirror</span><span class="a-when">2 days ago</span>
+            </div>
+            <div class="a-row">
+              <span class="a-end"><svg class="ic sm"><use href="#i-ssd"/></svg>Samsung T7 <span class="a-sub">Projects</span></span>
+              <svg class="ic sm"><use href="#i-both"/></svg>
+              <span class="a-end"><svg class="ic sm"><use href="#i-pc"/></svg>This PC <span class="a-sub">C:\Users\…\Projects</span></span>
+              <span class="a-mode">Two-way</span><span class="a-when">Last week</span>
+            </div>
+            <div class="a-row">
+              <span class="a-end"><svg class="ic sm"><use href="#i-laptop"/></svg>STUDIO-LAPTOP <span class="a-sub">Exports</span></span>
+              <svg class="ic sm"><use href="#i-arrow"/></svg>
+              <span class="a-end"><svg class="ic sm"><use href="#i-ssd"/></svg>Samsung T7 <span class="a-sub">Exports</span></span>
+              <span class="a-mode">Update</span><span class="a-when">Dec 9</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>A. Familiar: From and To side by side</h3>
+      <p>Looks like a built-in Windows 11 app. Two panels, a mode switch, one Compare button. Quick to understand and easy to scan, but the least distinctive of the three.</p>
+    </div>
+  </div>
+
+  <!-- ================= B ================= -->
+  <div class="card" data-choice="b-devices" onclick="toggleSelect(this)">
+    <div class="card-image mk-stage dark">
+      <div class="win b">
+        <div class="tb"><span class="appmark"></span><div class="caps"><span>&#xE921;</span><span>&#xE922;</span><span>&#xE8BB;</span></div></div>
+        <div class="b-body">
+          <p class="b-hint">Click where the files are, then where they should go.</p>
+          <div class="b-devs">
+            <div class="b-tile from">
+              <span class="b-badge">From</span>
+              <svg class="ic lg b-ic"><use href="#i-pc"/></svg>
+              <div class="b-name">This PC</div><div class="b-sub">D: drive</div>
+              <div class="b-bar"><i style="width:71%"></i></div><div class="b-free">268 GB free</div>
+            </div>
+            <div class="b-tile">
+              <svg class="ic lg b-ic"><use href="#i-ssd"/></svg>
+              <div class="b-name">Samsung T7</div><div class="b-sub">E: drive, USB</div>
+              <div class="b-bar"><i style="width:59%"></i></div><div class="b-free">412 GB free</div>
+            </div>
+            <div class="b-tile to">
+              <span class="b-badge">To</span>
+              <svg class="ic lg b-ic"><use href="#i-nas"/></svg>
+              <div class="b-name">HOMENAS</div><div class="b-sub">Network</div>
+              <div class="b-bar"><i style="width:47%"></i></div><div class="b-free">2.1 TB free</div>
+            </div>
+            <div class="b-tile off">
+              <svg class="ic lg b-ic"><use href="#i-laptop"/></svg>
+              <div class="b-name">STUDIO-LAPTOP</div><div class="b-sub">Network</div>
+              <div class="b-bar"><i style="width:0"></i></div><div class="b-free">Not reachable</div>
+            </div>
+          </div>
+          <div class="b-link">
+            <svg viewBox="0 0 1000 64" preserveAspectRatio="none">
+              <path class="base" d="M125 0 C125 58 625 58 625 0"/>
+              <path class="flow" d="M125 0 C125 58 625 58 625 0"/>
+            </svg>
+            <div class="b-pill">Mirror <svg class="ic sm"><use href="#i-chev"/></svg></div>
+          </div>
+          <div class="b-paths">
+            <div class="b-crumb"><span class="b-k">From</span>This PC <svg class="ic sm"><use href="#i-chevr"/></svg> D: <svg class="ic sm"><use href="#i-chevr"/></svg> Photos <svg class="ic sm"><use href="#i-chevr"/></svg> 2026</div>
+            <div class="b-crumb"><span class="b-k">To</span>HOMENAS <svg class="ic sm"><use href="#i-chevr"/></svg> Media <svg class="ic sm"><use href="#i-chevr"/></svg> Photos</div>
+            <button class="b-primary">Compare</button>
+          </div>
+          <h2 class="b-h2">Recent</h2>
+          <div class="b-row"><span class="b-route"><svg class="ic sm"><use href="#i-ssd"/></svg>Samsung T7 <span class="dim">Projects</span><svg class="ic sm"><use href="#i-both"/></svg><svg class="ic sm"><use href="#i-pc"/></svg>This PC <span class="dim">Projects</span></span><span class="m">Two-way</span><span class="w">Last week</span></div>
+          <div class="b-row"><span class="b-route"><svg class="ic sm"><use href="#i-laptop"/></svg>STUDIO-LAPTOP <span class="dim">Exports</span><svg class="ic sm"><use href="#i-arrow"/></svg><svg class="ic sm"><use href="#i-ssd"/></svg>Samsung T7 <span class="dim">Exports</span></span><span class="m">Update</span><span class="w">Dec 9</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>B. Devices first: draw a line between them</h3>
+      <p>Your PC, SSDs, NAS and other computers are always on screen, with free space and whether each one is reachable right now. Click one, then another, and a moving line shows which way files will go. Best if you think in devices rather than folders. Gets crowded past about six devices.</p>
+    </div>
+  </div>
+
+  <!-- ================= C ================= -->
+  <div class="card" data-choice="c-sentence" onclick="toggleSelect(this)">
+    <div class="card-image mk-stage light">
+      <div class="win c">
+        <div class="tb"><span class="appmark"></span><div class="caps"><span>&#xE921;</span><span>&#xE922;</span><span>&#xE8BB;</span></div></div>
+        <div class="c-body">
+          <p class="c-sentence">
+            <span class="c-slot c-verb">Mirror <svg class="ic caret"><use href="#i-chev"/></svg></span>
+            <span class="c-slot"><svg class="ic"><use href="#i-folder"/></svg>Photos <span class="c-on">on This PC</span> <svg class="ic caret"><use href="#i-chev"/></svg></span>
+            onto
+            <span class="c-slot"><svg class="ic"><use href="#i-folder"/></svg>Photos <span class="c-on">on HOMENAS</span> <svg class="ic caret"><use href="#i-chev"/></svg></span>
+          </p>
+          <p class="c-explain"><code>\\HOMENAS\Media\Photos</code> will become an exact copy of <code>D:\Photos\2026</code>. <span class="c-warn">Files that are only on HOMENAS will be removed.</span> You can restore them for 30 days.</p>
+          <div class="c-actions">
+            <button class="c-primary">Compare</button>
+            <button class="c-ghost"><svg class="ic sm"><use href="#i-swap"/></svg>Swap sides</button>
+          </div>
+          <h2 class="c-h2">Recent</h2>
+          <div class="c-row"><p>Synced <b>Projects</b> between <b>Samsung T7</b> and <b>This PC</b></p><span>Last week</span><button>Use again</button></div>
+          <div class="c-row"><p>Copied new files from <b>Exports</b> on <b>STUDIO-LAPTOP</b> to <b>Samsung T7</b></p><span>Dec 9</span><button>Use again</button></div>
+          <div class="c-row"><p>Mirrored <b>Website</b> on <b>Samsung T7</b> onto <b>HOMENAS</b></p><span>Dec 2</span><button>Use again</button></div>
+        </div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>C. Say what happens: fill in a sentence</h3>
+      <p>The screen reads as a sentence you complete. The line underneath spells out the result in plain words, including what gets deleted. It's the clearest about risk, but it shows less about each device (no free space or status) at a glance.</p>
+    </div>
+  </div>
+
+</div>
