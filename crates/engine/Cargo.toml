@@ -16,4 +16,13 @@ serde_json = "1.0.157"
 tempfile = "3.27.0"
 
 [target."cfg(windows)".dependencies]
-windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_Security",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_Power",
+    "Win32_System_Threading",
+    "Win32_NetworkManagement_WNet",
+] }

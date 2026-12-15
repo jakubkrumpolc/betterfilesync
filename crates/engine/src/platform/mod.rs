@@ -1,5 +1,12 @@
 //! Platform API. The only place with OS-specific code.
 
+use crate::paths::{RelPath, fold, long_path};
+use serde::{Deserialize, Serialize};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+
 #[cfg(windows)]
 mod windows;
 
@@ -62,5 +69,326 @@ pub fn classify(e: &std::io::Error) -> crate::fs::ProblemKind {
         ErrorKind::StorageFull | ErrorKind::QuotaExceeded => ProblemKind::DiskFull,
         ErrorKind::DirectoryNotEmpty => ProblemKind::NotEmpty,
         _ => ProblemKind::Other,
+    }
+}
+
+/// How long the reachability probe waits so a NAS can wake its disks.
+pub const WAKE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A folder's stable identity, independent of drive letters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Location {
+    /// A folder on a local volume. `rel` is `/`-separated, no leading slash.
+    Volume { serial: u32, rel: String },
+    /// A folder on a network share.
+    Network {
+        server: String,
+        share: String,
+        rel: String,
+    },
+}
+
+impl Location {
+    /// Storage key: equal for folders that are the same place, whatever their spelling.
+    pub fn id(&self) -> String {
+        match self {
+            Location::Volume { serial, rel } => {
+                format!("vol:{serial:08X}/{}", RelPath::new(rel).key().as_str())
+            }
+            Location::Network { server, share, rel } => format!(
+                "net:{}/{}/{}",
+                fold(server),
+                fold(share),
+                RelPath::new(rel).key().as_str()
+            ),
+        }
+    }
+
+    fn rel(&self) -> &str {
+        match self {
+            Location::Volume { rel, .. } | Location::Network { rel, .. } => rel,
+        }
+    }
+}
+
+/// True when both are on the same volume (or the same share) and one folder
+/// is the other or lies inside it.
+pub fn overlaps(a: &Location, b: &Location) -> bool {
+    let same_place = match (a, b) {
+        (Location::Volume { serial: x, .. }, Location::Volume { serial: y, .. }) => x == y,
+        (
+            Location::Network {
+                server: s1,
+                share: h1,
+                ..
+            },
+            Location::Network {
+                server: s2,
+                share: h2,
+                ..
+            },
+        ) => fold(s1) == fold(s2) && fold(h1) == fold(h2),
+        _ => false,
+    };
+    if !same_place {
+        return false;
+    }
+    let (ka, kb) = (RelPath::new(a.rel()).key(), RelPath::new(b.rel()).key());
+    ka.is_within(&kb) || kb.is_within(&ka)
+}
+
+/// Splits `\\server\share\rest` or `\\?\UNC\server\share\rest` into
+/// (server, share, `/`-separated rest).
+pub fn parse_unc(p: &Path) -> Option<(String, String, String)> {
+    let s = p.to_string_lossy().replace('/', "\\");
+    let body = if let Some(r) = s.strip_prefix(r"\\?\UNC\") {
+        r
+    } else if s.starts_with(r"\\?\") || s.starts_with(r"\\.\") {
+        return None;
+    } else {
+        s.strip_prefix(r"\\")?
+    };
+    let mut parts = body.split('\\').filter(|x| !x.is_empty());
+    let server = parts.next()?;
+    let share = parts.next()?;
+    let rest: Vec<&str> = parts.collect();
+    Some((server.into(), share.into(), rest.join("/")))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DeviceKind {
+    Internal,
+    External,
+    Network,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceInfo {
+    pub kind: DeviceKind,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Space {
+    pub free: u64,
+    pub total: u64,
+}
+
+/// A drive the user can pick a folder on. Network drives are listed without
+/// touching the network, so `space` is `None` for them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Device {
+    pub info: DeviceInfo,
+    pub root: PathBuf,
+    pub space: Option<Space>,
+}
+
+/// A folder the user chose, resolved to its identity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderRef {
+    /// The usable path. A mapped drive becomes its `\\server\share\...` form.
+    pub path: PathBuf,
+    pub location: Location,
+    pub device: DeviceInfo,
+}
+
+/// Keeps the computer awake while alive; releases the request on drop.
+pub struct AwakeGuard {
+    _request: Box<dyn Send>,
+}
+
+impl std::fmt::Debug for AwakeGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AwakeGuard")
+    }
+}
+
+pub trait Platform: Send + Sync {
+    /// Identifies `path`. Fails with `NotFound` when the folder doesn't exist.
+    fn resolve(&self, path: &Path) -> io::Result<FolderRef>;
+    /// Finds where `loc` is now (drive letters change). Never touches the network.
+    fn locate(&self, loc: &Location) -> Option<PathBuf>;
+    fn space(&self, path: &Path) -> io::Result<Space>;
+    /// Lists drives without touching any network share.
+    fn devices(&self) -> Vec<Device>;
+    fn keep_awake(&self) -> io::Result<AwakeGuard>;
+}
+
+/// The platform implementation for this operating system.
+pub fn current() -> Arc<dyn Platform> {
+    #[cfg(windows)]
+    {
+        Arc::new(windows::WindowsPlatform)
+    }
+    #[cfg(not(windows))]
+    {
+        Arc::new(Unsupported)
+    }
+}
+
+/// Placeholder until other platforms are implemented.
+#[cfg(not(windows))]
+struct Unsupported;
+
+#[cfg(not(windows))]
+impl Platform for Unsupported {
+    fn resolve(&self, _path: &Path) -> io::Result<FolderRef> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn locate(&self, _loc: &Location) -> Option<PathBuf> {
+        None
+    }
+    fn space(&self, _path: &Path) -> io::Result<Space> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn devices(&self) -> Vec<Device> {
+        Vec::new()
+    }
+    fn keep_awake(&self) -> io::Result<AwakeGuard> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Reachability {
+    Reachable,
+    Unreachable { detail: String },
+    TimedOut,
+}
+
+/// Lists the folder on a helper thread and waits up to `timeout`.
+pub fn probe(path: &Path, timeout: Duration) -> Reachability {
+    let p = long_path(path);
+    probe_with(move || std::fs::read_dir(p).map(|_| ()), timeout)
+}
+
+/// Runs `check` on a detached helper thread and waits up to `timeout`. A check
+/// that hangs past the timeout is left running; it cannot be cancelled.
+pub fn probe_with(
+    check: impl FnOnce() -> io::Result<()> + Send + 'static,
+    timeout: Duration,
+) -> Reachability {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(check());
+    });
+    match rx.recv_timeout(timeout) {
+        Ok(Ok(())) => Reachability::Reachable,
+        Ok(Err(e)) => Reachability::Unreachable {
+            detail: e.to_string(),
+        },
+        Err(mpsc::RecvTimeoutError::Timeout) => Reachability::TimedOut,
+        Err(mpsc::RecvTimeoutError::Disconnected) => Reachability::Unreachable {
+            detail: "the check stopped unexpectedly".into(),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use std::time::Duration;
+
+    fn net(server: &str, share: &str, rel: &str) -> Location {
+        Location::Network {
+            server: server.into(),
+            share: share.into(),
+            rel: rel.into(),
+        }
+    }
+
+    #[test]
+    fn location_ids_ignore_case() {
+        assert_eq!(
+            net("HOMENAS", "Photos", "2024").id(),
+            net("homenas", "photos", "2024").id()
+        );
+        assert_ne!(
+            net("homenas", "photos", "2024").id(),
+            net("homenas", "photos", "2025").id()
+        );
+    }
+
+    #[test]
+    fn volume_ids_use_uppercase_hex_serial() {
+        let v = Location::Volume {
+            serial: 0xAB12,
+            rel: "Users/X".into(),
+        };
+        assert_eq!(v.id(), "vol:0000AB12/users/x");
+    }
+
+    #[test]
+    fn overlap_detects_same_or_nested_folders() {
+        // Review Focus 5
+        assert!(overlaps(
+            &net("HOMENAS", "photos", ""),
+            &net("homenas", "Photos", "2024/jan")
+        ));
+        assert!(overlaps(&net("nas", "s", "a"), &net("nas", "s", "a")));
+        assert!(!overlaps(
+            &net("nas", "s", "Photos"),
+            &net("nas", "s", "Photos2")
+        ));
+        assert!(!overlaps(&net("nas", "s", ""), &net("nas", "t", "")));
+        let vol = |serial, rel: &str| Location::Volume {
+            serial,
+            rel: rel.into(),
+        };
+        assert!(overlaps(&vol(7, "Users/x"), &vol(7, "users/X/Docs")));
+        assert!(!overlaps(&vol(7, "a"), &vol(8, "a")));
+        assert!(!overlaps(&vol(7, "a"), &net("nas", "s", "a")));
+    }
+
+    #[test]
+    fn parses_unc_paths() {
+        assert_eq!(
+            parse_unc(Path::new(r"\\HOMENAS\photos\2024\jan")),
+            Some(("HOMENAS".into(), "photos".into(), "2024/jan".into()))
+        );
+        assert_eq!(
+            parse_unc(Path::new(r"\\?\UNC\nas\s\x")),
+            Some(("nas".into(), "s".into(), "x".into()))
+        );
+        assert_eq!(parse_unc(Path::new(r"C:\x")), None);
+        assert_eq!(parse_unc(Path::new(r"\\?\C:\x")), None);
+    }
+
+    #[test]
+    fn probe_times_out_while_a_nas_wakes() {
+        let slow = probe_with(
+            || {
+                std::thread::sleep(Duration::from_millis(300));
+                Ok(())
+            },
+            Duration::from_millis(50),
+        );
+        assert_eq!(slow, Reachability::TimedOut);
+    }
+
+    #[test]
+    fn probe_with_reports_results() {
+        assert_eq!(
+            probe_with(|| Ok(()), Duration::from_secs(5)),
+            Reachability::Reachable
+        );
+        let bad = probe_with(
+            || Err(std::io::Error::other("gone")),
+            Duration::from_secs(5),
+        );
+        assert_eq!(
+            bad,
+            Reachability::Unreachable {
+                detail: "gone".into()
+            }
+        );
     }
 }
