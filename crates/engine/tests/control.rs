@@ -550,3 +550,37 @@ fn full_disk_with_parallel_copies_stops_every_worker_cleanly() {
         rec.count(|e| matches!(e, Event::OpFinished { .. }))
     );
 }
+#[test]
+fn a_copy_already_in_place_before_the_drop_only_sets_its_attributes() {
+    // Ruling R12. One copy makes 8 counted calls: stat, mkdir, copy, stat,
+    // stat, stat, rename, set_attributes. The connection drops at the last.
+    let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write_file(l.path(), "a.txt", b"new", T0);
+    set_attrs(l.path(), "a.txt", false, true);
+    let (_, plan) = plan_for(
+        l.path(),
+        r.path(),
+        Mode::Mirror,
+        &Selection::default(),
+        None,
+    );
+    let fs = Arc::new(FaultyFs::new(7, Fault::Drop));
+    let rec = reconnecting(&fs);
+    let rep = exec(
+        l.path(),
+        r.path(),
+        &plan,
+        &*fs,
+        &opts(1),
+        &Control::default(),
+        &rec,
+    );
+    assert_eq!(rec.count(|e| matches!(e, Event::ConnectionBack { .. })), 1);
+    assert_eq!(rep.end, RunEnd::Completed);
+    assert_eq!(rep.outcomes, [OpOutcome::Done]);
+    assert_eq!(read(r.path(), "a.txt"), b"new");
+    assert_eq!(attrs(r.path(), "a.txt"), (false, true));
+    // The copy already in place was not moved into the restore folder.
+    assert!(!r.path().join(".filesync-restore").exists());
+    assert!(tmp_files(r.path()).is_empty());
+}

@@ -24,12 +24,16 @@ use std::time::{Duration, Instant};
 /// The longest a waiting worker goes without looking at the [`Control`] flags.
 const TICK: Duration = Duration::from_millis(100);
 
+/// The shortest interval between two checks of a lost connection.
+const MIN_RETRY: Duration = Duration::from_millis(10);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecOptions {
     /// How many files are copied at the same time; 0 counts as 1.
     pub parallel_copies: usize,
-    /// How often a lost connection is checked again.
+    /// How often a lost connection is checked again. Less than 10 ms counts
+    /// as 10 ms.
     pub retry_every: Duration,
 }
 
@@ -282,7 +286,8 @@ impl RunReport {
 /// that its folders are reachable, the target's first. If one isn't, every
 /// worker waits while one of them checks again every `opts.retry_every`, or
 /// at once on [`Control::retry_now`]. When it is back, the op runs again from
-/// the start, with a new temporary name.
+/// the start, with a new temporary name. A copy that an earlier attempt
+/// already put in place only gets its attributes set (ruling R12).
 pub fn execute(
     plan: &Plan,
     roots: &PerSide<PathBuf>,
@@ -297,7 +302,7 @@ pub fn execute(
         roots,
         fs,
         bins,
-        opts,
+        retry_every: opts.retry_every.max(MIN_RETRY),
         control,
         sink,
         // Ops are in id order, so each key ends up with its last op's id.
@@ -380,7 +385,8 @@ struct Ctx<'a> {
     roots: &'a PerSide<PathBuf>,
     fs: &'a dyn Fs,
     bins: &'a PerSide<RestoreBin>,
-    opts: &'a ExecOptions,
+    /// `opts.retry_every`, at least [`MIN_RETRY`].
+    retry_every: Duration,
     control: &'a Control,
     sink: &'a dyn EventSink,
     /// The id of each item's last op.
@@ -547,8 +553,9 @@ impl Ctx<'_> {
     }
 
     /// Runs `op`, and again from the start each time a lost connection comes
-    /// back. A copy stopped by cancel or a full disk ends `NotRun`. A full
-    /// disk stops the run.
+    /// back, unless an earlier attempt already put the copy in place (ruling
+    /// R12, see [`finish_placed`]). A copy stopped by cancel or a full disk
+    /// ends `NotRun`. A full disk stops the run.
     fn attempt(&self, op: &Op) -> OpOutcome {
         let size = match &op.kind {
             OpKind::Copy { expect, .. } => expect.size,
@@ -556,20 +563,25 @@ impl Ctx<'_> {
         };
         // The most bytes any attempt of this op has written, up to its size.
         let mut high = 0;
+        let mut rerun = false;
         loop {
             let reconnects = self.gate.lock().reconnects;
             let mut written = 0;
             let mut stopped = false;
-            let result = run_op(self, op, &mut |n| {
-                written += n;
-                let mark = written.min(size);
-                if mark > high {
-                    self.add_bytes(mark - high);
-                    high = mark;
-                }
-                stopped = !self.hold();
-                !stopped
-            });
+            let placed = if rerun { finish_placed(self, op) } else { None };
+            let result = match placed {
+                Some(result) => result,
+                None => run_op(self, op, &mut |n| {
+                    written += n;
+                    let mark = written.min(size);
+                    if mark > high {
+                        self.add_bytes(mark - high);
+                        high = mark;
+                    }
+                    stopped = !self.hold();
+                    !stopped
+                }),
+            };
             let skip = match result {
                 Ok(()) => return OpOutcome::Done,
                 // Stopped through `on_bytes`; `copy` removed its temporary file.
@@ -586,6 +598,7 @@ impl Ctx<'_> {
                         discard(self.fs, tmp);
                     }
                     if self.hold() {
+                        rerun = true;
                         continue;
                     }
                 }
@@ -647,7 +660,7 @@ impl Ctx<'_> {
             if self.stopping(&mut state) {
                 return false;
             }
-            if checked.elapsed() >= self.opts.retry_every || self.control.take_retry() {
+            if checked.elapsed() >= self.retry_every || self.control.take_retry() {
                 drop(state);
                 let back = self.fs.reachable(self.roots.get(side));
                 state = self.gate.lock();
@@ -661,7 +674,7 @@ impl Ctx<'_> {
                 checked = Instant::now();
                 continue;
             }
-            let until_check = self.opts.retry_every.saturating_sub(checked.elapsed());
+            let until_check = self.retry_every.saturating_sub(checked.elapsed());
             state = self.gate.wait(state, until_check.min(TICK));
         }
     }
@@ -799,7 +812,35 @@ fn copy(
         skip.leftover = discard(fs, &tmp);
         return Err(skip);
     }
-    fs.set_attributes(&dest, expect.readonly, expect.hidden)
+    set_attributes(fs, &dest, expect)
+}
+
+/// Ruling R12, for a copy that runs again after a lost connection: an earlier
+/// attempt may already have put the file in place, when the connection
+/// dropped at step 8 or the reply to the step-7 rename was lost. If the
+/// target at `path` has `expect`'s content, only step 8 is left, so it does
+/// that. `None` when the copy must run from step 1. Never used on a first
+/// attempt: the comparison found the target different.
+fn finish_placed(ctx: &Ctx, op: &Op) -> Option<Result<(), Skip>> {
+    let OpKind::Copy {
+        from, path, expect, ..
+    } = &op.kind
+    else {
+        return None;
+    };
+    let dest = path.to_os(ctx.roots.get(from.other()));
+    match ctx.fs.stat(&dest) {
+        Ok(Some((Kind::File, m))) if m.same_content(expect) => {
+            Some(set_attributes(ctx.fs, &dest, expect))
+        }
+        Ok(_) => None,
+        Err(e) => Some(Err(e.into())),
+    }
+}
+
+/// Step 8: gives the copy at `dest` the source's read-only and hidden attributes.
+fn set_attributes(fs: &dyn Fs, dest: &Path, expect: &Meta) -> Result<(), Skip> {
+    fs.set_attributes(dest, expect.readonly, expect.hidden)
         .map_err(|e| Skip {
             kind: classify(&e),
             detail: format!("copied, but its attributes could not be set: {e}"),
