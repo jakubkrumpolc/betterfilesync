@@ -60,7 +60,7 @@ impl RelPath {
     }
 
     pub fn key(&self) -> Key {
-        Key(self.0.nfc().collect::<String>().to_lowercase())
+        Key(fold(&self.0))
     }
 
     /// The real filesystem path under `root`, long-path safe.
@@ -71,6 +71,11 @@ impl RelPath {
         }
         p
     }
+}
+
+/// The matching rule for names: NFC, then lowercase.
+pub(crate) fn fold(s: &str) -> String {
+    s.nfc().collect::<String>().to_lowercase()
 }
 
 /// NFC + lowercase form of a [`RelPath`]. Ordering is component by component
