@@ -1,8 +1,11 @@
 #![allow(dead_code)]
 
 pub mod fakes;
+pub mod fixtures;
+pub mod invariants;
 pub mod run;
 
+use filesync_engine::compare::{Action, Comparison, Note};
 use filesync_engine::excludes::Excludes;
 use filesync_engine::paths::{Key, RelPath};
 use filesync_engine::scan::{Tree, scan};
@@ -51,6 +54,15 @@ pub fn mtime_s(root: &Path, rel: &str) -> i64 {
 
 pub fn key(rel: &str) -> Key {
     RelPath::new(rel).key()
+}
+
+/// The action and note of the item at `path`. Panics when there is none.
+pub fn act(c: &Comparison, path: &str) -> (Action, Option<Note>) {
+    let it = c
+        .items
+        .get(&key(path))
+        .unwrap_or_else(|| panic!("no item for {path}"));
+    (it.action, it.note.clone())
 }
 
 pub fn scan_ok(root: &Path) -> Tree {

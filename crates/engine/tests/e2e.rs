@@ -1,0 +1,498 @@
+mod support;
+
+use chrono::TimeDelta;
+use filesync_engine::platform::{self, AwakeGuard, Device, FolderRef, Location, Platform, Space};
+use filesync_engine::restore::run_folder_name;
+use filesync_engine::{
+    Action, CompareError, CompareRequest, Compared, Control, ExecOptions, Guard, Mode, NullSink,
+    Resolution, RunEnd, ScanProgress, Selection, Side, SyncError, Way,
+};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use support::fakes::SpacePlatform;
+use support::fixtures::{all_differences, random};
+use support::invariants::*;
+use support::run::Env;
+use support::*;
+
+#[test]
+fn mirror_end_to_end() {
+    let env = Env::new();
+    all_differences(env.left(), env.right());
+    let (bl, br) = (Snapshot::take(env.left()), Snapshot::take(env.right()));
+    let c = env.compare(Mode::Mirror);
+    env.sync(&c, &Selection::default());
+    assert_mirrored(env.left(), env.right(), &[]);
+    assert_eq!(Snapshot::take(env.left()), bl);
+    assert_no_data_lost(&br, env.right());
+    env.assert_nothing_left_to_do(Mode::Mirror);
+}
+
+#[test]
+fn mirror_leaves_left_out_folders_untouched() {
+    let env = Env::new();
+    write_file(env.left(), "keep/a", b"a", T0);
+    write_file(env.left(), "skip/b", b"b", T0);
+    write_file(env.right(), "skip/old", b"o", T0);
+    let c = env.compare(Mode::Mirror);
+    let mut sel = Selection::default();
+    sel.left_out.insert(key("skip"));
+    env.sync(&c, &sel);
+    assert!(
+        env.right().join("keep/a").exists()
+            && env.right().join("skip/old").exists()
+            && !env.right().join("skip/b").exists()
+    );
+    assert_mirrored(env.left(), env.right(), &["skip"]);
+}
+
+#[test]
+fn update_does_not_bring_back_deleted_files() {
+    let env = Env::new();
+    write_file(env.left(), "a.txt", b"a", T0);
+    write_file(env.left(), "b.txt", b"b", T0);
+    let c = env.compare(Mode::Update);
+    env.sync(&c, &Selection::default());
+    std::fs::remove_file(env.right().join("b.txt")).unwrap();
+    let c = env.compare(Mode::Update);
+    let (s, _) = env.engine.check(&c, &Selection::default());
+    assert_eq!((s.deleted_on_right, s.totals.new.files), (1, 0));
+    env.sync(&c, &Selection::default());
+    assert!(!env.right().join("b.txt").exists());
+    let mut sel = Selection::default();
+    sel.opted_in.insert(key("b.txt"));
+    env.sync(&env.compare(Mode::Update), &sel);
+    assert_eq!(read(env.right(), "b.txt"), b"b");
+}
+
+#[test]
+fn update_without_stored_state_copies_everything_missing() {
+    let env = Env::new();
+    write_file(env.left(), "b.txt", b"b", T0);
+    env.sync(&env.compare(Mode::Update), &Selection::default());
+    std::fs::remove_file(env.right().join("b.txt")).unwrap();
+    std::fs::remove_dir_all(env.data().join("pairs")).unwrap();
+    assert_eq!(
+        act(&env.compare(Mode::Update).comparison, "b.txt").0,
+        Action::Copy(Way::ToRight)
+    );
+}
+
+#[test]
+fn two_way_end_to_end() {
+    let env = Env::new();
+    write_file(env.left(), "a", b"a1", T0);
+    write_file(env.right(), "b", b"b1", T0);
+    write_file(env.left(), "c", b"c1", T0);
+    env.sync(&env.compare(Mode::TwoWay), &Selection::default());
+    write_file(env.left(), "a", b"a2", T0 + 100);
+    write_file(env.right(), "b", b"b2", T0 + 100);
+    std::fs::remove_file(env.right().join("c")).unwrap();
+    let before = (Snapshot::take(env.left()), Snapshot::take(env.right()));
+    env.sync(&env.compare(Mode::TwoWay), &Selection::default());
+    for d in [env.left(), env.right()] {
+        assert_eq!(
+            (read(d, "a"), read(d, "b")),
+            (b"a2".to_vec(), b"b2".to_vec())
+        );
+        assert!(!d.join("c").exists());
+    }
+    assert_no_data_lost(&before.0, env.left());
+    assert_no_data_lost(&before.1, env.right());
+    env.assert_nothing_left_to_do(Mode::TwoWay);
+}
+
+#[test]
+fn two_way_conflicts_are_left_alone_until_resolved() {
+    let env = Env::new();
+    write_file(env.left(), "a", b"left", T0);
+    write_file(env.right(), "a", b"right", T0 + 100);
+    env.sync(&env.compare(Mode::TwoWay), &Selection::default());
+    assert_eq!(
+        (read(env.left(), "a"), read(env.right(), "a")),
+        (b"left".to_vec(), b"right".to_vec())
+    );
+    let mut sel = Selection::default();
+    sel.resolutions.insert(key("a"), Resolution::KeepRight);
+    env.sync(&env.compare(Mode::TwoWay), &sel);
+    assert_eq!(read(env.left(), "a"), b"right");
+    assert_eq!(std::fs::read(restored(env.left(), "a")).unwrap(), b"left");
+}
+
+#[test]
+fn swapping_sides_reuses_two_way_state() {
+    let env = Env::new();
+    write_file(env.left(), "a", b"a", T0);
+    env.sync(&env.compare(Mode::TwoWay), &Selection::default());
+    std::fs::remove_file(env.left().join("a")).unwrap();
+    let c = env.compare_swapped(Mode::TwoWay); // left = env.right(), right = env.left()
+    assert_eq!(act(&c.comparison, "a").0, Action::Remove(Side::Left));
+}
+
+#[test]
+fn random_scenarios_keep_every_invariant() {
+    for seed in 0..30 {
+        for mode in [Mode::Mirror, Mode::Update, Mode::TwoWay] {
+            let env = Env::new();
+            random(seed, env.left(), env.right());
+            let (bl, br) = (Snapshot::take(env.left()), Snapshot::take(env.right()));
+            env.sync(&env.compare(mode), &Selection::default());
+            if mode != Mode::TwoWay {
+                assert_eq!(Snapshot::take(env.left()), bl, "seed {seed} {mode:?}");
+            } else {
+                assert_no_data_lost(&bl, env.left());
+            }
+            assert_no_data_lost(&br, env.right());
+            if mode == Mode::Mirror {
+                assert_mirrored(env.left(), env.right(), &[]);
+            }
+            env.assert_nothing_left_to_do(mode);
+        }
+    }
+}
+
+fn request(l: &Path, r: &Path) -> CompareRequest {
+    CompareRequest {
+        left: l.into(),
+        right: r.into(),
+        mode: Mode::Mirror,
+        always_leave_out: vec![],
+    }
+}
+
+#[test]
+fn overlapping_or_unreachable_folders_are_refused() {
+    let env = Env::new();
+    mkdir(env.left(), "inner");
+    let cmp = |r: CompareRequest| env.engine.compare(&r, &|_| {}, &AtomicBool::new(false));
+    assert!(matches!(
+        cmp(request(env.left(), env.left())),
+        Err(CompareError::Overlap)
+    ));
+    assert!(matches!(
+        cmp(request(env.left(), &env.left().join("inner"))),
+        Err(CompareError::Overlap)
+    ));
+    assert!(matches!(
+        cmp(request(env.left(), &env.right().join("missing"))),
+        Err(CompareError::Unreachable {
+            side: Side::Right,
+            ..
+        })
+    ));
+    // When both are missing, the left one is reported.
+    assert!(matches!(
+        cmp(request(
+            &env.left().join("gone"),
+            &env.right().join("missing")
+        )),
+        Err(CompareError::Unreachable {
+            side: Side::Left,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn compare_can_be_cancelled() {
+    let env = Env::new();
+    write_file(env.left(), "a", b"a", T0);
+    let r = env.engine.compare(
+        &request(env.left(), env.right()),
+        &|_| {},
+        &AtomicBool::new(true),
+    );
+    assert!(matches!(r, Err(CompareError::Cancelled)));
+}
+
+#[test]
+fn compare_reports_scan_progress_for_both_sides() {
+    let env = Env::new();
+    write_file(env.left(), "a", b"a", T0);
+    write_file(env.left(), "b", b"b", T0);
+    let seen = Mutex::new(Vec::new());
+    let c = env
+        .engine
+        .compare(
+            &request(env.left(), env.right()),
+            &|p: ScanProgress| seen.lock().unwrap().push((p.side, p.entries)),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    let seen = seen.into_inner().unwrap();
+    assert!(seen.contains(&(Side::Left, 2)) && seen.contains(&(Side::Right, 0)));
+    assert_eq!(c.mode, Mode::Mirror);
+}
+
+#[test]
+fn always_left_out_names_are_not_compared() {
+    let env = Env::new();
+    write_file(env.left(), "a.txt", b"a", T0);
+    write_file(env.left(), "cache/x", b"x", T0);
+    let mut req = request(env.left(), env.right());
+    req.always_leave_out = vec!["cache".into()];
+    let c = env
+        .engine
+        .compare(&req, &|_| {}, &AtomicBool::new(false))
+        .unwrap();
+    assert!(c.comparison.items.contains_key(&key("a.txt")));
+    assert!(!c.comparison.items.contains_key(&key("cache")));
+}
+
+#[test]
+fn guard_rails_stop_sync() {
+    let env = Env::new();
+    write_file(env.right(), "a", b"a", T0);
+    let run = |c: &Compared, confirmed| {
+        env.engine.sync(
+            c,
+            &Selection::default(),
+            confirmed,
+            &ExecOptions::default(),
+            &Control::default(),
+            &NullSink,
+        )
+    };
+    assert!(
+        matches!(run(&env.compare(Mode::Mirror), true), Err(SyncError::Blocked(g)) if g == [Guard::EmptySourceMirror])
+    );
+    write_file(env.left(), "k", b"k", T0);
+    assert!(matches!(
+        run(&env.compare(Mode::Mirror), false),
+        Err(SyncError::NeedsConfirmation(_))
+    ));
+    assert!(run(&env.compare(Mode::Mirror), true).is_ok());
+    let tight = Env::with_platform(Arc::new(SpacePlatform {
+        inner: platform::current(),
+        free: 0,
+    }));
+    write_file(tight.left(), "big", b"12345", T0);
+    assert!(
+        matches!(tight.engine.sync(&tight.compare(Mode::Mirror), &Selection::default(), true, &ExecOptions::default(), &Control::default(), &NullSink),
+        Err(SyncError::Blocked(g)) if matches!(g[..], [Guard::NotEnoughSpace { side: Side::Right, need: 5, free: 0 }]))
+    );
+}
+
+#[test]
+fn only_written_sides_are_cleaned() {
+    let env = Env::new();
+    for d in [env.left(), env.right()] {
+        write_file(d, ".filesync-restore/2020-01-01 00-00-00/x", b"x", T0);
+        write_file(d, ".~fs00000000.filesync-tmp", b"partial", T0);
+    }
+    write_file(env.left(), "f", b"f", T0);
+    env.sync(&env.compare(Mode::Mirror), &Selection::default());
+    assert!(
+        env.left()
+            .join(".filesync-restore/2020-01-01 00-00-00/x")
+            .exists()
+            && env.left().join(".~fs00000000.filesync-tmp").exists()
+    );
+    assert!(
+        !env.right()
+            .join(".filesync-restore/2020-01-01 00-00-00")
+            .exists()
+            && !env.right().join(".~fs00000000.filesync-tmp").exists()
+    );
+}
+
+#[test]
+fn two_way_cleans_both_sides() {
+    let env = Env::new();
+    for d in [env.left(), env.right()] {
+        write_file(d, ".filesync-restore/2020-01-01 00-00-00/x", b"x", T0);
+        write_file(d, "sub/.~fs0000abcd.filesync-tmp", b"partial", T0);
+    }
+    env.sync(&env.compare(Mode::TwoWay), &Selection::default());
+    for d in [env.left(), env.right()] {
+        assert!(!d.join(".filesync-restore/2020-01-01 00-00-00").exists());
+        assert!(tmp_files(d).is_empty());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn sync_runs_even_when_cleanup_fails() {
+    let env = Env::new();
+    write_file(
+        env.right(),
+        ".filesync-restore/2020-01-01 00-00-00/x",
+        b"x",
+        T0,
+    );
+    write_file(env.right(), ".~fs00000000.filesync-tmp", b"partial", T0);
+    write_file(env.left(), "f", b"f", T0);
+    let c = env.compare(Mode::Mirror);
+    // Open files can't be deleted, so neither the old run folder nor the
+    // leftover can go.
+    let _a = lock_file(&env.right().join(".filesync-restore/2020-01-01 00-00-00/x"));
+    let _b = lock_file(&env.right().join(".~fs00000000.filesync-tmp"));
+    assert_eq!(env.sync(&c, &Selection::default()).end, RunEnd::Completed);
+    assert_eq!(read(env.right(), "f"), b"f");
+    // Nor when the restore folder can't even be listed.
+    write_file(env.left(), "g", b"g", T0);
+    let c = env.compare(Mode::Mirror);
+    let _deny = deny_listing(&env.right().join(".filesync-restore"));
+    assert_eq!(env.sync(&c, &Selection::default()).end, RunEnd::Completed);
+    assert_eq!(read(env.right(), "g"), b"g");
+}
+
+#[test]
+fn mirror_neither_loads_nor_stores_state() {
+    let env = Env::new();
+    write_file(env.left(), "a", b"a", T0);
+    env.sync(&env.compare(Mode::Mirror), &Selection::default());
+    assert!(!env.data().join("pairs").exists());
+    env.sync(&env.compare(Mode::Update), &Selection::default());
+    assert!(env.compare(Mode::Update).state.is_some());
+    let c = env.compare(Mode::Mirror);
+    assert!(c.state.is_none() && !c.comparison.had_state);
+}
+
+#[test]
+fn log_lists_every_operation() {
+    let env = Env::new();
+    write_file(env.left(), "new.txt", b"n", T0);
+    let rep = env.sync(&env.compare(Mode::Mirror), &Selection::default());
+    let log = std::fs::read_to_string(rep.log_path.unwrap()).unwrap();
+    assert!(
+        log.contains("Mode: Mirror")
+            && log.contains("copy L->R new.txt\tdone")
+            && log.trim_end().ends_with("Result: Completed")
+    );
+}
+
+#[test]
+fn a_cancelled_run_is_logged_too() {
+    let env = Env::new();
+    write_file(env.left(), "a.txt", b"a", T0);
+    let c = env.compare(Mode::TwoWay);
+    let control = Control::default();
+    control.cancel();
+    let rep = env
+        .engine
+        .sync(
+            &c,
+            &Selection::default(),
+            true,
+            &ExecOptions::default(),
+            &control,
+            &NullSink,
+        )
+        .unwrap();
+    assert_eq!(rep.end, RunEnd::Cancelled);
+    let path = rep.log_path.unwrap();
+    assert!(path.starts_with(env.data().join("logs")));
+    let log = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(
+        lines[..3],
+        [
+            format!("From: {}", c.sides.left.path.display()),
+            format!("To: {}", c.sides.right.path.display()),
+            "Mode: TwoWay".to_string(),
+        ]
+    );
+    assert!(lines[3].starts_with("Started: "));
+    assert_eq!(
+        lines[4..],
+        ["copy L->R a.txt\tnot run", "Result: Cancelled"]
+    );
+}
+
+#[test]
+fn logs_are_never_overwritten() {
+    let env = Env::new();
+    write_file(env.left(), "a", b"a", T0);
+    let c = env.compare(Mode::Mirror);
+    // Take the names of the next ten seconds, so the run's own name is taken.
+    let logs = env.data().join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let now = chrono::Local::now();
+    let taken: Vec<PathBuf> = (0..10)
+        .map(|s| {
+            logs.join(format!(
+                "{}.log",
+                run_folder_name(now + TimeDelta::seconds(s))
+            ))
+        })
+        .collect();
+    for p in &taken {
+        std::fs::write(p, "an older log").unwrap();
+    }
+    let path = env.sync(&c, &Selection::default()).log_path.unwrap();
+    assert!(path.to_string_lossy().ends_with(" (2).log"), "{path:?}");
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("copy L->R a\tdone")
+    );
+    for p in &taken {
+        assert_eq!(std::fs::read_to_string(p).unwrap(), "an older log");
+    }
+}
+
+/// The real platform, except that every device has the same name and
+/// keep-awake can be made to fail.
+struct NamedPlatform {
+    inner: Arc<dyn Platform>,
+    name: &'static str,
+    awake_fails: bool,
+}
+
+impl Platform for NamedPlatform {
+    fn resolve(&self, path: &Path) -> io::Result<FolderRef> {
+        let mut f = self.inner.resolve(path)?;
+        f.device.name = self.name.into();
+        Ok(f)
+    }
+    fn locate(&self, loc: &Location) -> Option<PathBuf> {
+        self.inner.locate(loc)
+    }
+    fn space(&self, path: &Path) -> io::Result<Space> {
+        self.inner.space(path)
+    }
+    fn devices(&self) -> Vec<Device> {
+        self.inner.devices()
+    }
+    fn keep_awake(&self) -> io::Result<AwakeGuard> {
+        if self.awake_fails {
+            return Err(io::Error::other("no power requests here"));
+        }
+        self.inner.keep_awake()
+    }
+}
+
+#[test]
+fn keep_both_names_are_safe_for_any_device_name() {
+    let env = Env::with_platform(Arc::new(NamedPlatform {
+        inner: platform::current(),
+        name: "Local Disk (D:)",
+        awake_fails: false,
+    }));
+    write_file(env.left(), "a.txt", b"left", T0);
+    write_file(env.right(), "a.txt", b"right", T0 + 100);
+    let mut sel = Selection::default();
+    sel.resolutions.insert(key("a.txt"), Resolution::KeepBoth);
+    let rep = env.sync(&env.compare(Mode::TwoWay), &sel);
+    assert_eq!(rep.end, RunEnd::Completed);
+    for d in [env.left(), env.right()] {
+        assert_eq!(read(d, "a.txt"), b"left");
+        assert_eq!(read(d, "a (from Local Disk (D-)).txt"), b"right");
+    }
+}
+
+#[test]
+fn sync_runs_without_keep_awake() {
+    let env = Env::with_platform(Arc::new(NamedPlatform {
+        inner: platform::current(),
+        name: "This PC",
+        awake_fails: true,
+    }));
+    write_file(env.left(), "a", b"a", T0);
+    let rep = env.sync(&env.compare(Mode::Mirror), &Selection::default());
+    assert_eq!(rep.end, RunEnd::Completed);
+    assert_eq!(read(env.right(), "a"), b"a");
+}

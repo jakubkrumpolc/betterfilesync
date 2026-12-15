@@ -1,10 +1,13 @@
-//! `Fs` wrappers that inject behaviour into the real filesystem.
+//! `Fs` wrappers that inject behaviour into the real filesystem, and a
+//! `Platform` wrapper that fakes free space.
 
 use filesync_engine::fs::{Fs, RealFs};
 use filesync_engine::model::{Kind, Meta};
 use filesync_engine::paths::long_path;
+use filesync_engine::platform::{AwakeGuard, Device, FolderRef, Location, Platform, Space};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -356,5 +359,36 @@ impl Fs for UnpluggedFs {
     fn reachable(&self, root: &Path) -> bool {
         let gone = self.gone.load(Ordering::SeqCst) && long_path(root) == self.root;
         !gone && self.inner.reachable(root)
+    }
+}
+
+/// `inner`, except that every folder has `free` bytes free.
+pub struct SpacePlatform {
+    pub inner: Arc<dyn Platform>,
+    pub free: u64,
+}
+
+impl Platform for SpacePlatform {
+    fn resolve(&self, path: &Path) -> io::Result<FolderRef> {
+        self.inner.resolve(path)
+    }
+
+    fn locate(&self, loc: &Location) -> Option<PathBuf> {
+        self.inner.locate(loc)
+    }
+
+    fn space(&self, _path: &Path) -> io::Result<Space> {
+        Ok(Space {
+            free: self.free,
+            total: self.free,
+        })
+    }
+
+    fn devices(&self) -> Vec<Device> {
+        self.inner.devices()
+    }
+
+    fn keep_awake(&self) -> io::Result<AwakeGuard> {
+        self.inner.keep_awake()
     }
 }

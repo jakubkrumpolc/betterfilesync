@@ -41,7 +41,8 @@ impl PairState {
 }
 
 /// Names a pair of locations regardless of which one is on the left.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PairKey {
     pub id: String,
     /// True when the caller's left location sorts after its right one, so the

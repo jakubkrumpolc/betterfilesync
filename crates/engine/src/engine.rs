@@ -1,0 +1,379 @@
+//! The facade the command-line tool and the app call: compare two folders,
+//! check the guard rails, and sync.
+
+use crate::compare::{self, Comparison};
+use crate::excludes::Excludes;
+use crate::exec::{self, Control, EventSink, ExecOptions, RunReport};
+use crate::fs::{Fs, RealFs};
+use crate::guards::{Guard, check_guards};
+use crate::log::write_log;
+use crate::model::{Mode, PerSide, Side};
+use crate::paths::RelPath;
+use crate::plan::{Plan, PlanOptions, build_plan};
+use crate::platform::{self, FolderRef, Platform, Reachability, WAKE_TIMEOUT};
+use crate::restore::{self, RestoreBin, run_folder_name};
+use crate::scan::{ScanError, Tree, scan};
+use crate::selection::Selection;
+use crate::state::{PairKey, PairState, StateStore, next_state};
+use crate::summary::{Summary, summarize};
+use chrono::Local;
+use serde::{Deserialize, Serialize};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::Duration;
+
+/// How often a compare waiting for a folder to answer looks at `cancel`.
+const CANCEL_TICK: Duration = Duration::from_millis(100);
+
+/// The most logs one second can have: `<time>.log`, then `<time> (2).log`...
+const MAX_LOGS_PER_SECOND: u32 = 1_000;
+
+/// What to compare.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompareRequest {
+    pub left: PathBuf,
+    pub right: PathBuf,
+    pub mode: Mode,
+    /// Names left out at any depth, on top of the built-in ones.
+    pub always_leave_out: Vec<String>,
+}
+
+/// How far one side's scan has got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanProgress {
+    pub side: Side,
+    pub entries: u64,
+}
+
+/// A finished compare: everything a sync needs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Compared {
+    pub mode: Mode,
+    pub sides: PerSide<FolderRef>,
+    pub comparison: Comparison,
+    pub pair: PairKey,
+    /// The stored state the compare used (Update and Two-way only).
+    pub state: Option<PairState>,
+    /// The engine's temporary files left by an earlier run that stopped.
+    pub tmp_leftovers: PerSide<Vec<RelPath>>,
+}
+
+impl Compared {
+    /// The plan [`Engine::sync`] runs for `sel`; for [`RunReport::counts`]
+    /// and [`RunReport::problems`]. "Keep both" names use the device names.
+    pub fn plan(&self, sel: &Selection) -> Plan {
+        let label = |s: Side| file_name_label(&self.sides.get(s).device.name);
+        let labels = PerSide::new(label(Side::Left), label(Side::Right));
+        build_plan(&self.comparison, sel, &PlanOptions { labels })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, thiserror::Error, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum CompareError {
+    #[error("the folders overlap: one is inside the other")]
+    Overlap,
+    #[error("folder can't be reached: {detail}")]
+    Unreachable { side: Side, detail: String },
+    #[error("compare cancelled")]
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, thiserror::Error, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncError {
+    /// Only the blocking guards.
+    #[error("a guard rail blocks the sync")]
+    Blocked(Vec<Guard>),
+    /// The guards that need the user's confirmation.
+    #[error("the sync needs confirmation")]
+    NeedsConfirmation(Vec<Guard>),
+}
+
+pub struct Engine {
+    data_dir: PathBuf,
+    platform: Arc<dyn Platform>,
+    fs: Arc<dyn Fs>,
+}
+
+impl Engine {
+    /// The current platform and the real file system. `data_dir` holds the
+    /// stored pair states (`pairs`) and the run logs (`logs`).
+    pub fn new(data_dir: PathBuf) -> Engine {
+        Engine::with_parts(data_dir, platform::current(), Arc::new(RealFs))
+    }
+
+    pub fn with_parts(data_dir: PathBuf, platform: Arc<dyn Platform>, fs: Arc<dyn Fs>) -> Engine {
+        Engine {
+            data_dir,
+            platform,
+            fs,
+        }
+    }
+
+    pub fn platform(&self) -> &dyn Platform {
+        &*self.platform
+    }
+
+    /// Waits for both folders to answer (up to [`WAKE_TIMEOUT`], so a NAS can
+    /// wake), identifies them, refuses overlapping ones, scans both at the
+    /// same time and compares them. Stored state is used for Update and
+    /// Two-way only. `cancel` is looked at while waiting and while scanning.
+    pub fn compare(
+        &self,
+        req: &CompareRequest,
+        progress: &(dyn Fn(ScanProgress) + Sync),
+        cancel: &AtomicBool,
+    ) -> Result<Compared, CompareError> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(CompareError::Cancelled);
+        }
+        let paths = PerSide::new(req.left.clone(), req.right.clone());
+        wait_until_reachable(&paths, cancel)?;
+        let resolve = |side: Side| {
+            self.platform
+                .resolve(paths.get(side))
+                .map_err(|e| CompareError::Unreachable {
+                    side,
+                    detail: e.to_string(),
+                })
+        };
+        let sides = PerSide::new(resolve(Side::Left)?, resolve(Side::Right)?);
+        if platform::overlaps(&sides.left.location, &sides.right.location) {
+            return Err(CompareError::Overlap);
+        }
+        let excludes = Excludes::new(&req.always_leave_out);
+        let (mut left, mut right) = scan_both(&sides, &excludes, progress, cancel)?;
+        let tmp_leftovers = PerSide::new(
+            std::mem::take(&mut left.tmp_leftovers),
+            std::mem::take(&mut right.tmp_leftovers),
+        );
+        let pair = PairKey::new(&sides.left.location.id(), &sides.right.location.id());
+        let state = match req.mode {
+            Mode::Mirror => None,
+            Mode::Update | Mode::TwoWay => StateStore::new(&self.data_dir).load(&pair),
+        };
+        let comparison = compare::compare(req.mode, left, right, state.as_ref());
+        Ok(Compared {
+            mode: req.mode,
+            sides,
+            comparison,
+            pair,
+            state,
+            tmp_leftovers,
+        })
+    }
+
+    /// The Review screen's summary and the guard rails that fire. Free space
+    /// the platform can't tell counts as unlimited.
+    pub fn check(&self, c: &Compared, sel: &Selection) -> (Summary, Vec<Guard>) {
+        let summary = summarize(&c.comparison, sel);
+        let free = |s: Side| {
+            self.platform
+                .space(&c.sides.get(s).path)
+                .map_or(u64::MAX, |sp| sp.free)
+        };
+        let guards = check_guards(
+            &c.comparison,
+            &summary,
+            PerSide::new(free(Side::Left), free(Side::Right)),
+        );
+        (summary, guards)
+    }
+
+    /// Runs the sync. Before it starts, each side this mode writes gets its
+    /// expired restore run folders and leftover temporary files deleted (best
+    /// effort: a failure never stops the sync). The computer is kept awake
+    /// while it runs. Afterwards the pair state is stored (Update and Two-way
+    /// only) and the run log written; `report.log_path` stays `None` if the
+    /// log can't be written.
+    pub fn sync(
+        &self,
+        c: &Compared,
+        sel: &Selection,
+        confirmed: bool,
+        opts: &ExecOptions,
+        control: &Control,
+        sink: &dyn EventSink,
+    ) -> Result<RunReport, SyncError> {
+        let (_, guards) = self.check(c, sel);
+        let (blocking, to_confirm): (Vec<Guard>, Vec<Guard>) =
+            guards.into_iter().partition(Guard::is_blocking);
+        if !blocking.is_empty() {
+            return Err(SyncError::Blocked(blocking));
+        }
+        if !confirmed && !to_confirm.is_empty() {
+            return Err(SyncError::NeedsConfirmation(to_confirm));
+        }
+        let now = Local::now();
+        for &side in written_sides(c.mode) {
+            let root = &c.sides.get(side).path;
+            let _ = restore::purge_expired(root, now);
+            for rel in c.tmp_leftovers.get(side) {
+                let _ = self.fs.remove_file(&rel.to_os(root));
+            }
+        }
+        // Not being able to keep the computer awake is no reason not to sync.
+        let awake = self.platform.keep_awake().ok();
+        let plan = c.plan(sel);
+        let roots = PerSide::new(c.sides.left.path.clone(), c.sides.right.path.clone());
+        let started = Local::now();
+        let bins = PerSide::new(
+            RestoreBin::new(&roots.left, started),
+            RestoreBin::new(&roots.right, started),
+        );
+        let mut report = exec::execute(&plan, &roots, &*self.fs, &bins, opts, control, sink);
+        drop(awake);
+        if c.mode != Mode::Mirror {
+            let next = next_state(c.state.as_ref(), &c.comparison, sel, &plan, &report);
+            // A state that can't be saved leaves the previous one in place.
+            let _ = StateStore::new(&self.data_dir).save(&c.pair, &next);
+        }
+        report.log_path = self.save_log(c, &plan, &report).ok();
+        Ok(report)
+    }
+
+    /// Writes the run log to `data_dir/logs/<started>.log`, numbering the
+    /// name when it is taken.
+    fn save_log(&self, c: &Compared, plan: &Plan, report: &RunReport) -> io::Result<PathBuf> {
+        let dir = self.data_dir.join("logs");
+        std::fs::create_dir_all(&dir)?;
+        let stamp = run_folder_name(report.started);
+        for n in 1..=MAX_LOGS_PER_SECOND {
+            let path = if n == 1 {
+                dir.join(format!("{stamp}.log"))
+            } else {
+                dir.join(format!("{stamp} ({n}).log"))
+            };
+            match write_log(&path, c, plan, report) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                other => return other.map(|()| path),
+            }
+        }
+        Err(io::ErrorKind::AlreadyExists.into())
+    }
+}
+
+/// The sides a mode writes into.
+fn written_sides(mode: Mode) -> &'static [Side] {
+    match mode {
+        Mode::Mirror | Mode::Update => &[Side::Right],
+        Mode::TwoWay => &[Side::Left, Side::Right],
+    }
+}
+
+/// Probes both folders at the same time. The probes run on detached threads,
+/// so a cancel returns at once even while a NAS is still waking. When both
+/// fail, the left one is reported.
+fn wait_until_reachable(paths: &PerSide<PathBuf>, cancel: &AtomicBool) -> Result<(), CompareError> {
+    let (tx, rx) = mpsc::channel();
+    for side in [Side::Left, Side::Right] {
+        let (tx, path) = (tx.clone(), paths.get(side).clone());
+        thread::spawn(move || {
+            let _ = tx.send((side, platform::probe(&path, WAKE_TIMEOUT)));
+        });
+    }
+    drop(tx);
+    let mut answers: PerSide<Option<Reachability>> = PerSide::default();
+    while answers.left.is_none() || answers.right.is_none() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(CompareError::Cancelled);
+        }
+        match rx.recv_timeout(CANCEL_TICK) {
+            Ok((side, answer)) => *answers.get_mut(side) = Some(answer),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    for side in [Side::Left, Side::Right] {
+        let detail = match answers.get(side) {
+            Some(Reachability::Reachable) => continue,
+            Some(Reachability::Unreachable { detail }) => detail.clone(),
+            Some(Reachability::TimedOut) => {
+                format!("did not answer within {} seconds", WAKE_TIMEOUT.as_secs())
+            }
+            None => "the check stopped unexpectedly".to_string(),
+        };
+        return Err(CompareError::Unreachable { side, detail });
+    }
+    Ok(())
+}
+
+/// Scans both folders at the same time.
+fn scan_both(
+    sides: &PerSide<FolderRef>,
+    excludes: &Excludes,
+    progress: &(dyn Fn(ScanProgress) + Sync),
+    cancel: &AtomicBool,
+) -> Result<(Tree, Tree), CompareError> {
+    let (left, right) = thread::scope(|s| {
+        let spawn = |side: Side| {
+            let root: &Path = &sides.get(side).path;
+            s.spawn(move || {
+                let report = |entries| progress(ScanProgress { side, entries });
+                scan(root, excludes, &report, cancel)
+            })
+        };
+        let (l, r) = (spawn(Side::Left), spawn(Side::Right));
+        let join = |h: thread::ScopedJoinHandle<'_, _>| {
+            h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+        };
+        (join(l), join(r))
+    });
+    // An empty folder's scan never looks at `cancel`.
+    if cancel.load(Ordering::Relaxed) {
+        return Err(CompareError::Cancelled);
+    }
+    let failed = |side: Side, e: ScanError| match e {
+        ScanError::Cancelled => CompareError::Cancelled,
+        ScanError::RootUnreachable { detail } => CompareError::Unreachable { side, detail },
+    };
+    Ok((
+        left.map_err(|e| failed(Side::Left, e))?,
+        right.map_err(|e| failed(Side::Right, e))?,
+    ))
+}
+
+/// `label` made safe for a file name: each of `<>:"/\|?*` and each control
+/// character becomes `-`, trailing dots and spaces go, and an empty result
+/// becomes "other side".
+fn file_name_label(label: &str) -> String {
+    let safe: String = label
+        .chars()
+        .map(|c| {
+            if c.is_control() || r#"<>:"/\|?*"#.contains(c) {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let safe = safe.trim_end_matches(['.', ' ']);
+    if safe.is_empty() {
+        "other side".to_string()
+    } else {
+        safe.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_names_become_safe_file_name_labels() {
+        assert_eq!(file_name_label("Local Disk (D:)"), "Local Disk (D-)");
+        assert_eq!(file_name_label(r#"a<b>c"d/e\f|g?h*i"#), "a-b-c-d-e-f-g-h-i");
+        assert_eq!(file_name_label("tab\there\u{7f}"), "tab-here-");
+        assert_eq!(file_name_label("NAS. . "), "NAS");
+        assert_eq!(file_name_label(" .."), "other side");
+        assert_eq!(file_name_label(""), "other side");
+        assert_eq!(file_name_label("HOMENAS"), "HOMENAS");
+    }
+}
