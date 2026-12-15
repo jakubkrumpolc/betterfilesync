@@ -4,7 +4,7 @@ use filesync_engine::excludes::Excludes;
 use filesync_engine::paths::{Key, RelPath};
 use filesync_engine::scan::{Tree, scan};
 use std::fs::{self, File, FileTimes};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -92,4 +92,80 @@ impl Drop for DenyGuard {
             .args(["/remove:d", "*S-1-1-0"])
             .output();
     }
+}
+
+/// Files under the single run folder of the restore folder, relative to it, sorted.
+pub fn restore_files(root: &Path) -> Vec<String> {
+    let bin = RelPath::new(".filesync-restore").to_os(root);
+    let runs: Vec<_> = fs::read_dir(&bin)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(runs.len(), 1, "expected exactly one run folder: {runs:?}");
+    let mut out = Vec::new();
+    collect_files(&runs[0], &runs[0], &mut out);
+    out.sort();
+    out
+}
+
+fn collect_files(base: &Path, dir: &Path, out: &mut Vec<String>) {
+    for e in fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            collect_files(base, &p, out);
+        } else {
+            let rel = p.strip_prefix(base).unwrap();
+            out.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+}
+
+/// Path of `rel` inside the single run folder of the restore folder.
+pub fn restored(root: &Path, rel: &str) -> PathBuf {
+    let bin = RelPath::new(".filesync-restore").to_os(root);
+    let run = fs::read_dir(&bin).unwrap().next().unwrap().unwrap().path();
+    RelPath::new(rel).to_os(&run)
+}
+
+/// Every leftover `*.filesync-tmp` file under `root`.
+pub fn tmp_files(root: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.to_string_lossy().ends_with(".filesync-tmp") {
+                out.push(p);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&filesync_engine::paths::long_path(root), &mut out);
+    out.sort();
+    out
+}
+
+pub fn set_attrs(root: &Path, rel: &str, readonly: bool, hidden: bool) {
+    filesync_engine::platform::set_attributes(&RelPath::new(rel).to_os(root), readonly, hidden)
+        .unwrap();
+}
+
+/// `(readonly, hidden)` of `rel`.
+pub fn attrs(root: &Path, rel: &str) -> (bool, bool) {
+    let md = fs::symlink_metadata(RelPath::new(rel).to_os(root)).unwrap();
+    (
+        md.permissions().readonly(),
+        filesync_engine::platform::is_hidden(&md),
+    )
+}
+
+/// Opens `path` with no sharing, so other opens fail with a sharing violation.
+#[cfg(windows)]
+pub fn lock_file(path: &Path) -> File {
+    use std::os::windows::fs::OpenOptionsExt;
+    File::options()
+        .read(true)
+        .share_mode(0)
+        .open(filesync_engine::paths::long_path(path))
+        .unwrap()
 }

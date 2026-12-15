@@ -1,0 +1,163 @@
+//! The restore folder: removed and replaced versions are moved here, never deleted.
+
+use crate::fs::Fs;
+use crate::paths::{RelPath, long_path};
+use crate::platform;
+use chrono::{DateTime, Duration, Local, NaiveDateTime};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use walkdir::WalkDir;
+
+pub const RESTORE_DIR: &str = ".filesync-restore";
+pub const RETENTION_DAYS: i64 = 30;
+const RUN_FORMAT: &str = "%Y-%m-%d %H-%M-%S";
+const RUN_NAME_LEN: usize = 19;
+const MAX_SUFFIX: u32 = 10_000;
+
+/// `"2026-12-15 14-03-27"`.
+pub fn run_folder_name(t: DateTime<Local>) -> String {
+    t.format(RUN_FORMAT).to_string()
+}
+
+/// One sync's run folder inside a side's restore folder. Safe to share
+/// between copy workers.
+pub struct RestoreBin {
+    root: PathBuf,
+    started: DateTime<Local>,
+    run: Mutex<Option<PathBuf>>,
+}
+
+impl RestoreBin {
+    pub fn new(root: &Path, started: DateTime<Local>) -> RestoreBin {
+        RestoreBin {
+            root: root.to_path_buf(),
+            started,
+            run: Mutex::new(None),
+        }
+    }
+
+    /// The run folder, once the first stash has created it.
+    pub fn run_dir(&self) -> Option<PathBuf> {
+        self.run.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn ensure_run_dir(&self, fs: &dyn Fs) -> io::Result<PathBuf> {
+        let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = run.as_ref() {
+            return Ok(p.clone());
+        }
+        let bin = long_path(&self.root).join(RESTORE_DIR);
+        fs.create_dir_all(&bin)?;
+        let _ = fs.set_attributes(&bin, false, true);
+        let name = run_folder_name(self.started);
+        for n in 1..=MAX_SUFFIX {
+            let candidate = if n == 1 {
+                bin.join(&name)
+            } else {
+                bin.join(format!("{name} ({n})"))
+            };
+            // create_dir is the atomic claim: it fails if the name is taken.
+            match std::fs::create_dir(&candidate) {
+                Ok(()) => {
+                    *run = Some(candidate.clone());
+                    return Ok(candidate);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "no free restore folder name",
+        ))
+    }
+
+    /// Moves the file to `<run>\<rel>`, creating parent folders. A taken name
+    /// becomes `stem (2).ext`, `stem (3).ext`, and so on.
+    pub fn stash_file(&self, fs: &dyn Fs, rel: &RelPath) -> io::Result<()> {
+        let run = self.ensure_run_dir(fs)?;
+        let from = rel.to_os(&self.root);
+        let dest = rel.to_os(&run);
+        if let Some(parent) = dest.parent() {
+            fs.create_dir_all(parent)?;
+        }
+        let name = rel.name();
+        for n in 1..=MAX_SUFFIX {
+            let target = if n == 1 {
+                dest.clone()
+            } else {
+                dest.with_file_name(numbered(name, n))
+            };
+            match fs.rename(&from, &target) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                other => return other,
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "no free name in the restore folder",
+        ))
+    }
+
+    /// Recreates the empty folder in the run folder, then removes the original.
+    pub fn stash_empty_dir(&self, fs: &dyn Fs, rel: &RelPath) -> io::Result<()> {
+        let run = self.ensure_run_dir(fs)?;
+        fs.create_dir_all(&rel.to_os(&run))?;
+        fs.remove_empty_dir(&rel.to_os(&self.root))
+    }
+}
+
+/// `x` -> `x (2)`, `a.txt` -> `a (2).txt`, `.hidden` -> `.hidden (2)`.
+fn numbered(name: &str, n: u32) -> String {
+    match name.rfind('.') {
+        Some(i) if i > 0 => format!("{} ({n}){}", &name[..i], &name[i..]),
+        _ => format!("{name} ({n})"),
+    }
+}
+
+fn parse_run_time(name: &str) -> Option<DateTime<Local>> {
+    let head = name.get(..RUN_NAME_LEN)?;
+    let naive = NaiveDateTime::parse_from_str(head, RUN_FORMAT).ok()?;
+    naive.and_local_timezone(Local).earliest()
+}
+
+/// Deletes the restore folder's own run folders that are more than
+/// [`RETENTION_DAYS`] old. This is the one place anything is deleted outright.
+/// Folders whose names don't parse are left alone. Returns how many went.
+pub fn purge_expired(root: &Path, now: DateTime<Local>) -> io::Result<u32> {
+    let bin = long_path(root).join(RESTORE_DIR);
+    let entries = match std::fs::read_dir(&bin) {
+        Ok(it) => it,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let mut deleted = 0;
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let Some(made) = parse_run_time(&entry.file_name().to_string_lossy()) else {
+            continue;
+        };
+        if now - made > Duration::days(RETENTION_DAYS) {
+            let dir = entry.path();
+            clear_readonly(&dir);
+            std::fs::remove_dir_all(&dir)?;
+            deleted += 1;
+        }
+    }
+    Ok(deleted)
+}
+
+/// Removes the read-only attribute from everything under `dir` (best effort).
+fn clear_readonly(dir: &Path) {
+    for item in WalkDir::new(dir).follow_links(false).into_iter().flatten() {
+        if let Ok(md) = item.path().symlink_metadata()
+            && md.permissions().readonly()
+        {
+            let _ = platform::set_attributes(item.path(), false, platform::is_hidden(&md));
+        }
+    }
+}

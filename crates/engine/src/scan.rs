@@ -65,6 +65,17 @@ pub enum ScanError {
     Cancelled,
 }
 
+/// The comparable metadata of an entry. Shared with `RealFs::stat` so a scan
+/// and a direct stat of the same file always agree.
+pub(crate) fn meta_of(md: &std::fs::Metadata, kind: Kind) -> Meta {
+    Meta {
+        size: if kind == Kind::File { md.len() } else { 0 },
+        mtime_ns: mtime_ns(md),
+        readonly: md.permissions().readonly(),
+        hidden: platform::is_hidden(md),
+    }
+}
+
 fn mtime_ns(md: &std::fs::Metadata) -> i64 {
     let Ok(t) = md.modified() else { return 0 };
     match t.duration_since(UNIX_EPOCH) {
@@ -161,12 +172,7 @@ pub fn scan(
         found.push(Entry {
             path: rel,
             kind,
-            meta: Meta {
-                size: if kind == Kind::File { md.len() } else { 0 },
-                mtime_ns: mtime_ns(&md),
-                readonly: md.permissions().readonly(),
-                hidden: platform::is_hidden(&md),
-            },
+            meta: meta_of(&md, kind),
         });
         count += 1;
         if count.is_multiple_of(1000) {
