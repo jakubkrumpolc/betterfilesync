@@ -1,0 +1,219 @@
+//! Paths inside a sync root, and the case/Unicode-insensitive matching key.
+
+use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
+use std::path::{Path, PathBuf};
+use unicode_normalization::UnicodeNormalization;
+
+/// A path inside a sync root: `/`-separated, spelled as on disk. `""` is the root.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RelPath(String);
+
+impl RelPath {
+    pub fn new(s: &str) -> RelPath {
+        RelPath(s.replace('\\', "/").trim_matches('/').to_string())
+    }
+
+    pub fn root() -> RelPath {
+        RelPath(String::new())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn join(&self, name: &str) -> RelPath {
+        let name = RelPath::new(name);
+        if self.0.is_empty() {
+            name
+        } else if name.0.is_empty() {
+            self.clone()
+        } else {
+            RelPath(format!("{}/{}", self.0, name.0))
+        }
+    }
+
+    pub fn parent(&self) -> Option<RelPath> {
+        if self.0.is_empty() {
+            return None;
+        }
+        Some(match self.0.rfind('/') {
+            Some(i) => RelPath(self.0[..i].to_string()),
+            None => RelPath::root(),
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        match self.0.rfind('/') {
+            Some(i) => &self.0[i + 1..],
+            None => &self.0,
+        }
+    }
+
+    pub fn depth(&self) -> usize {
+        if self.0.is_empty() {
+            0
+        } else {
+            self.0.matches('/').count() + 1
+        }
+    }
+
+    pub fn key(&self) -> Key {
+        Key(self.0.nfc().collect::<String>().to_lowercase())
+    }
+
+    /// The real filesystem path under `root`, long-path safe.
+    pub fn to_os(&self, root: &Path) -> PathBuf {
+        let mut p = long_path(root);
+        for part in self.0.split('/').filter(|s| !s.is_empty()) {
+            p.push(part);
+        }
+        p
+    }
+}
+
+/// NFC + lowercase form of a [`RelPath`]. Ordering is component by component
+/// (`/` sorts below every other character), so a folder's subtree is contiguous.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Key(String);
+
+impl Key {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// True when equal to `ancestor` or a descendant of it.
+    pub fn is_within(&self, ancestor: &Key) -> bool {
+        ancestor.0.is_empty()
+            || self.0 == ancestor.0
+            || (self.0.len() > ancestor.0.len()
+                && self.0.starts_with(&ancestor.0)
+                && self.0.as_bytes()[ancestor.0.len()] == b'/')
+    }
+
+    /// From the parent up to the root (the root key is `""`).
+    pub fn ancestors(&self) -> impl Iterator<Item = Key> {
+        let mut cur = self.0.clone();
+        let mut done = cur.is_empty();
+        std::iter::from_fn(move || {
+            if done {
+                return None;
+            }
+            match cur.rfind('/') {
+                Some(i) => cur.truncate(i),
+                None => {
+                    cur.clear();
+                    done = true;
+                }
+            }
+            Some(Key(cur.clone()))
+        })
+    }
+}
+
+impl Ord for Key {
+    fn cmp(&self, other: &Key) -> Ordering {
+        // Compare bytes with '/' ranked below every other character.
+        let rank = |b: u8| if b == b'/' { 0u16 } else { b as u16 + 1 };
+        let (a, b) = (self.0.as_bytes(), other.0.as_bytes());
+        a.iter().map(|&x| rank(x)).cmp(b.iter().map(|&x| rank(x)))
+    }
+}
+
+impl PartialOrd for Key {
+    fn partial_cmp(&self, other: &Key) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Makes the path absolute and adds `\\?\` (or `\\?\UNC\`) once. Windows only;
+/// elsewhere the path is returned unchanged.
+#[cfg(windows)]
+pub fn long_path(p: &Path) -> PathBuf {
+    let s = p.as_os_str().to_string_lossy();
+    if s.starts_with(r"\\?\") {
+        return p.to_path_buf();
+    }
+    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = abs.to_string_lossy().replace('/', "\\");
+    if let Some(rest) = s.strip_prefix(r"\\") {
+        PathBuf::from(format!(r"\\?\UNC\{rest}"))
+    } else {
+        PathBuf::from(format!(r"\\?\{s}"))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn long_path(p: &Path) -> PathBuf {
+    p.to_path_buf()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    fn key(s: &str) -> Key {
+        RelPath::new(s).key()
+    }
+    #[test]
+    fn key_ignores_case_and_unicode_form() {
+        assert_eq!(key("Photos/Caf\u{e9}.JPG"), key("photos/cafe\u{301}.jpg"));
+    }
+    #[test]
+    fn relpath_normalizes_separators() {
+        assert_eq!(RelPath::new("\\a\\b\\").as_str(), "a/b");
+        assert_eq!(RelPath::new("").as_str(), "");
+    }
+    #[test]
+    fn parent_name_depth() {
+        let p = RelPath::new("a/b/c.txt");
+        assert_eq!(p.parent(), Some(RelPath::new("a/b")));
+        assert_eq!((p.name(), p.depth()), ("c.txt", 3));
+        assert_eq!(RelPath::new("a").parent(), Some(RelPath::root()));
+        assert_eq!(RelPath::root().parent(), None);
+    }
+    #[test]
+    fn keys_sort_subtrees_together() {
+        let mut ks = vec![key("a b"), key("a/z"), key("a")];
+        ks.sort();
+        assert_eq!(ks, [key("a"), key("a/z"), key("a b")]);
+    }
+    #[test]
+    fn is_within_matches_whole_components() {
+        assert!(key("Photos/2024/x.jpg").is_within(&key("photos")));
+        assert!(key("a").is_within(&key("a")));
+        assert!(!key("Photos2/x").is_within(&key("Photos")));
+        assert!(key("anything").is_within(&RelPath::root().key()));
+        assert_eq!(
+            key("a/b/c").ancestors().collect::<Vec<_>>(),
+            [key("a/b"), key("a"), key("")]
+        );
+    }
+    #[cfg(windows)]
+    #[test]
+    fn long_path_adds_prefix_once() {
+        assert_eq!(long_path(Path::new(r"C:\x")), PathBuf::from(r"\\?\C:\x"));
+        assert_eq!(
+            long_path(Path::new(r"\\server\share\x")),
+            PathBuf::from(r"\\?\UNC\server\share\x")
+        );
+        assert_eq!(
+            long_path(Path::new(r"\\?\C:\x")),
+            PathBuf::from(r"\\?\C:\x")
+        );
+    }
+    #[cfg(windows)]
+    #[test]
+    fn to_os_reaches_paths_over_260_chars() {
+        let dir = tempfile::tempdir().unwrap();
+        let rel = RelPath::new(&vec!["d".repeat(50); 6].join("/")).join("file.txt");
+        let p = rel.to_os(dir.path());
+        assert!(p.as_os_str().len() > 300);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, b"x").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"x");
+    }
+}
