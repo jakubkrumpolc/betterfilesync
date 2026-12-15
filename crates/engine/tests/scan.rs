@@ -135,3 +135,21 @@ fn reports_progress_and_honours_cancel() {
         Err(ScanError::Cancelled)
     ));
 }
+
+#[test]
+fn clashing_folders_drop_their_contents_but_not_neighbours() {
+    let d = tempfile::tempdir().unwrap();
+    write_file(d.path(), "Caf\u{e9}/x", b"1", T0);
+    write_file(d.path(), "Cafe\u{301}/y", b"2", T0);
+    write_file(d.path(), "other.txt", b"o", T0);
+    let t = scan_ok(d.path());
+    assert_eq!(
+        t.entries.keys().cloned().collect::<Vec<_>>(),
+        [key("other.txt")]
+    );
+    assert_eq!(
+        t.blocked_reason(&key("caf\u{e9}/x")),
+        Some(&BlockReason::NameClash)
+    );
+    assert_eq!(t.blocked.len(), 1);
+}
