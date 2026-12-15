@@ -1,0 +1,552 @@
+mod support;
+
+use filesync_engine::exec::{Control, Event, ExecOptions, NullSink, OpOutcome, RunEnd};
+use filesync_engine::fs::{ProblemKind, RealFs};
+use filesync_engine::model::{Mode, Side};
+use filesync_engine::selection::{Resolution, Selection};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use support::fakes::{Fault, FaultyFs, HookFs, SlowFs};
+use support::run::*;
+use support::*;
+use tempfile::TempDir;
+
+fn twenty_files() -> (TempDir, TempDir) {
+    let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    for i in 0..20 {
+        write_file(
+            l.path(),
+            &format!("f{i:02}"),
+            format!("content {i}").as_bytes(),
+            T0,
+        );
+    }
+    (l, r)
+}
+fn opts(parallel: usize) -> ExecOptions {
+    ExecOptions {
+        parallel_copies: parallel,
+        retry_every: Duration::from_millis(50),
+    }
+}
+fn byte_counts(rec: &Recorder) -> Vec<u64> {
+    rec.events()
+        .iter()
+        .filter_map(|e| match e {
+            Event::Bytes { done } => Some(*done),
+            _ => None,
+        })
+        .collect()
+}
+/// Waits up to 10 s for an event matching `pred`.
+fn wait_for(rec: &Recorder, pred: impl Fn(&Event) -> bool) {
+    let t = Instant::now();
+    while rec.count(&pred) == 0 {
+        assert!(t.elapsed() < Duration::from_secs(10), "no matching event");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+/// A recorder that reconnects `fs` 200 ms after each `ConnectionLost`.
+fn reconnecting(fs: &Arc<FaultyFs>) -> Recorder {
+    let fs = fs.clone();
+    Recorder::with_hook(move |e| {
+        if matches!(e, Event::ConnectionLost { .. }) {
+            let f = fs.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                f.reconnect()
+            });
+        }
+    })
+}
+#[test]
+fn copies_run_in_parallel_up_to_the_limit() {
+    for (parallel, range) in [(1, 1..=1), (4, 2..=4)] {
+        let (l, r) = twenty_files();
+        let (_, plan) = plan_for(
+            l.path(),
+            r.path(),
+            Mode::Mirror,
+            &Selection::default(),
+            None,
+        );
+        let fs = SlowFs::new(Duration::from_millis(50));
+        exec(
+            l.path(),
+            r.path(),
+            &plan,
+            &fs,
+            &opts(parallel),
+            &Control::default(),
+            &NullSink,
+        );
+        assert!(range.contains(&fs.max_active.load(Ordering::SeqCst)));
+    }
+}
+#[test]
+fn cancel_stops_and_leaves_no_temporary_files() {
+    let (l, r) = twenty_files();
+    let (_, plan) = plan_for(
+        l.path(),
+        r.path(),
+        Mode::Mirror,
+        &Selection::default(),
+        None,
+    );
+    let ctrl = Arc::new(Control::default());
+    let c2 = ctrl.clone();
+    let rec = Recorder::with_hook(move |e| {
+        if matches!(e, Event::OpFinished { .. }) {
+            c2.cancel()
+        }
+    });
+    let rep = exec(l.path(), r.path(), &plan, &RealFs, &opts(1), &ctrl, &rec);
+    assert_eq!(rep.end, RunEnd::Cancelled);
+    assert_eq!(rep.outcomes[0], OpOutcome::Done);
+    assert!(rep.outcomes[1..].iter().all(|o| *o == OpOutcome::NotRun));
+    assert!(tmp_files(r.path()).is_empty());
+}
+#[test]
+fn pause_holds_until_resumed() {
+    let (l, r) = twenty_files();
+    let (_, plan) = plan_for(
+        l.path(),
+        r.path(),
+        Mode::Mirror,
+        &Selection::default(),
+        None,
+    );
+    let ctrl = Arc::new(Control::default());
+    let c2 = ctrl.clone();
+    let rec = Arc::new(Recorder::with_hook(move |e| {
+        if matches!(e, Event::OpFinished { op: 0, .. }) {
+            c2.pause()
+        }
+    }));
+    let (l2, r2, rec2, ctrl2) = (
+        l.path().to_path_buf(),
+        r.path().to_path_buf(),
+        rec.clone(),
+        ctrl.clone(),
+    );
+    let h = std::thread::spawn(move || exec(&l2, &r2, &plan, &RealFs, &opts(1), &ctrl2, &*rec2));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(rec.count(|e| matches!(e, Event::OpFinished { .. })), 1);
+    ctrl.resume();
+    assert_eq!(h.join().unwrap().end, RunEnd::Completed);
+}
+#[test]
+fn lost_connection_waits_and_resumes() {
+    let (l, r) = twenty_files();
+    let (_, plan) = plan_for(
+        l.path(),
+        r.path(),
+        Mode::Mirror,
+        &Selection::default(),
+        None,
+    );
+    let fs = Arc::new(FaultyFs::new(12, Fault::Drop));
+    let fs2 = fs.clone();
+    let rec = Recorder::with_hook(move |e| {
+        if matches!(e, Event::ConnectionLost { .. }) {
+            let f = fs2.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                f.reconnect()
+            });
+        }
+    });
+    let rep = exec(
+        l.path(),
+        r.path(),
+        &plan,
+        &*fs,
+        &opts(4),
+        &Control::default(),
+        &rec,
+    );
+    assert_eq!(rep.end, RunEnd::Completed);
+    for i in 0..20 {
+        assert_eq!(
+            read(r.path(), &format!("f{i:02}")),
+            format!("content {i}").as_bytes()
+        );
+    }
+    assert!(
+        rec.position(|e| *e == Event::ConnectionLost { side: Side::Right })
+            < rec.position(|e| *e == Event::ConnectionBack { side: Side::Right })
+    );
+}
+#[test]
+fn cancel_while_waiting_for_the_connection() {
+    let (l, r) = twenty_files();
+    let (_, plan) = plan_for(
+        l.path(),
+        r.path(),
+        Mode::Mirror,
+        &Selection::default(),
+        None,
+    );
+    let ctrl = Arc::new(Control::default());
+    let c2 = ctrl.clone();
+    let rec = Recorder::with_hook(move |e| {
+        if matches!(e, Event::ConnectionLost { .. }) {
+            c2.cancel()
+        }
+    });
+    let rep = exec(
+        l.path(),
+        r.path(),
+        &plan,
+        &FaultyFs::new(5, Fault::Drop),
+        &opts(1),
+        &ctrl,
+        &rec,
+    );
+    assert_eq!(rep.end, RunEnd::Cancelled);
+}
+#[test]
+fn full_disk_stops_the_run_cleanly() {
+    let (l, r) = twenty_files();
+    let (_, plan) = plan_for(
+        l.path(),
+        r.path(),
+        Mode::Mirror,
+        &Selection::default(),
+        None,
+    );
+    let rep = exec(
+        l.path(),
+        r.path(),
+        &plan,
+        &FaultyFs::new(0, Fault::DiskFull),
+        &opts(1),
+        &Control::default(),
+        &NullSink,
+    );
+    assert_eq!(rep.end, RunEnd::DiskFull { side: Side::Right });
+    assert!(tmp_files(r.path()).is_empty());
+    assert!(rep.outcomes.iter().skip(1).all(|o| *o == OpOutcome::NotRun));
+}
+#[test]
+fn byte_events_add_up_to_the_plan_total() {
+    let (l, r) = twenty_files();
+    let (_, plan) = plan_for(
+        l.path(),
+        r.path(),
+        Mode::Mirror,
+        &Selection::default(),
+        None,
+    );
+    let rec = Recorder::default();
+    exec(
+        l.path(),
+        r.path(),
+        &plan,
+        &RealFs,
+        &opts(4),
+        &Control::default(),
+        &rec,
+    );
+    let done: Vec<u64> = rec
+        .events()
+        .iter()
+        .filter_map(|e| match e {
+            Event::Bytes { done } => Some(*done),
+            _ => None,
+        })
+        .collect();
+    assert!(done.windows(2).all(|w| w[0] <= w[1]));
+    assert_eq!(*done.last().unwrap(), plan.bytes_total);
+}
+#[test]
+fn ops_of_one_item_run_in_order_on_one_worker() {
+    // Ruling R9 with parallel copies: a keep-both item's R->L copy fails
+    // slowly, so a pool that handed out the item's copies separately would
+    // start its L->R copy in the meantime.
+    let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write_file(l.path(), "a.txt", b"left", T0 + 100);
+    write_file(r.path(), "a.txt", b"right", T0 + 200);
+    let mut sel = Selection::default();
+    sel.resolutions.insert(key("a.txt"), Resolution::KeepBoth);
+    let (_, plan) = plan_for(l.path(), r.path(), Mode::TwoWay, &sel, None);
+    let lines: Vec<String> = plan.ops.iter().map(|o| o.kind.to_string()).collect();
+    assert_eq!(
+        lines,
+        [
+            "rename R a.txt -> a (from HOMENAS).txt",
+            "copy R->L a (from HOMENAS).txt",
+            "copy L->R a.txt"
+        ]
+    );
+    let fs = HookFs {
+        inner: RealFs,
+        after_copy: Box::new(|src| {
+            if src.ends_with("a (from HOMENAS).txt") {
+                std::thread::sleep(Duration::from_millis(200));
+                std::fs::write(src, b"right, changed").unwrap();
+            }
+        }),
+    };
+    let rec = Recorder::default();
+    let rep = exec(
+        l.path(),
+        r.path(),
+        &plan,
+        &fs,
+        &opts(4),
+        &Control::default(),
+        &rec,
+    );
+    assert!(matches!(
+        &rep.outcomes[1],
+        OpOutcome::Skipped {
+            kind: ProblemKind::SourceChanged,
+            ..
+        }
+    ));
+    assert_eq!(rep.outcomes[2], OpOutcome::NotRun);
+    // The held-back copy closes its row without ever starting.
+    assert_eq!(
+        rec.count(|e| *e
+            == Event::OpFinished {
+                op: 2,
+                outcome: OpOutcome::NotRun
+            }),
+        1
+    );
+    assert_eq!(
+        rec.count(|e| matches!(e, Event::OpStarted { op: 2, .. })),
+        0
+    );
+    assert!(!r.path().join("a.txt").exists());
+    assert_eq!(read(l.path(), "a.txt"), b"left");
+    assert!(tmp_files(l.path()).is_empty());
+}
+#[test]
+fn bytes_never_go_back_or_past_the_total_when_copies_are_retried() {
+    // A copy retried after a lost connection counts from 0 again; the run's
+    // total keeps each op's high-water mark. With one worker, call 2 is the
+    // first copy, which writes half its file before the connection drops.
+    for (parallel, fail_at) in [(1, 2), (4, 12)] {
+        let (l, r) = twenty_files();
+        let (_, plan) = plan_for(
+            l.path(),
+            r.path(),
+            Mode::Mirror,
+            &Selection::default(),
+            None,
+        );
+        let fs = Arc::new(FaultyFs::new(fail_at, Fault::Drop));
+        let rec = reconnecting(&fs);
+        let rep = exec(
+            l.path(),
+            r.path(),
+            &plan,
+            &*fs,
+            &opts(parallel),
+            &Control::default(),
+            &rec,
+        );
+        assert_eq!(rep.end, RunEnd::Completed);
+        let done = byte_counts(&rec);
+        assert!(done.windows(2).all(|w| w[0] < w[1]), "{done:?}");
+        assert_eq!(done.last(), Some(&plan.bytes_total));
+        // One lost-and-back, however many workers ran into it.
+        assert_eq!(rec.count(|e| matches!(e, Event::ConnectionLost { .. })), 1);
+        assert_eq!(rec.count(|e| matches!(e, Event::ConnectionBack { .. })), 1);
+        // Temporary files that could not be removed offline are removed
+        // once the connection is back.
+        assert!(tmp_files(r.path()).is_empty());
+    }
+}
+#[test]
+fn retry_now_checks_the_connection_at_once() {
+    let (l, r) = twenty_files();
+    let (_, plan) = plan_for(
+        l.path(),
+        r.path(),
+        Mode::Mirror,
+        &Selection::default(),
+        None,
+    );
+    let fs = Arc::new(FaultyFs::new(2, Fault::Drop));
+    let ctrl = Arc::new(Control::default());
+    let (fs2, c2) = (fs.clone(), ctrl.clone());
+    let rec = Recorder::with_hook(move |e| {
+        if matches!(e, Event::ConnectionLost { .. }) {
+            let (f, c) = (fs2.clone(), c2.clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                f.reconnect();
+                c.retry_now();
+            });
+        }
+    });
+    let slow = ExecOptions {
+        parallel_copies: 1,
+        retry_every: Duration::from_secs(60),
+    };
+    let t = Instant::now();
+    let rep = exec(l.path(), r.path(), &plan, &*fs, &slow, &ctrl, &rec);
+    assert_eq!(rep.end, RunEnd::Completed);
+    assert!(rep.outcomes.iter().all(|o| *o == OpOutcome::Done));
+    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+}
+#[test]
+fn a_failure_with_both_folders_reachable_skips_only_that_file() {
+    let (l, r) = twenty_files();
+    let (_, plan) = plan_for(
+        l.path(),
+        r.path(),
+        Mode::Mirror,
+        &Selection::default(),
+        None,
+    );
+    let rec = Recorder::default();
+    let rep = exec(
+        l.path(),
+        r.path(),
+        &plan,
+        &FaultyFs::new(2, Fault::Io),
+        &opts(1),
+        &Control::default(),
+        &rec,
+    );
+    assert_eq!(rep.end, RunEnd::Completed);
+    assert!(matches!(
+        &rep.outcomes[0],
+        OpOutcome::Skipped {
+            kind: ProblemKind::Other,
+            ..
+        }
+    ));
+    assert!(rep.outcomes[1..].iter().all(|o| *o == OpOutcome::Done));
+    assert_eq!(rec.count(|e| matches!(e, Event::ConnectionLost { .. })), 0);
+}
+#[test]
+fn cancel_during_a_copy_removes_its_temporary_file() {
+    let (l, r) = twenty_files();
+    let (_, plan) = plan_for(
+        l.path(),
+        r.path(),
+        Mode::Mirror,
+        &Selection::default(),
+        None,
+    );
+    let ctrl = Arc::new(Control::default());
+    let c2 = ctrl.clone();
+    let rec = Recorder::with_hook(move |e| {
+        if matches!(e, Event::Bytes { .. }) {
+            c2.cancel()
+        }
+    });
+    let rep = exec(l.path(), r.path(), &plan, &RealFs, &opts(1), &ctrl, &rec);
+    assert_eq!(rep.end, RunEnd::Cancelled);
+    assert!(rep.outcomes.iter().all(|o| *o == OpOutcome::NotRun));
+    assert!(tmp_files(r.path()).is_empty());
+    assert!(!r.path().join("f00").exists());
+    // The stopped copy still closes the row it opened.
+    assert_eq!(rec.count(|e| matches!(e, Event::OpStarted { .. })), 1);
+    assert_eq!(
+        rec.count(|e| *e
+            == Event::OpFinished {
+                op: 0,
+                outcome: OpOutcome::NotRun
+            }),
+        1
+    );
+}
+#[test]
+fn pause_is_reported_once_and_holds_copies_in_progress() {
+    let (l, r) = twenty_files();
+    let (_, plan) = plan_for(
+        l.path(),
+        r.path(),
+        Mode::Mirror,
+        &Selection::default(),
+        None,
+    );
+    let ctrl = Arc::new(Control::default());
+    let c2 = ctrl.clone();
+    let first = AtomicBool::new(false);
+    let rec = Arc::new(Recorder::with_hook(move |e| {
+        if matches!(e, Event::Bytes { .. }) && !first.swap(true, Ordering::SeqCst) {
+            c2.pause()
+        }
+    }));
+    let (l2, r2, rec2, ctrl2) = (
+        l.path().to_path_buf(),
+        r.path().to_path_buf(),
+        rec.clone(),
+        ctrl.clone(),
+    );
+    let h = std::thread::spawn(move || exec(&l2, &r2, &plan, &RealFs, &opts(4), &ctrl2, &*rec2));
+    wait_for(&rec, |e| *e == Event::Paused);
+    // Let the other workers reach the gate.
+    std::thread::sleep(Duration::from_millis(200));
+    let started = rec.count(|e| matches!(e, Event::OpStarted { .. }));
+    let finished = rec.count(|e| matches!(e, Event::OpFinished { .. }));
+    // The copy that sent the first byte count is held in the middle.
+    assert!(finished < started, "{finished} of {started} finished");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        rec.count(|e| matches!(e, Event::OpFinished { .. })),
+        finished
+    );
+    ctrl.resume();
+    assert_eq!(h.join().unwrap().end, RunEnd::Completed);
+    assert_eq!(
+        (
+            rec.count(|e| *e == Event::Paused),
+            rec.count(|e| *e == Event::Resumed)
+        ),
+        (1, 1)
+    );
+    assert!(rec.position(|e| *e == Event::Paused) < rec.position(|e| *e == Event::Resumed));
+}
+#[test]
+fn full_disk_with_parallel_copies_stops_every_worker_cleanly() {
+    let (l, r) = twenty_files();
+    let (_, plan) = plan_for(
+        l.path(),
+        r.path(),
+        Mode::Mirror,
+        &Selection::default(),
+        None,
+    );
+    let rec = Recorder::default();
+    let rep = exec(
+        l.path(),
+        r.path(),
+        &plan,
+        &FaultyFs::new(0, Fault::DiskFull),
+        &opts(4),
+        &Control::default(),
+        &rec,
+    );
+    assert_eq!(rep.end, RunEnd::DiskFull { side: Side::Right });
+    assert!(tmp_files(r.path()).is_empty());
+    let full = |o: &OpOutcome| {
+        matches!(
+            o,
+            OpOutcome::Skipped {
+                kind: ProblemKind::DiskFull,
+                ..
+            }
+        )
+    };
+    assert_eq!(rep.outcomes.iter().filter(|o| full(o)).count(), 1);
+    assert!(
+        rep.outcomes
+            .iter()
+            .all(|o| full(o) || matches!(o, OpOutcome::Done | OpOutcome::NotRun))
+    );
+    assert!(rep.outcomes.contains(&OpOutcome::NotRun));
+    // Every op that started was closed; the ones never started sent nothing.
+    assert_eq!(
+        rec.count(|e| matches!(e, Event::OpStarted { .. })),
+        rec.count(|e| matches!(e, Event::OpFinished { .. }))
+    );
+}

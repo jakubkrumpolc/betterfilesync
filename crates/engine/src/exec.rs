@@ -2,6 +2,8 @@
 //! written to a temporary file and verified, the old version moves into the
 //! restore folder, and only then is the copy renamed into place. Nothing is
 //! overwritten or deleted outright, and one item's problem never stops another's.
+//! Copies run on several workers; the user can pause and cancel, and a lost
+//! connection is waited out.
 
 use crate::fs::{Fs, ProblemKind, tmp_name};
 use crate::model::{Kind, Meta, PerSide, Side, TIME_TOLERANCE_NS};
@@ -14,14 +16,18 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// The longest a waiting worker goes without looking at the [`Control`] flags.
+const TICK: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecOptions {
-    /// How many files are copied at the same time.
+    /// How many files are copied at the same time; 0 counts as 1.
     pub parallel_copies: usize,
     /// How often a lost connection is checked again.
     pub retry_every: Duration,
@@ -36,7 +42,8 @@ impl Default for ExecOptions {
     }
 }
 
-/// The user's controls over a running sync, shared with the interface.
+/// The user's controls over a running sync, shared with the interface. Only
+/// flags: workers waiting in the executor look at them at least every 100 ms.
 #[derive(Debug, Default)]
 pub struct Control {
     paused: AtomicBool,
@@ -69,11 +76,23 @@ impl Control {
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
     }
+
+    /// Whether `retry_now` was called since the last look. Clears it.
+    fn take_retry(&self) -> bool {
+        self.retry.swap(false, Ordering::SeqCst)
+    }
 }
 
+/// What a run reports while it works. Copies run in parallel, so the events
+/// of different ops interleave; each kind below is sent in order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Event {
+    /// The first event. Every op that starts is followed by its own
+    /// `OpFinished`. An op held back because an earlier op of its item was
+    /// skipped (ruling R9) sends only `OpFinished` with `NotRun`. Ops that
+    /// never start because the run stopped (cancel or a full disk) send
+    /// nothing: `Finished` closes them.
     Started {
         ops: usize,
         bytes_total: u64,
@@ -83,21 +102,32 @@ pub enum Event {
         op: usize,
         path: RelPath,
     },
-    /// Bytes copied so far in the whole run.
+    /// Bytes copied so far in the whole run: for each op, the most bytes any
+    /// attempt of it has written, up to the file's size. A copy that runs
+    /// again after a lost connection counts from 0 without lowering that, so
+    /// `done` only grows and never passes `bytes_total`. Bytes of a copy that
+    /// ends skipped stay counted.
     Bytes {
         done: u64,
     },
+    /// Closes an op: one that started, or one held back by ruling R9. A copy
+    /// stopped by cancel or a full disk ends `NotRun`.
     OpFinished {
         op: usize,
         outcome: OpOutcome,
     },
+    /// An op failed and `side`'s folder is unreachable. Every worker waits
+    /// until `ConnectionBack`. Sent once per loss, not once per worker.
     ConnectionLost {
         side: Side,
     },
+    /// The folder is reachable again; the ops that failed run again.
     ConnectionBack {
         side: Side,
     },
+    /// Sent once when a worker first sees the pause; the others wait silently.
     Paused,
+    /// Sent once when a worker first sees the resume.
     Resumed,
     Finished {
         end: RunEnd,
@@ -126,8 +156,8 @@ pub enum OpOutcome {
         kind: ProblemKind,
         detail: String,
     },
-    /// The op never started: the run ended first, or an earlier op of the
-    /// same item was skipped (see [`execute`]).
+    /// The op did not run: the run stopped before it started or while it was
+    /// copying, or an earlier op of the same item was skipped (see [`execute`]).
     NotRun,
 }
 
@@ -231,21 +261,35 @@ impl RunReport {
     }
 }
 
-/// Runs the plan's ops in order, one at a time. `bins` must have the same
-/// roots as `roots`.
+/// Runs the plan's ops. `bins` must have the same roots as `roots`.
+///
+/// Renames, removes and folder creations run first, one at a time in plan
+/// order. Then `opts.parallel_copies` workers copy the files.
 ///
 /// The ops of one comparison item (same `Op::key`) depend on each other
 /// (ruling R9). Once one of them is skipped, the item's later ops end
-/// `NotRun`: they send no events and don't touch the filesystem, so the
-/// skipped op's problem is the item's only one. For example, when a keep-both
-/// rename fails, neither copy runs.
+/// `NotRun` without touching the filesystem, so the skipped op's problem is
+/// the item's only one. For example, when a keep-both rename fails, neither
+/// copy runs. So a worker takes all copies of one item together and runs
+/// them in plan order; the plan keeps them next to each other.
+///
+/// `control` can pause the run, before the next op or between a copy's
+/// chunks, and cancel it. A full disk stops the run the same way as a cancel:
+/// copies in progress stop and remove their temporary files, and ops not
+/// started end `NotRun`.
+///
+/// An op that fails with anything but `SourceChanged` or `DiskFull` checks
+/// that its folders are reachable, the target's first. If one isn't, every
+/// worker waits while one of them checks again every `opts.retry_every`, or
+/// at once on [`Control::retry_now`]. When it is back, the op runs again from
+/// the start, with a new temporary name.
 pub fn execute(
     plan: &Plan,
     roots: &PerSide<PathBuf>,
     fs: &dyn Fs,
     bins: &PerSide<RestoreBin>,
-    _opts: &ExecOptions,
-    _control: &Control,
+    opts: &ExecOptions,
+    control: &Control,
     sink: &dyn EventSink,
 ) -> RunReport {
     let started = Local::now();
@@ -253,24 +297,51 @@ pub fn execute(
         roots,
         fs,
         bins,
+        opts,
+        control,
+        sink,
         // Ops are in id order, so each key ends up with its last op's id.
         last_op: plan.ops.iter().map(|op| (&op.key, op.id)).collect(),
         failed: FailedItems::default(),
+        gate: Gate::default(),
+        bytes_done: Mutex::new(0),
     };
     sink.emit(Event::Started {
         ops: plan.ops.len(),
         bytes_total: plan.bytes_total,
     });
     let mut outcomes = vec![OpOutcome::NotRun; plan.ops.len()];
-    let mut done = 0u64;
-    for op in &plan.ops {
-        outcomes[op.id] = dispatch(&ctx, op, sink, &mut |n| {
-            done += n;
-            sink.emit(Event::Bytes { done });
-            true
+    // The plan puts copies last.
+    let first_copy = plan
+        .ops
+        .iter()
+        .position(|op| matches!(op.kind, OpKind::Copy { .. }))
+        .unwrap_or(plan.ops.len());
+    let (serial, copies) = plan.ops.split_at(first_copy);
+    for op in serial {
+        if !ctx.hold() {
+            break;
+        }
+        outcomes[op.id] = ctx.dispatch(op);
+    }
+    let units: Vec<&[Op]> = copies.chunk_by(|a, b| a.key == b.key).collect();
+    if !units.is_empty() {
+        let next = AtomicUsize::new(0);
+        let workers = opts.parallel_copies.clamp(1, units.len());
+        let (ctx, units, next) = (&ctx, &units, &next);
+        thread::scope(|s| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| s.spawn(move || ctx.work(units, next)))
+                .collect();
+            for h in handles {
+                let ran = h.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+                for (id, outcome) in ran {
+                    outcomes[id] = outcome;
+                }
+            }
         });
     }
-    let end = RunEnd::Completed;
+    let end = ctx.gate.lock().stop.unwrap_or(RunEnd::Completed);
     sink.emit(Event::Finished { end });
     RunReport {
         bytes_copied: copied_bytes(plan, &outcomes),
@@ -304,20 +375,295 @@ fn copied_bytes(plan: &Plan, outcomes: &[OpOutcome]) -> u64 {
         .sum()
 }
 
-/// What every op needs, shared by reference.
+/// What every op needs, shared by all workers.
 struct Ctx<'a> {
     roots: &'a PerSide<PathBuf>,
     fs: &'a dyn Fs,
     bins: &'a PerSide<RestoreBin>,
+    opts: &'a ExecOptions,
+    control: &'a Control,
+    sink: &'a dyn EventSink,
     /// The id of each item's last op.
     last_op: HashMap<&'a Key, usize>,
     failed: FailedItems,
+    gate: Gate,
+    /// The `done` of the last `Bytes` event. Locked while the event is sent,
+    /// so the events stay in order.
+    bytes_done: Mutex<u64>,
+}
+
+/// Where workers wait while the run is paused or the connection is lost.
+/// [`Control`] only holds flags, so waiters wake at least every [`TICK`] to
+/// look at them.
+#[derive(Default)]
+struct Gate {
+    state: Mutex<GateState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct GateState {
+    /// `Paused` was sent, and `Resumed` not yet.
+    paused: bool,
+    /// The side whose connection is lost, while one worker waits for it.
+    lost: Option<Side>,
+    /// A worker is checking whether its op's folders are reachable.
+    checking: bool,
+    /// How many times a lost connection came back.
+    reconnects: u64,
+    /// Why the run stops early, once it does.
+    stop: Option<RunEnd>,
+}
+
+impl Gate {
+    fn lock(&self) -> MutexGuard<'_, GateState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Waits until another worker changes the state, or `timeout` passes.
+    fn wait<'g>(
+        &self,
+        state: MutexGuard<'g, GateState>,
+        timeout: Duration,
+    ) -> MutexGuard<'g, GateState> {
+        self.changed
+            .wait_timeout(state, timeout)
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+    }
+}
+
+/// Stops the run when a worker panics, so the others don't wait at the gate
+/// for it forever. The panic then reaches the caller of [`execute`].
+struct StopOnPanic<'c, 'a>(&'c Ctx<'a>);
+
+impl Drop for StopOnPanic<'_, '_> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.0.stop(RunEnd::Cancelled);
+        }
+    }
 }
 
 impl Ctx<'_> {
     /// Whether ops of `op`'s item come after it in the plan.
     fn has_later_ops(&self, op: &Op) -> bool {
         self.last_op.get(&op.key).is_some_and(|&last| last > op.id)
+    }
+
+    /// Whether the run is stopping. A cancel counts once a worker sees it.
+    fn stopping(&self, state: &mut GateState) -> bool {
+        if state.stop.is_none() && self.control.is_cancelled() {
+            state.stop = Some(RunEnd::Cancelled);
+            self.gate.changed.notify_all();
+        }
+        state.stop.is_some()
+    }
+
+    /// Stops the run, unless it is already stopping.
+    fn stop(&self, end: RunEnd) {
+        self.gate.lock().stop.get_or_insert(end);
+        self.gate.changed.notify_all();
+    }
+
+    /// Waits while the run is paused or the connection is lost, and sends
+    /// `Paused` or `Resumed` when this worker is the first to see the change.
+    /// False once the run is stopping.
+    fn hold(&self) -> bool {
+        let mut state = self.gate.lock();
+        loop {
+            if self.stopping(&mut state) {
+                return false;
+            }
+            let paused = self.control.is_paused();
+            if paused != state.paused {
+                state.paused = paused;
+                self.sink.emit(if paused {
+                    Event::Paused
+                } else {
+                    Event::Resumed
+                });
+            }
+            if !paused && state.lost.is_none() {
+                return true;
+            }
+            state = self.gate.wait(state, TICK);
+        }
+    }
+
+    /// Adds `n` bytes to the run's total and sends it.
+    fn add_bytes(&self, n: u64) {
+        let mut done = self.bytes_done.lock().unwrap_or_else(|e| e.into_inner());
+        *done += n;
+        self.sink.emit(Event::Bytes { done: *done });
+    }
+
+    /// One copy worker: takes units of work until none are left or the run
+    /// stops. A unit is all copies of one item, run in plan order (ruling R9).
+    /// Returns the outcomes of the ops it ran.
+    fn work(&self, units: &[&[Op]], next: &AtomicUsize) -> Vec<(usize, OpOutcome)> {
+        let _guard = StopOnPanic(self);
+        let mut outcomes = Vec::new();
+        while let Some(unit) = units.get(next.fetch_add(1, Ordering::SeqCst)) {
+            for op in *unit {
+                if !self.hold() {
+                    return outcomes;
+                }
+                outcomes.push((op.id, self.dispatch(op)));
+            }
+        }
+        outcomes
+    }
+
+    /// Runs one op with its `OpStarted` and `OpFinished` events. An op whose
+    /// item already has a skipped op is held back: no filesystem calls, only
+    /// `OpFinished` with `NotRun` (ruling R9). A `NotEmpty` skip that holds
+    /// back the rest of its item gets a detail saying why, since it is then
+    /// reported as a problem.
+    fn dispatch(&self, op: &Op) -> OpOutcome {
+        if self.failed.contains(&op.key) {
+            self.sink.emit(Event::OpFinished {
+                op: op.id,
+                outcome: OpOutcome::NotRun,
+            });
+            return OpOutcome::NotRun;
+        }
+        self.sink.emit(Event::OpStarted {
+            op: op.id,
+            path: op_path(&op.kind).clone(),
+        });
+        let mut outcome = self.attempt(op);
+        if let OpOutcome::Skipped { kind, detail } = &mut outcome {
+            if *kind == ProblemKind::NotEmpty && self.has_later_ops(op) {
+                *detail = NOT_EMPTY_HOLDS_BACK.to_string();
+            }
+            self.failed.insert(&op.key);
+        }
+        self.sink.emit(Event::OpFinished {
+            op: op.id,
+            outcome: outcome.clone(),
+        });
+        outcome
+    }
+
+    /// Runs `op`, and again from the start each time a lost connection comes
+    /// back. A copy stopped by cancel or a full disk ends `NotRun`. A full
+    /// disk stops the run.
+    fn attempt(&self, op: &Op) -> OpOutcome {
+        let size = match &op.kind {
+            OpKind::Copy { expect, .. } => expect.size,
+            _ => 0,
+        };
+        // The most bytes any attempt of this op has written, up to its size.
+        let mut high = 0;
+        loop {
+            let reconnects = self.gate.lock().reconnects;
+            let mut written = 0;
+            let mut stopped = false;
+            let result = run_op(self, op, &mut |n| {
+                written += n;
+                let mark = written.min(size);
+                if mark > high {
+                    self.add_bytes(mark - high);
+                    high = mark;
+                }
+                stopped = !self.hold();
+                !stopped
+            });
+            let skip = match result {
+                Ok(()) => return OpOutcome::Done,
+                // Stopped through `on_bytes`; `copy` removed its temporary file.
+                Err(_) if stopped => return OpOutcome::NotRun,
+                Err(skip) => skip,
+            };
+            match skip.kind {
+                ProblemKind::DiskFull => self.stop(RunEnd::DiskFull {
+                    side: op.kind.target_side(),
+                }),
+                ProblemKind::SourceChanged => {}
+                _ if self.reconnected(op, reconnects) => {
+                    if let Some(tmp) = &skip.leftover {
+                        discard(self.fs, tmp);
+                    }
+                    if self.hold() {
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            return OpOutcome::Skipped {
+                kind: skip.kind,
+                detail: skip.detail,
+            };
+        }
+    }
+
+    /// Called after `op` failed with an error a lost connection could explain.
+    /// True when the op should run again: the connection was lost and has come
+    /// back since the attempt started (`reconnects` was then the count). False
+    /// when the op's folders are reachable, so the error is the op's own, or
+    /// when the run is stopping.
+    ///
+    /// The worker that finds a folder unreachable sends `ConnectionLost` and
+    /// checks again until it is back; the others wait for it.
+    fn reconnected(&self, op: &Op, reconnects: u64) -> bool {
+        let mut state = self.gate.lock();
+        loop {
+            if self.stopping(&mut state) {
+                return false;
+            }
+            if state.reconnects != reconnects {
+                return true;
+            }
+            if state.lost.is_none() && !state.checking {
+                break;
+            }
+            state = self.gate.wait(state, TICK);
+        }
+        state.checking = true;
+        drop(state);
+        let target = op.kind.target_side();
+        let source = match op.kind {
+            OpKind::Copy { from, .. } => Some(from),
+            _ => None,
+        };
+        let lost = std::iter::once(target)
+            .chain(source)
+            .find(|&side| !self.fs.reachable(self.roots.get(side)));
+        let mut state = self.gate.lock();
+        state.checking = false;
+        self.gate.changed.notify_all();
+        let Some(side) = lost else {
+            return false;
+        };
+        if self.stopping(&mut state) {
+            return false;
+        }
+        state.lost = Some(side);
+        self.sink.emit(Event::ConnectionLost { side });
+        self.control.take_retry();
+        let mut checked = Instant::now();
+        loop {
+            if self.stopping(&mut state) {
+                return false;
+            }
+            if checked.elapsed() >= self.opts.retry_every || self.control.take_retry() {
+                drop(state);
+                let back = self.fs.reachable(self.roots.get(side));
+                state = self.gate.lock();
+                if back {
+                    state.lost = None;
+                    state.reconnects += 1;
+                    self.sink.emit(Event::ConnectionBack { side });
+                    self.gate.changed.notify_all();
+                    return true;
+                }
+                checked = Instant::now();
+                continue;
+            }
+            let until_check = self.opts.retry_every.saturating_sub(checked.elapsed());
+            state = self.gate.wait(state, until_check.min(TICK));
+        }
     }
 }
 
@@ -346,41 +692,13 @@ impl FailedItems {
     }
 }
 
-/// Runs one op with its `OpStarted` and `OpFinished` events. An op whose item
-/// already has a skipped op is held back: no events, no filesystem calls,
-/// `NotRun` (ruling R9). A `NotEmpty` skip that holds back the rest of its
-/// item gets a detail saying why, since it is then reported as a problem.
-fn dispatch(
-    ctx: &Ctx,
-    op: &Op,
-    sink: &dyn EventSink,
-    on_bytes: &mut dyn FnMut(u64) -> bool,
-) -> OpOutcome {
-    if ctx.failed.contains(&op.key) {
-        return OpOutcome::NotRun;
-    }
-    sink.emit(Event::OpStarted {
-        op: op.id,
-        path: op_path(&op.kind).clone(),
-    });
-    let mut outcome = run_op(ctx, op, on_bytes);
-    if let OpOutcome::Skipped { kind, detail } = &mut outcome {
-        if *kind == ProblemKind::NotEmpty && ctx.has_later_ops(op) {
-            *detail = NOT_EMPTY_HOLDS_BACK.to_string();
-        }
-        ctx.failed.insert(&op.key);
-    }
-    sink.emit(Event::OpFinished {
-        op: op.id,
-        outcome: outcome.clone(),
-    });
-    outcome
-}
-
 /// Why an op was skipped.
 struct Skip {
     kind: ProblemKind,
     detail: String,
+    /// A temporary file that could not be removed, for one more try once a
+    /// lost connection is back.
+    leftover: Option<PathBuf>,
 }
 
 impl Skip {
@@ -388,6 +706,7 @@ impl Skip {
         Skip {
             kind,
             detail: detail.to_string(),
+            leftover: None,
         }
     }
 }
@@ -397,16 +716,17 @@ impl From<io::Error> for Skip {
         Skip {
             kind: classify(&e),
             detail: e.to_string(),
+            leftover: None,
         }
     }
 }
 
 /// Runs one op. A copy passes each chunk's length to `on_bytes`; returning
 /// false stops the copy and removes its temporary file.
-fn run_op(ctx: &Ctx, op: &Op, on_bytes: &mut dyn FnMut(u64) -> bool) -> OpOutcome {
+fn run_op(ctx: &Ctx, op: &Op, on_bytes: &mut dyn FnMut(u64) -> bool) -> Result<(), Skip> {
     let side = op.kind.target_side();
     let root = ctx.roots.get(side);
-    let result = match &op.kind {
+    match &op.kind {
         OpKind::Rename { from, to, .. } => ctx
             .fs
             .rename(&from.to_os(root), &to.to_os(root))
@@ -421,10 +741,6 @@ fn run_op(ctx: &Ctx, op: &Op, on_bytes: &mut dyn FnMut(u64) -> bool) -> OpOutcom
             replace,
             expect,
         } => copy(ctx, *from, path, replace.as_ref(), expect, on_bytes),
-    };
-    match result {
-        Ok(()) => OpOutcome::Done,
-        Err(Skip { kind, detail }) => OpOutcome::Skipped { kind, detail },
     }
 }
 
@@ -450,7 +766,8 @@ fn remove(ctx: &Ctx, side: Side, path: &RelPath) -> Result<(), Skip> {
 /// 8. set the read-only and hidden attributes.
 ///
 /// Every failure from step 3 to step 7 removes the temporary file, except
-/// when step 3 finds its name already taken (ruling R10).
+/// when step 3 finds its name already taken (ruling R10). If that removal
+/// fails, the skip carries the file as its `leftover`.
 fn copy(
     ctx: &Ctx,
     from: Side,
@@ -468,22 +785,25 @@ fn copy(
     let tmp = parent.join(tmp_name());
     if let Err(e) = fs.copy_to_tmp(&src, &tmp, on_bytes) {
         // R10: `AlreadyExists` means the name was already taken, so that file isn't ours.
-        if e.kind() != io::ErrorKind::AlreadyExists {
-            discard(fs, &tmp);
+        let ours = e.kind() != io::ErrorKind::AlreadyExists;
+        let mut skip = Skip::from(e);
+        if ours {
+            skip.leftover = discard(fs, &tmp);
         }
-        return Err(e.into());
+        return Err(skip);
     }
     let placed = check_source(fs, &src, expect, "it changed while it was being copied")
         .and_then(|()| verify_copy(fs, &tmp, expect))
         .and_then(|()| put_in_place(ctx, to, &tmp, path, replace));
-    if let Err(skip) = placed {
-        discard(fs, &tmp);
+    if let Err(mut skip) = placed {
+        skip.leftover = discard(fs, &tmp);
         return Err(skip);
     }
     fs.set_attributes(&dest, expect.readonly, expect.hidden)
         .map_err(|e| Skip {
             kind: classify(&e),
             detail: format!("copied, but its attributes could not be set: {e}"),
+            leftover: None,
         })
 }
 
@@ -544,7 +864,12 @@ fn put_in_place(
     Ok(())
 }
 
-/// Best effort: a temporary file left behind is found by the next scan.
-fn discard(fs: &dyn Fs, tmp: &Path) {
-    let _ = fs.remove_file(tmp);
+/// Removes a temporary file, best effort: one left behind is found by the
+/// next scan. Returns its path when it is still there.
+fn discard(fs: &dyn Fs, tmp: &Path) -> Option<PathBuf> {
+    match fs.remove_file(tmp) {
+        Ok(()) => None,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => Some(tmp.to_path_buf()),
+    }
 }
