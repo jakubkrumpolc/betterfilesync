@@ -1,9 +1,9 @@
-//! Compares two scanned trees into per-path actions (Mirror and Update).
+//! Compares two scanned trees into per-path actions (Mirror, Update and Two-way).
 
 use crate::model::{Entry, Kind, Mode, PerSide, Present, Side};
 use crate::paths::{Key, RelPath};
 use crate::scan::{BlockReason, Tree};
-use crate::state::PairState;
+use crate::state::{PairState, StateEntry};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use unicode_normalization::UnicodeNormalization;
@@ -95,9 +95,6 @@ pub struct Comparison {
 
 /// Compare two trees. Entries move into the items.
 pub fn compare(mode: Mode, left: Tree, right: Tree, state: Option<&PairState>) -> Comparison {
-    if mode == Mode::TwoWay {
-        todo!("Two-way compare arrives in Task 5");
-    }
     let counts = PerSide::new(distinct_keys(&left), distinct_keys(&right));
     let keys: BTreeSet<Key> = [&left, &right]
         .into_iter()
@@ -120,10 +117,17 @@ pub fn compare(mode: Mode, left: Tree, right: Tree, state: Option<&PairState>) -
                 .or_else(|| t.blocked.get(&key).map(|b| b.path.clone()))
         };
         let (lp, rp) = (spell(&l, &left), spell(&r, &right));
-        let (path, alt) = match (lp, rp) {
+        let (mut path, mut alt) = match (lp, rp) {
             (Some(lp), Some(rp)) if nfc(&lp) != nfc(&rp) => (lp, Some((Side::Right, rp))),
             (Some(p), _) | (None, Some(p)) => (p, None),
             (None, None) => unreachable!("every key comes from an entry or a blocked path"),
+        };
+        // Only the item's own name counts as a case rename (ruling R6).
+        let rename = match &alt {
+            Some((_, rp)) if nfc_name(&path) != nfc_name(rp) => {
+                rename_target(mode, &path, rp, state.and_then(|s| s.entries.get(&key)))
+            }
+            _ => None,
         };
         let present = |e: Option<Entry>| {
             e.map(|e| Present {
@@ -134,8 +138,14 @@ pub fn compare(mode: Mode, left: Tree, right: Tree, state: Option<&PairState>) -
         let (l, r) = (present(l), present(r));
         let (action, note) = match blocked {
             Some(reason) => (Action::Nothing, Some(Note::Blocked(reason))),
-            None => decide(mode, &key, l.as_ref(), r.as_ref(), alt.is_some(), state),
+            None => decide(mode, &key, l.as_ref(), r.as_ref(), rename, state),
         };
+        if action == Action::RenameCase(Side::Left)
+            && let Some((_, right_spelling)) = alt.take()
+        {
+            // The right spelling wins, so it becomes `path`.
+            alt = Some((Side::Left, std::mem::replace(&mut path, right_spelling)));
+        }
         items.insert(
             key,
             Item {
@@ -169,15 +179,45 @@ fn nfc(p: &RelPath) -> String {
     p.as_str().nfc().collect()
 }
 
-/// The action for one unblocked key under Mirror or Update.
+fn nfc_name(p: &RelPath) -> String {
+    p.name().nfc().collect()
+}
+
+/// Which side's own name a case-only rename should rewrite, if any.
+/// Mirror and Update always rewrite the right side. Two-way rewrites the side
+/// that still has the stored spelling, and does nothing without a match.
+fn rename_target(
+    mode: Mode,
+    left: &RelPath,
+    right: &RelPath,
+    stored: Option<&StateEntry>,
+) -> Option<Side> {
+    if mode != Mode::TwoWay {
+        return Some(Side::Right);
+    }
+    let stored = nfc_name(&stored?.path);
+    if stored == nfc_name(left) {
+        Some(Side::Left)
+    } else if stored == nfc_name(right) {
+        Some(Side::Right)
+    } else {
+        None
+    }
+}
+
+/// The action for one unblocked key. `rename` is the side to give a case-only
+/// rename, when the item's own name differs and the mode allows renaming it.
 fn decide(
     mode: Mode,
     key: &Key,
     l: Option<&Present>,
     r: Option<&Present>,
-    spelled_differently: bool,
+    rename: Option<Side>,
     state: Option<&PairState>,
 ) -> (Action, Option<Note>) {
+    if mode == Mode::TwoWay {
+        return decide_two_way(l, r, rename, state.and_then(|s| s.entries.get(key)));
+    }
     let mirror = mode == Mode::Mirror;
     match (l, r) {
         (None, None) => (Action::Nothing, None),
@@ -200,10 +240,9 @@ fn decide(
         (Some(l), Some(r)) => {
             let same = l.kind == Kind::Dir || l.meta.same_content(&r.meta);
             if same {
-                if spelled_differently {
-                    (Action::RenameCase(Side::Right), None)
-                } else {
-                    (Action::Nothing, None)
+                match rename {
+                    Some(side) => (Action::RenameCase(side), None),
+                    None => (Action::Nothing, None),
                 }
             } else if r.meta.newer_than(&l.meta) {
                 if mirror {
@@ -218,6 +257,70 @@ fn decide(
     }
 }
 
+/// Whether a present entry still matches what the last run stored for `side`.
+fn unchanged(p: &Present, stored: &StateEntry, side: Side) -> bool {
+    let meta = match side {
+        Side::Left => &stored.left,
+        Side::Right => &stored.right,
+    };
+    p.kind == stored.kind && (p.kind == Kind::Dir || p.meta.same_content(meta))
+}
+
+/// Spec 6.6: each side is compared with the stored state.
+fn decide_two_way(
+    l: Option<&Present>,
+    r: Option<&Present>,
+    rename: Option<Side>,
+    stored: Option<&StateEntry>,
+) -> (Action, Option<Note>) {
+    let one_side = |side: Side, p: &Present| match stored {
+        None => (Action::Copy(side_way(side)), None),
+        Some(st) if unchanged(p, st, side) => (Action::Remove(side), None),
+        Some(_) => (
+            Action::Nothing,
+            Some(Note::Conflict(ConflictKind::ChangedAndDeleted {
+                deleted_on: side.other(),
+            })),
+        ),
+    };
+    match (l, r) {
+        (None, None) => (Action::Nothing, None),
+        (Some(l), None) => one_side(Side::Left, l),
+        (None, Some(r)) => one_side(Side::Right, r),
+        (Some(l), Some(r)) if l.kind != r.kind => (
+            Action::Nothing,
+            Some(Note::Conflict(ConflictKind::KindMismatch)),
+        ),
+        (Some(l), Some(r)) => {
+            if l.kind == Kind::Dir || l.meta.same_content(&r.meta) {
+                return match rename {
+                    Some(side) => (Action::RenameCase(side), None),
+                    None => (Action::Nothing, None),
+                };
+            }
+            let Some(st) = stored else {
+                return (Action::Nothing, Some(Note::Conflict(ConflictKind::BothNew)));
+            };
+            match (unchanged(l, st, Side::Left), unchanged(r, st, Side::Right)) {
+                (false, true) => (Action::Replace(Way::ToRight), None),
+                (true, false) => (Action::Replace(Way::ToLeft), None),
+                _ => (
+                    Action::Nothing,
+                    Some(Note::Conflict(ConflictKind::BothChanged)),
+                ),
+            }
+        }
+    }
+}
+
+/// The way that copies from `side` to the other side.
+fn side_way(side: Side) -> Way {
+    match side {
+        Side::Left => Way::ToRight,
+        Side::Right => Way::ToLeft,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,6 +329,10 @@ mod tests {
     fn row(mode: Mode, l: Spec, r: Spec, s: Option<Spec>) -> (Action, Option<Note>) {
         let st = s.map(state_of);
         act(&compare(mode, tree(l), tree(r), st.as_ref()), "a")
+    }
+    fn row_at(mode: Mode, l: Spec, r: Spec, s: Option<Spec>, path: &str) -> (Action, Option<Note>) {
+        let st = s.map(state_of);
+        act(&compare(mode, tree(l), tree(r), st.as_ref()), path)
     }
     #[test]
     fn mirror_table() {
@@ -459,5 +566,188 @@ mod tests {
         let l = blocked(tree(&[("a/", 0, 0)]), "a", BlockReason::Link);
         let c = compare(Mode::Mirror, l, tree(&[]), None);
         assert_eq!(c.entries.left, 1);
+    }
+    #[test]
+    fn two_way_table() {
+        let s: Spec = &[("a", 1, 100)];
+        let t = |l: Spec, r: Spec, st| row(Mode::TwoWay, l, r, st);
+        assert_eq!(
+            t(&[("a", 1, 100)], &[], None),
+            (Action::Copy(Way::ToRight), None)
+        );
+        assert_eq!(
+            t(&[], &[("a", 1, 100)], None),
+            (Action::Copy(Way::ToLeft), None)
+        );
+        assert_eq!(
+            t(&[("a", 1, 100)], &[("a", 2, 200)], None),
+            (Action::Nothing, Some(Note::Conflict(ConflictKind::BothNew)))
+        );
+        assert_eq!(
+            t(&[("a", 2, 200)], &[("a", 1, 100)], Some(s)),
+            (Action::Replace(Way::ToRight), None)
+        );
+        assert_eq!(
+            t(&[("a", 1, 100)], &[("a", 2, 200)], Some(s)),
+            (Action::Replace(Way::ToLeft), None)
+        );
+        assert_eq!(
+            t(&[("a", 1, 100)], &[], Some(s)),
+            (Action::Remove(Side::Left), None)
+        );
+        assert_eq!(
+            t(&[], &[("a", 1, 100)], Some(s)),
+            (Action::Remove(Side::Right), None)
+        );
+        assert_eq!(
+            t(&[("a", 2, 200)], &[("a", 3, 300)], Some(s)),
+            (
+                Action::Nothing,
+                Some(Note::Conflict(ConflictKind::BothChanged))
+            )
+        );
+        assert_eq!(
+            t(&[("a", 2, 200)], &[("a", 2, 201)], Some(s)),
+            (Action::Nothing, None)
+        );
+        assert_eq!(
+            t(&[("a", 2, 200)], &[], Some(s)),
+            (
+                Action::Nothing,
+                Some(Note::Conflict(ConflictKind::ChangedAndDeleted {
+                    deleted_on: Side::Right
+                }))
+            )
+        );
+        assert_eq!(
+            t(&[], &[("a", 2, 200)], Some(s)),
+            (
+                Action::Nothing,
+                Some(Note::Conflict(ConflictKind::ChangedAndDeleted {
+                    deleted_on: Side::Left
+                }))
+            )
+        );
+        assert_eq!(
+            t(&[("a", 1, 100)], &[("a/", 0, 0)], Some(s)),
+            (
+                Action::Nothing,
+                Some(Note::Conflict(ConflictKind::KindMismatch))
+            )
+        );
+    }
+    #[test]
+    fn first_two_way_never_removes() {
+        let c = compare(
+            Mode::TwoWay,
+            tree(&[("a", 1, 100), ("d/x", 1, 100)]),
+            tree(&[("b", 1, 100), ("e/", 0, 0)]),
+            None,
+        );
+        assert!(
+            c.items
+                .values()
+                .all(|i| !matches!(i.action, Action::Remove(_)))
+        );
+    }
+    #[test]
+    fn new_file_with_state_is_copied() {
+        let c = compare(
+            Mode::TwoWay,
+            tree(&[("b", 1, 100)]),
+            tree(&[]),
+            Some(&state_of(&[("a", 1, 100)])),
+        );
+        assert_eq!(act(&c, "b"), (Action::Copy(Way::ToRight), None));
+    }
+    #[test]
+    fn deleted_on_both_sides_produces_no_item() {
+        let c = compare(
+            Mode::TwoWay,
+            tree(&[]),
+            tree(&[]),
+            Some(&state_of(&[("a", 1, 100)])),
+        );
+        assert!(c.items.is_empty());
+    }
+    #[test]
+    fn folder_removed_on_one_side_is_removed_on_the_other() {
+        let c = compare(
+            Mode::TwoWay,
+            tree(&[("d/", 0, 0)]),
+            tree(&[]),
+            Some(&state_of(&[("d/", 0, 0)])),
+        );
+        assert_eq!(act(&c, "d"), (Action::Remove(Side::Left), None));
+    }
+    #[test]
+    fn case_rename_on_one_side_propagates() {
+        let c = compare(
+            Mode::TwoWay,
+            tree(&[("photo.jpg", 1, 100)]),
+            tree(&[("Photo.jpg", 1, 100)]),
+            Some(&state_of(&[("photo.jpg", 1, 100)])),
+        );
+        assert_eq!(act(&c, "photo.jpg"), (Action::RenameCase(Side::Left), None));
+        let it = &c.items[&key("photo.jpg")];
+        assert_eq!(it.path.as_str(), "Photo.jpg");
+        assert_eq!(it.spelling(Side::Left).as_str(), "photo.jpg");
+        assert_eq!(it.spelling(Side::Right).as_str(), "Photo.jpg");
+    }
+    #[test]
+    fn case_difference_without_a_matching_state_spelling_is_nothing() {
+        let l: Spec = &[("photo.jpg", 1, 100)];
+        let r: Spec = &[("Photo.jpg", 1, 100)];
+        assert_eq!(
+            row_at(Mode::TwoWay, l, r, None, "photo.jpg"),
+            (Action::Nothing, None)
+        );
+        let other: Spec = &[("PHOTO.jpg", 1, 100)];
+        assert_eq!(
+            row_at(Mode::TwoWay, l, r, Some(other), "photo.jpg"),
+            (Action::Nothing, None)
+        );
+    }
+    #[test]
+    fn renamed_folder_is_one_rename_in_mirror() {
+        let c = compare(
+            Mode::Mirror,
+            tree(&[("Photos/a.jpg", 1, 100)]),
+            tree(&[("photos/a.jpg", 1, 100)]),
+            None,
+        );
+        assert_eq!(act(&c, "photos"), (Action::RenameCase(Side::Right), None));
+        assert_eq!(act(&c, "photos/a.jpg"), (Action::Nothing, None));
+        assert_eq!(
+            c.items[&key("photos/a.jpg")].alt,
+            Some((Side::Right, RelPath::new("photos/a.jpg")))
+        );
+    }
+    #[test]
+    fn child_with_its_own_case_difference_is_renamed_too() {
+        let c = compare(
+            Mode::Mirror,
+            tree(&[("Photos/A.jpg", 1, 100)]),
+            tree(&[("photos/a.jpg", 1, 100)]),
+            None,
+        );
+        assert_eq!(act(&c, "photos"), (Action::RenameCase(Side::Right), None));
+        assert_eq!(
+            act(&c, "photos/a.jpg"),
+            (Action::RenameCase(Side::Right), None)
+        );
+    }
+    #[test]
+    fn renamed_folder_is_one_rename_in_two_way() {
+        let c = compare(
+            Mode::TwoWay,
+            tree(&[("photos/a.jpg", 1, 100)]),
+            tree(&[("Photos/a.jpg", 1, 100)]),
+            Some(&state_of(&[("photos/a.jpg", 1, 100)])),
+        );
+        assert_eq!(act(&c, "photos"), (Action::RenameCase(Side::Left), None));
+        assert_eq!(c.items[&key("photos")].path.as_str(), "Photos");
+        assert_eq!(act(&c, "photos/a.jpg"), (Action::Nothing, None));
+        assert_eq!(c.items[&key("photos/a.jpg")].path.as_str(), "photos/a.jpg");
     }
 }
