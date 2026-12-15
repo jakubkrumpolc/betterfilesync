@@ -159,9 +159,14 @@ pub fn summarize(cmp: &Comparison, sel: &Selection) -> Summary {
     );
     let mut deleted_on_right = 0;
     let mut skipped = Vec::new();
+    // The outermost blocked item so far; keys inside it are not listed again.
+    let mut skipped_root: Option<&Key> = None;
 
     for (key, item) in &cmp.items {
-        if let Some(Note::Blocked(reason)) = &item.note {
+        if let Some(Note::Blocked(reason)) = &item.note
+            && !skipped_root.is_some_and(|root| key.is_within(root))
+        {
+            skipped_root = Some(key);
             skipped.push(Blocked {
                 path: item.path.clone(),
                 reason: reason.clone(),
@@ -606,9 +611,49 @@ mod tests {
                 .iter()
                 .map(|b| b.path.as_str())
                 .collect::<Vec<_>>(),
-            ["d", "d/x"]
+            ["d"]
         );
         assert_eq!(s.totals.remove.files, 0);
+    }
+
+    #[test]
+    fn skipped_lists_only_outermost_blocked_items() {
+        use crate::scan::BlockReason;
+        let left = blocked(
+            blocked(
+                tree(&[]),
+                "a",
+                BlockReason::Unreadable {
+                    detail: "denied".into(),
+                },
+            ),
+            "z",
+            BlockReason::NameClash,
+        );
+        let c = compare(
+            Mode::Mirror,
+            left,
+            tree(&[("a/1.txt", 1, 1), ("a/2.txt", 1, 1), ("z", 1, 1)]),
+            None,
+        );
+        let s = summarize(&c, &Selection::default());
+        let got: Vec<_> = s
+            .skipped
+            .iter()
+            .map(|b| (b.path.as_str(), b.reason.clone()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    "a",
+                    BlockReason::Unreadable {
+                        detail: "denied".into()
+                    }
+                ),
+                ("z", BlockReason::NameClash)
+            ]
+        );
     }
 
     #[test]
