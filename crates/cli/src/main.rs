@@ -277,9 +277,6 @@ fn sync(
         }
     };
     sink.finish();
-    let plan = c.plan(sel);
-    let counts = report.counts(&plan);
-    let problems = report.problems(&plan);
     let seconds = (report.finished - report.started)
         .to_std()
         .map_or(0.0, |d| d.as_secs_f64());
@@ -288,14 +285,14 @@ fn sync(
         closing_text(
             c,
             &report.end,
-            &counts,
+            &report.counts,
             copy_speed_line(report.bytes_copied, seconds),
-            &problems,
+            &report.problems,
             report.log_path.as_deref()
         )
     );
     Ok(match report.end {
-        RunEnd::Completed if problems.is_empty() => 0,
+        RunEnd::Completed if report.problems.is_empty() => 0,
         RunEnd::Completed => EXIT_ERROR,
         RunEnd::Cancelled | RunEnd::DiskFull { .. } => EXIT_CANCELLED,
     })

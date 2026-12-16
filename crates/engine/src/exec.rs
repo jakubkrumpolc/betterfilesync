@@ -184,11 +184,24 @@ pub struct DoneCounts {
     pub copied: u64,
     /// Files that replaced an older version.
     pub replaced: u64,
-    /// Files and folders moved into the restore folder.
+    /// Files moved into the restore folder. Like the removal warning and the
+    /// guard rails, this counts files only.
     pub removed: u64,
+    /// Empty folders moved into the restore folder.
+    pub removed_folders: u64,
     pub renamed: u64,
     /// Ops skipped for a problem, as in [`RunReport::problems`].
     pub skipped: u64,
+}
+
+/// One op that was skipped for a problem the user should hear about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Problem {
+    /// The op's path; for a rename, the old name.
+    pub path: RelPath,
+    pub kind: ProblemKind,
+    pub detail: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -197,6 +210,13 @@ pub struct RunReport {
     /// One per op, indexed by op id.
     pub outcomes: Vec<OpOutcome>,
     pub end: RunEnd,
+    /// What the run did, counted from the plan it ran.
+    pub counts: DoneCounts,
+    /// The skipped ops' paths and reasons, in plan order. A `NotEmpty` skip
+    /// is left out unless it held back later ops of its item: a folder kept
+    /// only because it still holds something, such as files that are always
+    /// left out, is no problem (ruling R9a).
+    pub problems: Vec<Problem>,
     /// The total size of the copies that ended `Done`.
     pub bytes_copied: u64,
     /// Each side's run folder in its restore folder, once anything moved there.
@@ -213,62 +233,63 @@ pub struct RunReport {
     pub log_path: Option<PathBuf>,
 }
 
-impl RunReport {
-    pub fn counts(&self, plan: &Plan) -> DoneCounts {
-        let mut c = DoneCounts::default();
-        for op in &plan.ops {
-            match (&self.outcomes[op.id], &op.kind) {
-                (OpOutcome::Done, OpKind::Copy { replace: None, .. }) => c.copied += 1,
-                (
-                    OpOutcome::Done,
-                    OpKind::Copy {
-                        replace: Some(_), ..
-                    },
-                ) => c.replaced += 1,
-                (OpOutcome::Done, OpKind::Remove { .. }) => c.removed += 1,
-                (OpOutcome::Done, OpKind::Rename { .. }) => c.renamed += 1,
-                _ => {}
-            }
+/// What the ops of `plan` that ended `Done` did, and how many problems there were.
+fn done_counts(plan: &Plan, outcomes: &[OpOutcome], problems: &[Problem]) -> DoneCounts {
+    let mut c = DoneCounts {
+        skipped: problems.len() as u64,
+        ..DoneCounts::default()
+    };
+    for op in plan
+        .ops
+        .iter()
+        .filter(|op| outcomes[op.id] == OpOutcome::Done)
+    {
+        match &op.kind {
+            OpKind::Copy { replace: None, .. } => c.copied += 1,
+            OpKind::Copy {
+                replace: Some(_), ..
+            } => c.replaced += 1,
+            OpKind::Remove {
+                kind: Kind::File, ..
+            } => c.removed += 1,
+            OpKind::Remove {
+                kind: Kind::Dir, ..
+            } => c.removed_folders += 1,
+            OpKind::Rename { .. } => c.renamed += 1,
+            OpKind::CreateDir { .. } => {}
         }
-        c.skipped = self.reported_skips(plan).count() as u64;
-        c
     }
+    c
+}
 
-    /// The skipped ops' paths and reasons, in plan order. A `NotEmpty` skip
-    /// is left out unless it held back later ops of its item.
-    pub fn problems(&self, plan: &Plan) -> Vec<(RelPath, ProblemKind, String)> {
-        self.reported_skips(plan)
-            .map(|(op, kind, detail)| (op_path(&op.kind).clone(), kind, detail.to_string()))
-            .collect()
-    }
-
-    /// Every skip except a `NotEmpty` that held nothing back: a folder kept
-    /// only because it still holds something, such as files that are always
-    /// left out. One that held back later ops of its item (some later op with
-    /// the same key ended `NotRun`, ruling R9) is a problem.
-    fn reported_skips<'p>(
-        &'p self,
-        plan: &'p Plan,
-    ) -> impl Iterator<Item = (&'p Op, ProblemKind, &'p str)> {
-        // Ops are in id order, so each key ends up with its last `NotRun` id.
-        let last_not_run: HashMap<&Key, usize> = plan
-            .ops
-            .iter()
-            .filter(|op| self.outcomes[op.id] == OpOutcome::NotRun)
-            .map(|op| (&op.key, op.id))
-            .collect();
-        plan.ops
-            .iter()
-            .filter_map(move |op| match &self.outcomes[op.id] {
-                OpOutcome::Skipped { kind, detail }
-                    if *kind != ProblemKind::NotEmpty
-                        || last_not_run.get(&op.key).is_some_and(|&j| j > op.id) =>
-                {
-                    Some((op, *kind, detail.as_str()))
-                }
-                _ => None,
-            })
-    }
+/// Every skip except a `NotEmpty` that held nothing back: a folder kept
+/// only because it still holds something, such as files that are always
+/// left out. One that held back later ops of its item (some later op with
+/// the same key ended `NotRun`, ruling R9a) is a problem.
+fn problems(plan: &Plan, outcomes: &[OpOutcome]) -> Vec<Problem> {
+    // Ops are in id order, so each key ends up with its last `NotRun` id.
+    let last_not_run: HashMap<&Key, usize> = plan
+        .ops
+        .iter()
+        .filter(|op| outcomes[op.id] == OpOutcome::NotRun)
+        .map(|op| (&op.key, op.id))
+        .collect();
+    plan.ops
+        .iter()
+        .filter_map(|op| match &outcomes[op.id] {
+            OpOutcome::Skipped { kind, detail }
+                if *kind != ProblemKind::NotEmpty
+                    || last_not_run.get(&op.key).is_some_and(|&j| j > op.id) =>
+            {
+                Some(Problem {
+                    path: op_path(&op.kind).clone(),
+                    kind: *kind,
+                    detail: detail.clone(),
+                })
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// Runs the plan's ops. `bins` must have the same roots as `roots`.
@@ -357,8 +378,11 @@ pub fn execute(
     sink.emit(Event::Finished { end });
     let moved_aside =
         std::mem::take(&mut *ctx.moved_aside.lock().unwrap_or_else(|e| e.into_inner()));
+    let problems = problems(plan, &outcomes);
     RunReport {
         bytes_copied: copied_bytes(plan, &outcomes),
+        counts: done_counts(plan, &outcomes, &problems),
+        problems,
         outcomes,
         end,
         restore_dirs: PerSide::new(bins.left.run_dir(), bins.right.run_dir()),

@@ -109,6 +109,39 @@ fn sync_shows_the_copy_speed_only_when_bytes_were_copied() {
 }
 
 #[test]
+fn the_done_line_counts_removed_files_only() {
+    // M1: "1 file will be removed" is followed by "1 removed", not by the
+    // three folders around it as well.
+    let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fs::write(l.path().join("keep.txt"), b"k").unwrap();
+    fs::create_dir_all(r.path().join("old/a/b")).unwrap();
+    fs::write(r.path().join("old/a/b/x.txt"), b"x").unwrap();
+    for name in ["keep.txt", "1.txt", "2.txt", "3.txt"] {
+        fs::write(r.path().join(name), b"k").unwrap();
+    }
+    fs::write(l.path().join("1.txt"), b"k").unwrap();
+    fs::write(l.path().join("2.txt"), b"k").unwrap();
+    fs::write(l.path().join("3.txt"), b"k").unwrap();
+    let out = bin()
+        .args(["sync", "--yes"])
+        .arg(l.path())
+        .arg(r.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("Warning: 1 file will be removed from"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Done. 0 copied, 0 replaced, 1 removed"),
+        "{text}"
+    );
+    assert!(!r.path().join("old").exists());
+}
+
+#[test]
 fn empty_source_mirror_is_blocked_with_exit_code_2() {
     let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     std::fs::write(r.path().join("a.txt"), b"abc").unwrap();

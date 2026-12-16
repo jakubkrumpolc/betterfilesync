@@ -2,8 +2,8 @@
 
 use crate::{fmt_bytes, plural};
 use filesync_engine::{
-    BlockReason, Compared, DoneCounts, Guard, Mode, ProblemKind, RelPath, RunEnd, Side, Summary,
-    Warning,
+    BlockReason, Compared, DoneCounts, Guard, Mode, Problem, ProblemKind, RelPath, RunEnd, Side,
+    Summary, Warning,
 };
 
 /// The device's name, or `Unknown device` when the platform has none.
@@ -184,7 +184,7 @@ pub fn closing_text(
     end: &RunEnd,
     counts: &DoneCounts,
     speed: Option<String>,
-    problems: &[(RelPath, ProblemKind, String)],
+    problems: &[Problem],
     log: Option<&std::path::Path>,
 ) -> String {
     let head = match end {
@@ -197,11 +197,11 @@ pub fn closing_text(
         counts.copied, counts.replaced, counts.removed
     )];
     lines.extend(speed);
-    lines.extend(problems.iter().map(|(path, kind, detail)| {
+    lines.extend(problems.iter().map(|p| {
         format!(
             "Skipped: {}: {}",
-            path.as_str(),
-            problem_text(*kind, detail)
+            p.path.as_str(),
+            problem_text(p.kind, &p.detail)
         )
     }));
     if let Some(log) = log {

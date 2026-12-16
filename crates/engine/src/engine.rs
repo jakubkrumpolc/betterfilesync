@@ -65,8 +65,8 @@ pub struct Compared {
 }
 
 impl Compared {
-    /// The plan [`Engine::sync`] runs for `sel`; for [`RunReport::counts`]
-    /// and [`RunReport::problems`]. "Keep both" names use the device names.
+    /// The plan [`Engine::sync`] runs for `sel`. "Keep both" names use the
+    /// device names.
     pub fn plan(&self, sel: &Selection) -> Plan {
         let label = |s: Side| file_name_label(&self.sides.get(s).device.name);
         let labels = PerSide::new(label(Side::Left), label(Side::Right));

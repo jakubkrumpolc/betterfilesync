@@ -114,6 +114,8 @@ pub fn report(plan: &Plan, f: impl Fn(&Op) -> OpOutcome) -> RunReport {
     RunReport {
         outcomes: plan.ops.iter().map(f).collect(),
         end: RunEnd::Completed,
+        counts: Default::default(),
+        problems: Vec::new(),
         bytes_copied: 0,
         restore_dirs: PerSide::new(None, None),
         moved_aside: Default::default(),

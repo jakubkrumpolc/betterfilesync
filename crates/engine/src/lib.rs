@@ -21,7 +21,8 @@ pub(crate) mod testutil;
 pub use compare::{Action, Comparison, ConflictKind, Item, Note, Way};
 pub use engine::{CompareError, CompareRequest, Compared, Engine, ScanProgress, SyncError};
 pub use exec::{
-    Control, DoneCounts, Event, EventSink, ExecOptions, NullSink, OpOutcome, RunEnd, RunReport,
+    Control, DoneCounts, Event, EventSink, ExecOptions, NullSink, OpOutcome, Problem, RunEnd,
+    RunReport,
 };
 pub use fs::ProblemKind;
 pub use guards::Guard;

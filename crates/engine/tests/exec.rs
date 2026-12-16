@@ -82,13 +82,35 @@ fn mirror_copies_with_times_and_keeps_old_versions_restorable() {
     assert_eq!(std::fs::read(restored(r.path(), "chg.txt")).unwrap(), b"v1");
     assert!(tmp_files(r.path()).is_empty());
     assert_eq!(
-        rep.counts(&plan),
+        rep.counts,
         DoneCounts {
             copied: 1,
             replaced: 1,
             removed: 1,
+            removed_folders: 0,
             renamed: 0,
             skipped: 0
+        }
+    );
+    assert!(rep.problems.is_empty());
+}
+#[test]
+fn removed_counts_files_and_folders_apart() {
+    // M1: the removal warning and the guards count files, so `removed` does
+    // too, and folders get their own count.
+    let (l, r) = dirs();
+    write_file(l.path(), "keep.txt", b"k", T0);
+    write_file(r.path(), "old/a/b/one.txt", b"1", T0);
+    write_file(r.path(), "old/two.txt", b"2", T0);
+    mkdir(r.path(), "empty");
+    let rep = sync_simple(l.path(), r.path(), Mode::Mirror);
+    assert_eq!(
+        rep.counts,
+        DoneCounts {
+            copied: 1,
+            removed: 2,
+            removed_folders: 4,
+            ..DoneCounts::default()
         }
     );
 }
@@ -333,7 +355,7 @@ fn a_skipped_op_stops_the_later_ops_of_its_item() {
     for d in [l.path(), r.path()] {
         assert!(!d.join(".filesync-restore").exists());
     }
-    assert_eq!(rep.problems(&plan).len(), 1);
+    assert_eq!(rep.problems.len(), 1);
 }
 #[test]
 fn target_appearing_after_compare_is_stashed_not_overwritten() {
@@ -433,16 +455,16 @@ fn problems_leave_out_folders_kept_for_excluded_files() {
         &NullSink,
     );
     let problems: Vec<_> = rep
-        .problems(&plan)
-        .into_iter()
-        .map(|(p, k, _)| (p, k))
+        .problems
+        .iter()
+        .map(|p| (p.path.clone(), p.kind))
         .collect();
     assert_eq!(
         problems,
         [(RelPath::new("a.txt"), ProblemKind::SourceChanged)]
     );
     assert_eq!(
-        rep.counts(&plan),
+        rep.counts,
         DoneCounts {
             skipped: 1,
             ..DoneCounts::default()
@@ -482,21 +504,21 @@ fn a_folder_kept_for_left_out_files_that_holds_back_a_copy_is_reported() {
         }
     ));
     assert_eq!(rep.outcomes[1], OpOutcome::NotRun);
-    let problems = rep.problems(&plan);
+    let problems = &rep.problems;
     assert_eq!(
         problems
             .iter()
-            .map(|(p, k, _)| (p.clone(), *k))
+            .map(|p| (p.path.clone(), p.kind))
             .collect::<Vec<_>>(),
         [(RelPath::new("x"), ProblemKind::NotEmpty)]
     );
     assert!(
-        problems[0].2.contains("always left out"),
+        problems[0].detail.contains("always left out"),
         "{}",
-        problems[0].2
+        problems[0].detail
     );
     assert_eq!(
-        rep.counts(&plan),
+        rep.counts,
         DoneCounts {
             skipped: 1,
             ..DoneCounts::default()
@@ -636,7 +658,7 @@ fn a_copy_whose_attributes_cannot_be_set_is_in_place_but_reported() {
         ),
         other => panic!("{other:?}"),
     }
-    assert_eq!(rep.problems(&plan).len(), 1);
+    assert_eq!(rep.problems.len(), 1);
     assert_eq!(read(r.path(), "a.txt"), b"new");
     assert_eq!(attrs(r.path(), "a.txt"), (false, false));
     assert!(tmp_files(r.path()).is_empty());
