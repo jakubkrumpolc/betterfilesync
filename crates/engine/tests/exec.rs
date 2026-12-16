@@ -1,10 +1,18 @@
 mod support;
 
-use filesync_engine::exec::{Control, DoneCounts, Event, ExecOptions, NullSink, OpOutcome, RunEnd};
-use filesync_engine::fs::{ProblemKind, RealFs};
+use filesync_engine::exec::{
+    Control, DoneCounts, Event, ExecOptions, NullSink, OpOutcome, RunEnd, RunReport,
+};
+use filesync_engine::fs::{Fs, ProblemKind, RealFs};
 use filesync_engine::model::{Mode, PerSide};
 use filesync_engine::paths::RelPath;
+use filesync_engine::plan::Plan;
 use filesync_engine::selection::{Resolution, Selection};
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, UNIX_EPOCH};
 use support::fakes::HookFs;
 use support::run::*;
 use support::*;
@@ -12,6 +20,32 @@ use tempfile::TempDir;
 
 fn dirs() -> (TempDir, TempDir) {
     (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap())
+}
+/// The Mirror plan from `l` to `r` as they are now.
+fn mirror_plan(l: &TempDir, r: &TempDir) -> Plan {
+    plan_for(
+        l.path(),
+        r.path(),
+        Mode::Mirror,
+        &Selection::default(),
+        None,
+    )
+    .1
+}
+/// Runs `plan` from `l` to `r` on `fs` with the default options.
+fn run(l: &TempDir, r: &TempDir, plan: &Plan, fs: &dyn Fs) -> RunReport {
+    exec(
+        l.path(),
+        r.path(),
+        plan,
+        fs,
+        &ExecOptions::default(),
+        &Control::default(),
+        &NullSink,
+    )
+}
+fn is_tmp(p: &Path) -> bool {
+    p.to_string_lossy().ends_with(".filesync-tmp")
 }
 #[test]
 fn mirror_copies_with_times_and_keeps_old_versions_restorable() {
@@ -115,10 +149,8 @@ fn source_changing_during_copy_is_skipped() {
         &Selection::default(),
         None,
     );
-    let fs = HookFs {
-        inner: RealFs,
-        after_copy: Box::new(|src| std::fs::write(src, b"part 1 + part 2").unwrap()),
-    };
+    let fs =
+        HookFs::default().after_copy(|src, _| std::fs::write(src, b"part 1 + part 2").unwrap());
     let rep = exec(
         l.path(),
         r.path(),
@@ -472,4 +504,160 @@ fn a_folder_kept_for_left_out_files_that_holds_back_a_copy_is_reported() {
     assert_eq!(read(r.path(), "x/Thumbs.db"), b"t");
     assert_eq!(read(l.path(), "x"), b"file");
     assert!(!l.path().join(".filesync-restore").exists());
+}
+#[test]
+fn a_copy_that_fails_verification_is_discarded() {
+    // Step 5: the temporary file must have the source's size, and its time
+    // within the tolerance.
+    fn longer(tmp: &Path) {
+        let mut f = std::fs::OpenOptions::new().append(true).open(tmp).unwrap();
+        f.write_all(b", and more").unwrap();
+    }
+    fn older(tmp: &Path) {
+        let f = std::fs::File::options().write(true).open(tmp).unwrap();
+        let t = UNIX_EPOCH + Duration::from_secs(T0 as u64 - 100);
+        f.set_modified(t).unwrap();
+    }
+    for alter in [longer as fn(&Path), older] {
+        let (l, r) = dirs();
+        write_file(l.path(), "a.txt", b"v2", T0 + 100);
+        write_file(r.path(), "a.txt", b"v1", T0);
+        let plan = mirror_plan(&l, &r);
+        let fs = HookFs::default().after_copy(move |_, tmp| alter(tmp));
+        let rep = run(&l, &r, &plan, &fs);
+        assert!(
+            matches!(
+                &rep.outcomes[0],
+                OpOutcome::Skipped {
+                    kind: ProblemKind::VerifyFailed,
+                    ..
+                }
+            ),
+            "{:?}",
+            rep.outcomes
+        );
+        // Verification comes before the stash, so the old version stays.
+        assert_eq!(read(r.path(), "a.txt"), b"v1");
+        assert!(!r.path().join(".filesync-restore").exists());
+        assert!(tmp_files(r.path()).is_empty());
+    }
+}
+#[test]
+fn a_folder_in_the_way_of_a_copy_is_left_alone() {
+    let (l, r) = dirs();
+    write_file(l.path(), "a.txt", b"a", T0);
+    let plan = mirror_plan(&l, &r);
+    mkdir(r.path(), "a.txt");
+    write_file(r.path(), "a.txt/inside.txt", b"inside", T0);
+    let rep = run(&l, &r, &plan, &RealFs);
+    assert!(
+        matches!(
+            &rep.outcomes[0],
+            OpOutcome::Skipped {
+                kind: ProblemKind::InTheWay,
+                ..
+            }
+        ),
+        "{:?}",
+        rep.outcomes
+    );
+    assert_eq!(read(r.path(), "a.txt/inside.txt"), b"inside");
+    assert!(!r.path().join(".filesync-restore").exists());
+    assert!(tmp_files(r.path()).is_empty());
+}
+#[test]
+fn a_file_appearing_just_before_the_final_rename_is_stashed() {
+    // Step 7 never replaces: a file that appears at the target between steps
+    // 6 and 7 moves into the restore folder too, and the rename runs again.
+    let (l, r) = dirs();
+    write_file(l.path(), "a.txt", b"new", T0);
+    let plan = mirror_plan(&l, &r);
+    let appeared = Arc::new(AtomicBool::new(false));
+    let a2 = appeared.clone();
+    let fs = HookFs::default().before_rename(move |from, to| {
+        if is_tmp(from) && !a2.swap(true, Ordering::SeqCst) {
+            std::fs::write(to, b"surprise")?;
+        }
+        Ok(())
+    });
+    let rep = run(&l, &r, &plan, &fs);
+    assert!(appeared.load(Ordering::SeqCst));
+    assert_eq!(rep.outcomes, [OpOutcome::Done]);
+    assert_eq!(read(r.path(), "a.txt"), b"new");
+    assert_eq!(restore_files(r.path()), ["a.txt"]);
+    assert_eq!(
+        std::fs::read(restored(r.path(), "a.txt")).unwrap(),
+        b"surprise"
+    );
+    assert!(tmp_files(r.path()).is_empty());
+}
+#[test]
+fn a_temporary_name_already_taken_is_left_alone() {
+    // Ruling R10: a file already at the temporary name isn't the engine's.
+    let (l, r) = dirs();
+    write_file(l.path(), "a.txt", b"new", T0);
+    let plan = mirror_plan(&l, &r);
+    let fs = HookFs::default().before_copy(|_, tmp| std::fs::write(tmp, b"not ours"));
+    let rep = run(&l, &r, &plan, &fs);
+    assert!(
+        matches!(
+            &rep.outcomes[0],
+            OpOutcome::Skipped {
+                kind: ProblemKind::Other,
+                ..
+            }
+        ),
+        "{:?}",
+        rep.outcomes
+    );
+    assert!(!r.path().join("a.txt").exists());
+    let tmp = tmp_files(r.path());
+    assert_eq!(tmp.len(), 1, "{tmp:?}");
+    assert_eq!(std::fs::read(&tmp[0]).unwrap(), b"not ours");
+}
+#[test]
+fn a_copy_whose_attributes_cannot_be_set_is_in_place_but_reported() {
+    // Step 8.
+    let (l, r) = dirs();
+    write_file(l.path(), "a.txt", b"new", T0);
+    set_attrs(l.path(), "a.txt", false, true);
+    let plan = mirror_plan(&l, &r);
+    let fs = HookFs::default()
+        .before_set_attributes(|_| Err(io::Error::from(io::ErrorKind::PermissionDenied)));
+    let rep = run(&l, &r, &plan, &fs);
+    match &rep.outcomes[0] {
+        OpOutcome::Skipped {
+            kind: ProblemKind::AccessDenied,
+            detail,
+        } => assert!(
+            detail.starts_with("copied, but its attributes could not be set"),
+            "{detail}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(rep.problems(&plan).len(), 1);
+    assert_eq!(read(r.path(), "a.txt"), b"new");
+    assert_eq!(attrs(r.path(), "a.txt"), (false, false));
+    assert!(tmp_files(r.path()).is_empty());
+}
+#[test]
+fn removing_what_is_already_gone_is_done() {
+    // Ruling R13: with the side's folder reachable, a file or folder that is
+    // already gone needs no removing.
+    let (l, r) = dirs();
+    write_file(r.path(), "old.txt", b"old", T0);
+    mkdir(r.path(), "old-dir");
+    let plan = mirror_plan(&l, &r);
+    let mut lines: Vec<String> = plan.ops.iter().map(|o| o.kind.to_string()).collect();
+    lines.sort();
+    assert_eq!(lines, ["remove R old-dir/", "remove R old.txt"]);
+    std::fs::remove_file(r.path().join("old.txt")).unwrap();
+    std::fs::remove_dir(r.path().join("old-dir")).unwrap();
+    let rep = run(&l, &r, &plan, &RealFs);
+    assert_eq!(
+        (rep.end, &rep.outcomes[..]),
+        (RunEnd::Completed, &[OpOutcome::Done, OpOutcome::Done][..])
+    );
+    assert!(!r.path().join(".filesync-restore").exists());
+    assert!(tmp_files(r.path()).is_empty());
 }

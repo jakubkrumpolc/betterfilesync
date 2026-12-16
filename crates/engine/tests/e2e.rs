@@ -141,6 +141,8 @@ fn random_scenarios_keep_every_invariant() {
             env.sync(&env.compare(mode), &Selection::default());
             if mode != Mode::TwoWay {
                 assert_eq!(Snapshot::take(env.left()), bl, "seed {seed} {mode:?}");
+                // `Snapshot` leaves the engine's own files out.
+                assert_no_engine_files(env.left());
             } else {
                 assert_no_data_lost(&bl, env.left());
             }

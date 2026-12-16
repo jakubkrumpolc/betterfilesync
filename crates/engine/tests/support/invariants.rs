@@ -1,6 +1,7 @@
 //! Checks that must hold after a sync, on the real folders.
 
 use filesync_engine::paths::{Key, RelPath, long_path};
+use filesync_engine::restore::RESTORE_DIR;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
@@ -77,6 +78,16 @@ pub fn assert_no_data_lost(before: &Snapshot, root: &Path) {
         .map(|(p, _)| p.as_str())
         .collect();
     assert!(lost.is_empty(), "lost under {}: {lost:?}", root.display());
+}
+
+/// The engine wrote nothing of its own under `root`: no restore folder and
+/// no temporary files. [`Snapshot`] leaves those out, so this is how to see
+/// that Mirror and Update never wrote into the left side.
+pub fn assert_no_engine_files(root: &Path) {
+    let bin = RelPath::new(RESTORE_DIR).to_os(root);
+    assert!(!bin.exists(), "{} exists", bin.display());
+    let tmp = super::tmp_files(root);
+    assert!(tmp.is_empty(), "temporary files: {tmp:?}");
 }
 
 fn hash(path: &Path) -> blake3::Hash {

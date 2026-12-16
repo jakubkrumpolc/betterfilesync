@@ -280,15 +280,12 @@ fn ops_of_one_item_run_in_order_on_one_worker() {
             "copy L->R a.txt"
         ]
     );
-    let fs = HookFs {
-        inner: RealFs,
-        after_copy: Box::new(|src| {
-            if src.ends_with("a (from HOMENAS).txt") {
-                std::thread::sleep(Duration::from_millis(200));
-                std::fs::write(src, b"right, changed").unwrap();
-            }
-        }),
-    };
+    let fs = HookFs::default().after_copy(|src, _| {
+        if src.ends_with("a (from HOMENAS).txt") {
+            std::thread::sleep(Duration::from_millis(200));
+            std::fs::write(src, b"right, changed").unwrap();
+        }
+    });
     let rec = Recorder::default();
     let rep = exec(
         l.path(),

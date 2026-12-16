@@ -7,14 +7,70 @@ use filesync_engine::paths::long_path;
 use filesync_engine::platform::{AwakeGuard, Device, FolderRef, Location, Platform, Space};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// `RealFs`, except that `after_copy(src)` runs right after each `copy_to_tmp`.
+type PathHook = Box<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
+type PathsHook = Box<dyn Fn(&Path, &Path) -> io::Result<()> + Send + Sync>;
+type AfterCopyHook = Box<dyn Fn(&Path, &Path) + Send + Sync>;
+
+/// `RealFs` with hooks around some calls. A `before_` hook runs first; when
+/// it returns an error, the call fails with it and does nothing. Every hook
+/// does nothing until it is set.
 pub struct HookFs {
-    pub inner: RealFs,
-    pub after_copy: Box<dyn Fn(&Path) + Send + Sync>,
+    inner: RealFs,
+    before_copy: PathsHook,
+    after_copy: AfterCopyHook,
+    before_rename: PathsHook,
+    before_set_attributes: PathHook,
+}
+
+impl Default for HookFs {
+    fn default() -> HookFs {
+        HookFs {
+            inner: RealFs,
+            before_copy: Box::new(|_, _| Ok(())),
+            after_copy: Box::new(|_, _| {}),
+            before_rename: Box::new(|_, _| Ok(())),
+            before_set_attributes: Box::new(|_| Ok(())),
+        }
+    }
+}
+
+impl HookFs {
+    /// `f(src, tmp)` runs before each `copy_to_tmp`.
+    pub fn before_copy(
+        mut self,
+        f: impl Fn(&Path, &Path) -> io::Result<()> + Send + Sync + 'static,
+    ) -> HookFs {
+        self.before_copy = Box::new(f);
+        self
+    }
+
+    /// `f(src, tmp)` runs right after each `copy_to_tmp`, whatever its result.
+    pub fn after_copy(mut self, f: impl Fn(&Path, &Path) + Send + Sync + 'static) -> HookFs {
+        self.after_copy = Box::new(f);
+        self
+    }
+
+    /// `f(from, to)` runs before each `rename`.
+    pub fn before_rename(
+        mut self,
+        f: impl Fn(&Path, &Path) -> io::Result<()> + Send + Sync + 'static,
+    ) -> HookFs {
+        self.before_rename = Box::new(f);
+        self
+    }
+
+    /// `f(path)` runs before each `set_attributes`.
+    pub fn before_set_attributes(
+        mut self,
+        f: impl Fn(&Path) -> io::Result<()> + Send + Sync + 'static,
+    ) -> HookFs {
+        self.before_set_attributes = Box::new(f);
+        self
+    }
 }
 
 impl Fs for HookFs {
@@ -28,12 +84,14 @@ impl Fs for HookFs {
         tmp: &Path,
         on_bytes: &mut dyn FnMut(u64) -> bool,
     ) -> io::Result<()> {
+        (self.before_copy)(src, tmp)?;
         let result = self.inner.copy_to_tmp(src, tmp, on_bytes);
-        (self.after_copy)(src);
+        (self.after_copy)(src, tmp);
         result
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        (self.before_rename)(from, to)?;
         self.inner.rename(from, to)
     }
 
@@ -50,6 +108,7 @@ impl Fs for HookFs {
     }
 
     fn set_attributes(&self, p: &Path, readonly: bool, hidden: bool) -> io::Result<()> {
+        (self.before_set_attributes)(p)?;
         self.inner.set_attributes(p, readonly, hidden)
     }
 
@@ -73,14 +132,23 @@ pub enum Fault {
 }
 
 /// `RealFs` with one injected [`Fault`]. Calls to every method except
-/// `reachable` are counted from 0.
+/// `reachable` are counted from 0, and logged.
 pub struct FaultyFs {
     inner: RealFs,
     fail_at: usize,
     fault: Fault,
-    calls: AtomicUsize,
     dropped: AtomicBool,
     disk_full_done: AtomicBool,
+    log: Mutex<Vec<Call>>,
+    /// The number of the call the fault was injected at.
+    fired: Mutex<Option<usize>>,
+}
+
+/// One counted call of a [`FaultyFs`]: the method and its paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Call {
+    pub method: &'static str,
+    pub paths: Vec<PathBuf>,
 }
 
 /// What a counted call does.
@@ -101,9 +169,10 @@ impl FaultyFs {
             inner: RealFs,
             fail_at,
             fault,
-            calls: AtomicUsize::new(0),
             dropped: AtomicBool::new(false),
             disk_full_done: AtomicBool::new(false),
+            log: Mutex::default(),
+            fired: Mutex::default(),
         }
     }
 
@@ -113,12 +182,30 @@ impl FaultyFs {
     }
 
     pub fn calls(&self) -> usize {
-        self.calls.load(Ordering::SeqCst)
+        self.log.lock().unwrap().len()
     }
 
-    /// Counts one call and says what it does.
-    fn next_call(&self, is_copy: bool) -> Inject {
-        let n = self.calls.fetch_add(1, Ordering::SeqCst);
+    /// Every counted call so far, in order.
+    pub fn log(&self) -> Vec<Call> {
+        self.log.lock().unwrap().clone()
+    }
+
+    /// The number of the call the fault was injected at, once it was.
+    pub fn fired(&self) -> Option<usize> {
+        *self.fired.lock().unwrap()
+    }
+
+    /// Counts and logs one call, and says what it does.
+    fn next_call(&self, method: &'static str, paths: &[&Path]) -> Inject {
+        let n = {
+            let mut log = self.log.lock().unwrap();
+            log.push(Call {
+                method,
+                paths: paths.iter().map(|p| p.to_path_buf()).collect(),
+            });
+            log.len() - 1
+        };
+        let is_copy = method == "copy_to_tmp";
         let half_or_fail = |kind| {
             if is_copy {
                 Inject::HalfThenFail(kind)
@@ -126,8 +213,10 @@ impl FaultyFs {
                 Inject::Fail(kind)
             }
         };
+        let fire = || *self.fired.lock().unwrap() = Some(n);
         match self.fault {
             Fault::Drop if n == self.fail_at => {
+                fire();
                 self.dropped.store(true, Ordering::SeqCst);
                 half_or_fail(io::ErrorKind::NotConnected)
             }
@@ -139,16 +228,25 @@ impl FaultyFs {
                     && n >= self.fail_at
                     && !self.disk_full_done.swap(true, Ordering::SeqCst) =>
             {
+                fire();
                 Inject::HalfThenFail(io::ErrorKind::StorageFull)
             }
-            Fault::Io if n == self.fail_at => Inject::Fail(io::ErrorKind::Other),
+            Fault::Io if n == self.fail_at => {
+                fire();
+                Inject::Fail(io::ErrorKind::Other)
+            }
             _ => Inject::Pass,
         }
     }
 
     /// Runs `f` unless this call fails.
-    fn call<T>(&self, f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-        match self.next_call(false) {
+    fn call<T>(
+        &self,
+        method: &'static str,
+        paths: &[&Path],
+        f: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<T> {
+        match self.next_call(method, paths) {
             Inject::Pass => f(),
             Inject::Fail(kind) | Inject::HalfThenFail(kind) => Err(injected(kind)),
         }
@@ -157,7 +255,7 @@ impl FaultyFs {
 
 impl Fs for FaultyFs {
     fn stat(&self, p: &Path) -> io::Result<Option<(Kind, Meta)>> {
-        self.call(|| self.inner.stat(p))
+        self.call("stat", &[p], || self.inner.stat(p))
     }
 
     fn copy_to_tmp(
@@ -166,7 +264,7 @@ impl Fs for FaultyFs {
         tmp: &Path,
         on_bytes: &mut dyn FnMut(u64) -> bool,
     ) -> io::Result<()> {
-        match self.next_call(true) {
+        match self.next_call("copy_to_tmp", &[src, tmp]) {
             Inject::Pass => self.inner.copy_to_tmp(src, tmp, on_bytes),
             Inject::Fail(kind) => Err(injected(kind)),
             Inject::HalfThenFail(kind) => {
@@ -182,23 +280,25 @@ impl Fs for FaultyFs {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        self.call(|| self.inner.rename(from, to))
+        self.call("rename", &[from, to], || self.inner.rename(from, to))
     }
 
     fn create_dir_all(&self, p: &Path) -> io::Result<()> {
-        self.call(|| self.inner.create_dir_all(p))
+        self.call("create_dir_all", &[p], || self.inner.create_dir_all(p))
     }
 
     fn remove_empty_dir(&self, p: &Path) -> io::Result<()> {
-        self.call(|| self.inner.remove_empty_dir(p))
+        self.call("remove_empty_dir", &[p], || self.inner.remove_empty_dir(p))
     }
 
     fn remove_file(&self, p: &Path) -> io::Result<()> {
-        self.call(|| self.inner.remove_file(p))
+        self.call("remove_file", &[p], || self.inner.remove_file(p))
     }
 
     fn set_attributes(&self, p: &Path, readonly: bool, hidden: bool) -> io::Result<()> {
-        self.call(|| self.inner.set_attributes(p, readonly, hidden))
+        self.call("set_attributes", &[p], || {
+            self.inner.set_attributes(p, readonly, hidden)
+        })
     }
 
     fn reachable(&self, root: &Path) -> bool {
