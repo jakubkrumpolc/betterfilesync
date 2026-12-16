@@ -5,7 +5,7 @@ use filesync_engine::platform::{self, AwakeGuard, Device, FolderRef, Location, P
 use filesync_engine::restore::run_folder_name;
 use filesync_engine::{
     Action, CompareError, CompareRequest, Compared, Control, Engine, ExecOptions, Guard, Mode,
-    NullSink, OpOutcome, Resolution, RunEnd, ScanProgress, Selection, Side, SyncError, Way,
+    Note, NullSink, OpOutcome, Resolution, RunEnd, ScanProgress, Selection, Side, SyncError, Way,
 };
 use std::io;
 use std::path::{Path, PathBuf};
@@ -119,6 +119,80 @@ fn two_way_conflicts_are_left_alone_until_resolved() {
     env.sync(&env.compare(Mode::TwoWay), &sel);
     assert_eq!(read(env.left(), "a"), b"right");
     assert_eq!(std::fs::read(restored(env.left(), "a")).unwrap(), b"left");
+}
+
+#[test]
+fn two_way_after_update_removes_nothing_from_the_left() {
+    // Ruling R18: Update PC -> NAS, prune the NAS, then Two-way. The pruned
+    // file must not be removed from the PC.
+    let env = Env::new();
+    write_file(env.left(), "junk.jpg", b"junk", T0);
+    write_file(env.left(), "keep.jpg", b"keep", T0);
+    env.sync(&env.compare(Mode::Update), &Selection::default());
+    std::fs::remove_file(env.right().join("junk.jpg")).unwrap();
+    let c = env.compare(Mode::TwoWay);
+    assert!(c.state.is_none() && !c.comparison.had_state);
+    assert_eq!(
+        act(&c.comparison, "junk.jpg"),
+        (Action::Copy(Way::ToRight), None)
+    );
+    assert!(
+        c.comparison
+            .items
+            .values()
+            .all(|i| !matches!(i.action, Action::Remove(_)))
+    );
+    // The copy back fails. The Update record must not come back with it.
+    let fs = HookFs::default().before_copy(|src, _| {
+        if src.ends_with("junk.jpg") {
+            Err(io::Error::other("the copy fails"))
+        } else {
+            Ok(())
+        }
+    });
+    let engine = Engine::with_parts(env.data().to_path_buf(), platform::current(), Arc::new(fs));
+    let rep = engine
+        .sync(
+            &c,
+            &Selection::default(),
+            true,
+            &ExecOptions::default(),
+            &Control::default(),
+            &NullSink,
+        )
+        .unwrap();
+    assert!(
+        matches!(rep.outcomes[..], [OpOutcome::Skipped { .. }]),
+        "{:?}",
+        rep.outcomes
+    );
+    let c = env.compare(Mode::TwoWay);
+    assert_eq!(
+        act(&c.comparison, "junk.jpg"),
+        (Action::Copy(Way::ToRight), None)
+    );
+    env.sync(&c, &Selection::default());
+    for d in [env.left(), env.right()] {
+        assert_eq!(read(d, "junk.jpg"), b"junk");
+    }
+    assert!(!env.left().join(".filesync-restore").exists());
+    env.assert_nothing_left_to_do(Mode::TwoWay);
+}
+
+#[test]
+fn update_after_two_way_still_sees_deletions_on_the_right() {
+    let env = Env::new();
+    write_file(env.left(), "a.txt", b"a", T0);
+    env.sync(&env.compare(Mode::TwoWay), &Selection::default());
+    std::fs::remove_file(env.right().join("a.txt")).unwrap();
+    let c = env.compare(Mode::Update);
+    assert_eq!(
+        act(&c.comparison, "a.txt"),
+        (Action::Nothing, Some(Note::DeletedOnRight))
+    );
+    env.sync(&c, &Selection::default());
+    assert!(!env.right().join("a.txt").exists());
+    assert_eq!(read(env.left(), "a.txt"), b"a");
 }
 
 #[test]

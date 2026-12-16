@@ -123,8 +123,14 @@ impl Engine {
 
     /// Waits for both folders to answer (up to [`WAKE_TIMEOUT`], so a NAS can
     /// wake), identifies them, refuses overlapping ones, scans both at the
-    /// same time and compares them. Stored state is used for Update and
-    /// Two-way only. `cancel` is looked at while waiting and while scanning.
+    /// same time and compares them. `cancel` is looked at while waiting and
+    /// while scanning.
+    ///
+    /// Stored state is used for Update and Two-way only. Two-way uses only
+    /// state written by Two-way (ruling R18): after an Update run it follows
+    /// its first-sync rules and removes nothing, so a file pruned from the
+    /// backup is never removed from the original. Update uses state written
+    /// by either mode.
     pub fn compare(
         &self,
         req: &CompareRequest,
@@ -157,7 +163,9 @@ impl Engine {
         let pair = PairKey::new(&sides.left.location.id(), &sides.right.location.id());
         let state = match req.mode {
             Mode::Mirror => None,
-            Mode::Update | Mode::TwoWay => StateStore::new(&self.data_dir).load(&pair),
+            Mode::Update | Mode::TwoWay => StateStore::new(&self.data_dir)
+                .load(&pair)
+                .filter(|s| s.usable_by(req.mode)),
         };
         let comparison = compare::compare(req.mode, left, right, state.as_ref());
         Ok(Compared {

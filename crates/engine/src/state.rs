@@ -12,12 +12,23 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-const MAGIC: &[u8; 4] = b"FSS1";
+/// The state file's format. `FSS1` files, from before `written_by`, load as
+/// no state.
+const MAGIC: &[u8; 4] = b"FSS2";
 
 /// What was in sync after the last Two-way or Update run.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+///
+/// Ruling R18: the state records the mode that wrote it, and Two-way uses
+/// only state written by Two-way. State written by Update counts as absent,
+/// so Two-way follows its first-sync rules and removes nothing: a file
+/// pruned from a backup under Update must never be removed from the
+/// original by a later Two-way. Update may use state written by Two-way: it
+/// only uses state to recognise files deleted on the right.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PairState {
+    /// The mode of the run that stored this state.
+    pub written_by: Mode,
     pub entries: BTreeMap<Key, StateEntry>,
 }
 
@@ -32,6 +43,22 @@ pub struct StateEntry {
 }
 
 impl PairState {
+    /// No entries yet.
+    pub fn new(written_by: Mode) -> PairState {
+        PairState {
+            written_by,
+            entries: BTreeMap::new(),
+        }
+    }
+
+    /// Whether a compare or run in `mode` may use this state (ruling R18).
+    pub fn usable_by(&self, mode: Mode) -> bool {
+        match mode {
+            Mode::TwoWay => self.written_by == Mode::TwoWay,
+            Mode::Mirror | Mode::Update => true,
+        }
+    }
+
     fn swapped(mut self) -> PairState {
         for e in self.entries.values_mut() {
             std::mem::swap(&mut e.left, &mut e.right);
@@ -167,6 +194,9 @@ fn has_skipped_ancestor(key: &Key, sel: &Selection, blocked: &[&Key]) -> bool {
 ///   the file again.
 /// - rulings R11 and R11a, in Update: a copy that ended `Skipped` drops the
 ///   entry too; one that ended `NotRun` keeps it.
+///
+/// An `old` state the run's mode may not use (ruling R18) counts as none, so
+/// none of its entries are kept. The new state is written by `cmp.mode`.
 pub fn next_state(
     old: Option<&PairState>,
     cmp: &Comparison,
@@ -174,12 +204,13 @@ pub fn next_state(
     plan: &Plan,
     report: &RunReport,
 ) -> PairState {
+    let old = old.filter(|o| o.usable_by(cmp.mode));
     let mut ops_of: BTreeMap<&Key, Vec<usize>> = BTreeMap::new();
     for op in &plan.ops {
         ops_of.entry(&op.key).or_default().push(op.id);
     }
     let old_entry = |k: &Key| old.and_then(|o| o.entries.get(k));
-    let mut next = PairState::default();
+    let mut next = PairState::new(cmp.mode);
     let mut blocked: Vec<&Key> = Vec::new();
     for (key, item) in &cmp.items {
         let keep_old = || old_entry(key).cloned();
@@ -493,10 +524,76 @@ mod tests {
         assert_eq!(keys_of(&next), ["d", "d/x"]);
     }
     #[test]
+    fn the_next_state_records_the_mode_that_wrote_it() {
+        for mode in [Mode::Update, Mode::TwoWay] {
+            let next = run(
+                mode,
+                &[("a", 1, 100)],
+                &[],
+                None,
+                &Selection::default(),
+                |_| OpOutcome::Done,
+            );
+            assert_eq!(next.written_by, mode);
+        }
+    }
+    #[test]
+    fn two_way_keeps_nothing_of_state_written_by_update() {
+        // Ruling R18. Update recorded `a` and `d/x`, then `a` was deleted on
+        // the right. Two-way copies `a` back, and the copy fails; with `d`
+        // left out, `d/x` is not compared at all. Keeping the Update entries
+        // would make the next Two-way remove `a` from the left.
+        let mut st = state_of(&[("a", 1, 100), ("d/x", 1, 100)]);
+        st.written_by = Mode::Update;
+        let mut sel = Selection::default();
+        sel.left_out.insert(key("d"));
+        let next = run(
+            Mode::TwoWay,
+            &[("a", 1, 100), ("d/x", 1, 100)],
+            &[("d/x", 1, 100)],
+            Some(&st),
+            &sel,
+            skipped,
+        );
+        assert_eq!(next.written_by, Mode::TwoWay);
+        assert!(next.entries.is_empty(), "{:?}", keys_of(&next));
+        let again = compare(Mode::TwoWay, tree(&[("a", 1, 100)]), tree(&[]), Some(&next));
+        assert_eq!(
+            act(&again, "a"),
+            (Action::Copy(crate::compare::Way::ToRight), None)
+        );
+    }
+    #[test]
+    fn store_keeps_the_writer_and_ignores_files_of_the_old_format() {
+        #[derive(Serialize)]
+        struct OldFormat {
+            entries: BTreeMap<Key, StateEntry>,
+        }
+        let d = tempfile::tempdir().unwrap();
+        let store = StateStore::new(d.path());
+        let pair = PairKey::new("vol:1/x", "vol:2/y");
+        let mut st = state_of(&[("a", 1, 100)]);
+        st.written_by = Mode::Update;
+        store.save(&pair, &st).unwrap();
+        assert_eq!(store.load(&pair).unwrap().written_by, Mode::Update);
+        // A file written before `written_by` existed is no state at all.
+        let old = OldFormat {
+            entries: st.entries.clone(),
+        };
+        let mut bytes = b"FSS1".to_vec();
+        bytes.extend(postcard::to_stdvec(&old).unwrap());
+        std::fs::write(
+            d.path().join("pairs").join(format!("{}.state", pair.id)),
+            bytes,
+        )
+        .unwrap();
+        assert!(store.load(&pair).is_none());
+    }
+    #[test]
     fn store_round_trips_swaps_and_survives_garbage() {
         let d = tempfile::tempdir().unwrap();
         let store = StateStore::new(d.path());
-        let mut st = PairState::default();
+        let mut st = PairState::new(Mode::TwoWay);
         st.entries.insert(
             key("a"),
             StateEntry {
@@ -537,7 +634,7 @@ mod tests {
     fn saving_through_a_swapped_key_stores_the_same_pair() {
         let d = tempfile::tempdir().unwrap();
         let store = StateStore::new(d.path());
-        let mut st = PairState::default();
+        let mut st = PairState::new(Mode::TwoWay);
         st.entries.insert(
             key("a"),
             StateEntry {
@@ -555,7 +652,10 @@ mod tests {
         let other = store.load(&PairKey::new("vol:1/x", "vol:2/y")).unwrap();
         assert_eq!(other.entries[&key("a")].left, m(2, 200));
         store
-            .save(&PairKey::new("vol:2/y", "vol:1/x"), &PairState::default())
+            .save(
+                &PairKey::new("vol:2/y", "vol:1/x"),
+                &PairState::new(Mode::TwoWay),
+            )
             .unwrap();
     }
 }

@@ -93,8 +93,10 @@ pub struct Comparison {
     pub entries: PerSide<u64>,
 }
 
-/// Compare two trees. Entries move into the items.
+/// Compare two trees. Entries move into the items. A `state` the mode may
+/// not use counts as none (ruling R18, see [`PairState`]).
 pub fn compare(mode: Mode, left: Tree, right: Tree, state: Option<&PairState>) -> Comparison {
+    let state = state.filter(|s| s.usable_by(mode));
     let counts = PerSide::new(distinct_keys(&left), distinct_keys(&right));
     let keys: BTreeSet<Key> = [&left, &right]
         .into_iter()
@@ -661,6 +663,36 @@ mod tests {
                 .values()
                 .all(|i| !matches!(i.action, Action::Remove(_)))
         );
+    }
+    #[test]
+    fn two_way_ignores_state_written_by_update() {
+        // Ruling R18: files pruned from a backup under Update must never be
+        // removed from the originals by a later Two-way.
+        let (l, r): (Spec, Spec) = (&[("a", 1, 100)], &[("b", 1, 100)]);
+        let mut st = state_of(&[("a", 1, 100), ("b", 1, 100)]);
+        st.written_by = Mode::Update;
+        let c = compare(Mode::TwoWay, tree(l), tree(r), Some(&st));
+        assert_eq!(act(&c, "a"), (Action::Copy(Way::ToRight), None));
+        assert_eq!(act(&c, "b"), (Action::Copy(Way::ToLeft), None));
+        assert!(!c.had_state);
+        // Written by Two-way, the same state propagates the deletions.
+        st.written_by = Mode::TwoWay;
+        let c = compare(Mode::TwoWay, tree(l), tree(r), Some(&st));
+        assert_eq!(act(&c, "a"), (Action::Remove(Side::Left), None));
+        assert!(c.had_state);
+    }
+    #[test]
+    fn update_reads_state_written_by_either_mode() {
+        for written_by in [Mode::Update, Mode::TwoWay] {
+            let mut st = state_of(&[("a", 1, 100)]);
+            st.written_by = written_by;
+            let c = compare(Mode::Update, tree(&[("a", 1, 100)]), tree(&[]), Some(&st));
+            assert_eq!(
+                act(&c, "a"),
+                (Action::Nothing, Some(Note::DeletedOnRight)),
+                "{written_by:?}"
+            );
+        }
     }
     #[test]
     fn new_file_with_state_is_copied() {

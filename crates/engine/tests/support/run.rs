@@ -65,9 +65,9 @@ pub fn sync_simple(l: &Path, r: &Path, mode: Mode) -> RunReport {
     )
 }
 
-/// The state a run would store when both folders were in sync as they are
-/// now: every key present on both sides with the same kind and, for files,
-/// the same content.
+/// The state a Two-way run would store when both folders were in sync as
+/// they are now: every key present on both sides with the same kind and, for
+/// files, the same content.
 pub fn state_from_scan(l: &Path, r: &Path) -> PairState {
     let (lt, rt) = (scan_ok(l), scan_ok(r));
     let entries = lt
@@ -88,7 +88,10 @@ pub fn state_from_scan(l: &Path, r: &Path) -> PairState {
             })
         })
         .collect();
-    PairState { entries }
+    PairState {
+        written_by: Mode::TwoWay,
+        entries,
+    }
 }
 
 pub type Hook = Box<dyn Fn(&Event) + Send + Sync>;

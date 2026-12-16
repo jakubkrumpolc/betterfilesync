@@ -79,10 +79,11 @@ pub fn blocked(mut t: Tree, path: &str, reason: BlockReason) -> Tree {
     t
 }
 
-/// The same meta on both sides.
+/// The same meta on both sides, written by Two-way, so every mode uses it.
 pub fn state_of(spec: &[(&str, u64, i64)]) -> PairState {
     let t = tree(spec);
     PairState {
+        written_by: crate::model::Mode::TwoWay,
         entries: t
             .entries
             .into_iter()
