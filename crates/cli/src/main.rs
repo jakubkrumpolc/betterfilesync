@@ -2,7 +2,9 @@
 //! on real folders.
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use filesync_cli::output::{blocked_lines, closing_text, removal_prompt, summary_text};
+use filesync_cli::output::{
+    blocked_lines, closing_text, copy_speed_line, removal_prompt, summary_text,
+};
 use filesync_cli::progress::ProgressSink;
 use filesync_engine::{
     CompareError, CompareRequest, Compared, Control, Engine, ExecOptions, Guard, Mode, RelPath,
@@ -275,12 +277,16 @@ fn sync(
     let plan = c.plan(sel);
     let counts = report.counts(&plan);
     let problems = report.problems(&plan);
+    let seconds = (report.finished - report.started)
+        .to_std()
+        .map_or(0.0, |d| d.as_secs_f64());
     println!(
         "{}",
         closing_text(
             c,
             &report.end,
             &counts,
+            copy_speed_line(report.bytes_copied, seconds),
             &problems,
             report.log_path.as_deref()
         )

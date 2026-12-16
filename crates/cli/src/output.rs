@@ -152,11 +152,30 @@ fn problem_text(kind: ProblemKind, detail: &str) -> String {
     }
 }
 
-/// The closing block: the end line, one line per problem, and the log path.
+/// `Copied 3.0 GB in 31.2 s (96.2 MB/s).` Empty when nothing was copied.
+pub fn copy_speed_line(bytes: u64, seconds: f64) -> Option<String> {
+    if bytes == 0 {
+        return None;
+    }
+    let rate = if seconds > 0.0 {
+        (bytes as f64 / seconds).round() as u64
+    } else {
+        bytes
+    };
+    Some(format!(
+        "Copied {} in {seconds:.1} s ({}/s).",
+        fmt_bytes(bytes),
+        fmt_bytes(rate)
+    ))
+}
+
+/// The closing block: the end line, the copy speed, one line per problem, and
+/// the log path.
 pub fn closing_text(
     c: &Compared,
     end: &RunEnd,
     counts: &DoneCounts,
+    speed: Option<String>,
     problems: &[(RelPath, ProblemKind, String)],
     log: Option<&std::path::Path>,
 ) -> String {
@@ -169,6 +188,7 @@ pub fn closing_text(
         "{head} {} copied, {} replaced, {} removed (restorable for 30 days).",
         counts.copied, counts.replaced, counts.removed
     )];
+    lines.extend(speed);
     lines.extend(problems.iter().map(|(path, kind, detail)| {
         format!(
             "Skipped: {}: {}",

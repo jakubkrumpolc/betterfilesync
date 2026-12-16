@@ -82,6 +82,33 @@ fn sync_mirrors_and_reports() {
 }
 
 #[test]
+fn sync_shows_the_copy_speed_only_when_bytes_were_copied() {
+    let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(l.path().join("a.txt"), b"abc").unwrap();
+    let run = || {
+        let out = bin()
+            .args(["sync", "--yes"])
+            .arg(l.path())
+            .arg(r.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let first = run();
+    let lines: Vec<&str> = first.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.starts_with("Copied 3 B in "))
+        .unwrap_or_else(|| panic!("no Copied line in:\n{first}"));
+    assert!(lines[at].ends_with("/s)."), "{}", lines[at]);
+    assert!(lines[at - 1].starts_with("Done. 1 copied"), "{first}");
+
+    let second = run();
+    assert!(!second.contains("Copied "), "{second}");
+}
+
+#[test]
 fn empty_source_mirror_is_blocked_with_exit_code_2() {
     let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     std::fs::write(r.path().join("a.txt"), b"abc").unwrap();
