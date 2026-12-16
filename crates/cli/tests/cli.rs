@@ -1,0 +1,272 @@
+//! Runs the built `filesync` binary on real temporary folders.
+
+use filesync_cli::fmt_bytes;
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+fn bin() -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_filesync"));
+    c.env("FILESYNC_DATA_DIR", tempfile::tempdir().unwrap().keep());
+    c
+}
+
+fn bin_in(data: &Path) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_filesync"));
+    c.env("FILESYNC_DATA_DIR", data);
+    c
+}
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8(out.stdout.clone()).unwrap()
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8(out.stderr.clone()).unwrap()
+}
+
+/// Runs `cmd` with `input` on its standard input.
+fn run_with_input(mut cmd: Command, input: &str) -> Output {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn compare_prints_totals() {
+    let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(l.path().join("a.txt"), b"abc").unwrap();
+    let out = bin()
+        .args(["compare"])
+        .arg(l.path())
+        .arg(r.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.status.success()
+            && text.contains("Mode: Mirror")
+            && text.contains("New: 1 (3 B)")
+            && text.contains("Remove: 0")
+    );
+}
+
+#[test]
+fn sync_mirrors_and_reports() {
+    let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(l.path().join("a.txt"), b"abc").unwrap();
+    let out = bin()
+        .args(["sync", "--yes"])
+        .arg(l.path())
+        .arg(r.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success()
+            && String::from_utf8(out.stdout)
+                .unwrap()
+                .contains("Done. 1 copied")
+    );
+    assert_eq!(std::fs::read(r.path().join("a.txt")).unwrap(), b"abc");
+}
+
+#[test]
+fn empty_source_mirror_is_blocked_with_exit_code_2() {
+    let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(r.path().join("a.txt"), b"abc").unwrap();
+    let out = bin()
+        .args(["sync", "--yes"])
+        .arg(l.path())
+        .arg(r.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8(out.stdout).unwrap().contains("Blocked:"));
+    assert!(r.path().join("a.txt").exists());
+}
+
+#[test]
+fn sizes_are_formatted_like_the_mockups() {
+    assert_eq!(
+        [
+            fmt_bytes(3),
+            fmt_bytes(1_500_000),
+            fmt_bytes(18_300_000_000)
+        ],
+        ["3 B", "1.5 MB", "18.3 GB"]
+    );
+}
+
+#[test]
+fn sizes_at_unit_edges() {
+    assert_eq!(fmt_bytes(0), "0 B");
+    assert_eq!(fmt_bytes(999), "999 B");
+    assert_eq!(fmt_bytes(1_000), "1.0 KB");
+    assert_eq!(fmt_bytes(999_950), "1.0 MB");
+    assert_eq!(fmt_bytes(999_949), "999.9 KB");
+}
+
+#[test]
+fn leave_out_keeps_a_folder_out_of_the_sync() {
+    let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fs::create_dir_all(l.path().join("keep")).unwrap();
+    fs::create_dir_all(l.path().join("skip")).unwrap();
+    fs::write(l.path().join("keep/a.txt"), b"a").unwrap();
+    fs::write(l.path().join("skip/b.txt"), b"b").unwrap();
+    let out = bin()
+        .args(["sync", "--yes", "--leave-out", "skip"])
+        .arg(l.path())
+        .arg(r.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(r.path().join("keep/a.txt").exists());
+    assert!(!r.path().join("skip/b.txt").exists());
+}
+
+#[test]
+fn unknown_rel_exits_1_and_writes_nothing() {
+    let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fs::write(l.path().join("a.txt"), b"a").unwrap();
+    let out = bin()
+        .args(["sync", "--yes", "--leave-out", "nope"])
+        .arg(l.path())
+        .arg(r.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("Not in the compare: nope"));
+    assert!(!r.path().join("a.txt").exists());
+}
+
+#[test]
+fn overlap_exits_1() {
+    let l = tempfile::tempdir().unwrap();
+    let inner = l.path().join("inner");
+    fs::create_dir(&inner).unwrap();
+    fs::write(l.path().join("a.txt"), b"a").unwrap();
+    let out = bin()
+        .args(["sync", "--yes"])
+        .arg(l.path())
+        .arg(&inner)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("The folders overlap: one is inside the other."));
+    assert!(!inner.join("a.txt").exists());
+}
+
+#[test]
+fn update_deleted_on_right_is_reported_and_can_be_copied_back() {
+    let data = tempfile::tempdir().unwrap();
+    let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fs::write(l.path().join("a.txt"), b"abc").unwrap();
+    fs::write(l.path().join("b.txt"), b"def").unwrap();
+    let update = |verb: &str, extra: &[&str]| {
+        let mut c = bin_in(data.path());
+        c.args([verb, "--mode", "update"]).args(extra);
+        c.arg(l.path()).arg(r.path());
+        c.output().unwrap()
+    };
+    assert!(update("sync", &["--yes"]).status.success());
+    fs::remove_file(r.path().join("a.txt")).unwrap();
+
+    let out = update("compare", &[]);
+    assert!(
+        stdout(&out).contains("Info: 1 file deleted on"),
+        "{}",
+        stdout(&out)
+    );
+
+    assert!(update("sync", &["--yes"]).status.success());
+    assert!(!r.path().join("a.txt").exists());
+
+    assert!(
+        update("sync", &["--yes", "--copy-deleted", "a.txt"])
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(r.path().join("a.txt")).unwrap(), b"abc");
+}
+
+#[test]
+fn large_removal_needs_typed_yes() {
+    let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fs::write(l.path().join("a.txt"), b"a").unwrap();
+    for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+        fs::write(r.path().join(name), b"a").unwrap();
+    }
+    let run = |input: &str| {
+        let mut c = bin();
+        c.arg("sync").arg(l.path()).arg(r.path());
+        run_with_input(c, input)
+    };
+
+    let out = run("no\n");
+    assert_eq!(out.status.code(), Some(3));
+    assert!(stdout(&out).contains("Type yes to remove 3 files from"));
+    assert!(stdout(&out).contains("Cancelled. Nothing was changed."));
+    assert!(r.path().join("b.txt").exists());
+
+    let out = run("yes\n");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stdout(&out).contains("3 removed"));
+    assert!(!r.path().join("b.txt").exists());
+}
+
+#[test]
+fn two_way_conflict_follows_resolve() {
+    let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fs::write(l.path().join("a.txt"), b"left version").unwrap();
+    fs::write(r.path().join("a.txt"), b"right").unwrap();
+    let compare = bin()
+        .args(["compare", "--mode", "two-way"])
+        .arg(l.path())
+        .arg(r.path())
+        .output()
+        .unwrap();
+    assert!(
+        stdout(&compare).contains("Conflicts: 1"),
+        "{}",
+        stdout(&compare)
+    );
+
+    let out = bin()
+        .args([
+            "sync",
+            "--yes",
+            "--mode",
+            "two-way",
+            "--resolve",
+            "a.txt=keep-left",
+        ])
+        .arg(l.path())
+        .arg(r.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(fs::read(r.path().join("a.txt")).unwrap(), b"left version");
+}
+
+#[test]
+fn malformed_resolve_exits_1() {
+    let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let out = bin()
+        .args(["sync", "--yes", "--resolve", "a.txt=maybe"])
+        .arg(l.path())
+        .arg(r.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+}

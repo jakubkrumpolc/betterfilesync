@@ -1,0 +1,183 @@
+//! The text `filesync` prints: summary, warnings, guards and the closing block.
+
+use crate::{fmt_bytes, plural};
+use filesync_engine::{
+    BlockReason, Compared, DoneCounts, Guard, Mode, ProblemKind, RelPath, RunEnd, Side, Summary,
+    Warning,
+};
+
+/// The device's name, or `Unknown device` when the platform has none.
+pub fn device_name(c: &Compared, side: Side) -> &str {
+    let name = &c.sides.get(side).device.name;
+    if name.is_empty() {
+        "Unknown device"
+    } else {
+        name
+    }
+}
+
+fn mode_label(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Mirror => "Mirror",
+        Mode::Update => "Update",
+        Mode::TwoWay => "Two-way",
+    }
+}
+
+/// `a, b, c` plus ` and N more` when `count` is more than the examples.
+fn examples(first: &[RelPath], count: u64) -> String {
+    let list: Vec<&str> = first.iter().map(RelPath::as_str).collect();
+    let mut text = list.join(", ");
+    let rest = count.saturating_sub(first.len() as u64);
+    if rest > 0 {
+        text.push_str(&format!(" and {rest} more"));
+    }
+    text
+}
+
+fn warning_line(c: &Compared, w: &Warning) -> String {
+    match w {
+        Warning::Removes { side, count, first } => format!(
+            "Warning: {} will be removed from {}: {}",
+            plural(*count, "file", "files"),
+            device_name(c, *side),
+            examples(first, *count)
+        ),
+        Warning::ReplacesNewer { count, first } => format!(
+            "Warning: {} on {} {} newer and will be replaced: {}",
+            plural(*count, "file", "files"),
+            device_name(c, Side::Right),
+            if *count == 1 { "is" } else { "are" },
+            examples(first, *count)
+        ),
+        Warning::Conflicts { count, first } => format!(
+            "Warning: {} will be left alone: {}",
+            plural(*count, "conflict", "conflicts"),
+            examples(first, *count)
+        ),
+    }
+}
+
+fn skip_reason(reason: &BlockReason) -> String {
+    match reason {
+        BlockReason::Link => "a link; links are never followed".to_string(),
+        BlockReason::NameClash => "another name here differs only in case or accents".to_string(),
+        BlockReason::Unreadable { detail } => format!("can't be read: {detail}"),
+    }
+}
+
+/// The compare result: both folders, the mode, the totals, the warnings and
+/// the skipped paths.
+pub fn summary_text(c: &Compared, s: &Summary) -> String {
+    let t = &s.totals;
+    let mut lines = vec![
+        format!(
+            "From: {}  {}",
+            device_name(c, Side::Left),
+            c.sides.left.path.display()
+        ),
+        format!(
+            "To: {}  {}",
+            device_name(c, Side::Right),
+            c.sides.right.path.display()
+        ),
+        format!("Mode: {}", mode_label(c.mode)),
+        format!("New: {} ({})", t.new.files, fmt_bytes(t.new.bytes)),
+        format!(
+            "Changed: {} ({})",
+            t.changed.files,
+            fmt_bytes(t.changed.bytes)
+        ),
+        format!("Remove: {} ({})", t.remove.files, fmt_bytes(t.remove.bytes)),
+        format!("Same: {}", t.same.files),
+    ];
+    if c.mode == Mode::TwoWay {
+        lines.push(format!("Conflicts: {}", t.conflicts));
+    }
+    lines.extend(s.warnings.iter().map(|w| warning_line(c, w)));
+    if s.deleted_on_right > 0 {
+        lines.push(format!(
+            "Info: {} deleted on {} since last time won't be copied again.",
+            plural(s.deleted_on_right, "file", "files"),
+            device_name(c, Side::Right)
+        ));
+    }
+    lines.extend(
+        s.skipped
+            .iter()
+            .map(|b| format!("Skipped: {} ({})", b.path.as_str(), skip_reason(&b.reason))),
+    );
+    lines.join("\n")
+}
+
+/// One `Blocked:` line per blocking guard. Confirmation guards have none.
+pub fn blocked_lines(c: &Compared, guards: &[Guard]) -> Vec<String> {
+    guards
+        .iter()
+        .filter_map(|g| match g {
+            Guard::EmptySourceMirror => Some(
+                "Blocked: the From folder is empty. Mirroring it would remove everything in the To folder."
+                    .to_string(),
+            ),
+            Guard::NotEnoughSpace { side, need, free } => Some(format!(
+                "Blocked: not enough space on {}: needs {}, {} free.",
+                device_name(c, *side),
+                fmt_bytes(*need),
+                fmt_bytes(*free)
+            )),
+            Guard::LargeRemoval { .. } => None,
+        })
+        .collect()
+}
+
+/// The question asked before a large removal.
+pub fn removal_prompt(c: &Compared, side: Side, count: u64) -> String {
+    format!(
+        "Type yes to remove {} from {}: ",
+        plural(count, "file", "files"),
+        device_name(c, side)
+    )
+}
+
+fn problem_text(kind: ProblemKind, detail: &str) -> String {
+    match kind {
+        ProblemKind::SourceChanged => "changed while it was being copied".to_string(),
+        ProblemKind::InUse => "in use by another program".to_string(),
+        ProblemKind::AccessDenied => "access denied".to_string(),
+        ProblemKind::VerifyFailed => "the copy didn't match the original".to_string(),
+        ProblemKind::NotEmpty => "folder not empty".to_string(),
+        ProblemKind::InTheWay => "something else is in the way".to_string(),
+        ProblemKind::DiskFull => "disk full".to_string(),
+        ProblemKind::Other => detail.to_string(),
+    }
+}
+
+/// The closing block: the end line, one line per problem, and the log path.
+pub fn closing_text(
+    c: &Compared,
+    end: &RunEnd,
+    counts: &DoneCounts,
+    problems: &[(RelPath, ProblemKind, String)],
+    log: Option<&std::path::Path>,
+) -> String {
+    let head = match end {
+        RunEnd::Completed => "Done.".to_string(),
+        RunEnd::Cancelled => "Cancelled.".to_string(),
+        RunEnd::DiskFull { side } => format!("Stopped: {} is full.", device_name(c, *side)),
+    };
+    let mut lines = vec![format!(
+        "{head} {} copied, {} replaced, {} removed (restorable for 30 days).",
+        counts.copied, counts.replaced, counts.removed
+    )];
+    lines.extend(problems.iter().map(|(path, kind, detail)| {
+        format!(
+            "Skipped: {}: {}",
+            path.as_str(),
+            problem_text(*kind, detail)
+        )
+    }));
+    if let Some(log) = log {
+        lines.push(format!("Log: {}", log.display()));
+    }
+    lines.join("\n")
+}
