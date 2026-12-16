@@ -24,6 +24,9 @@ pub const DEFAULT_EXCLUDES: &[&str] = &[
 /// Suffix of the temporary copies made while copying a file.
 pub const TMP_SUFFIX: &str = ".filesync-tmp";
 
+/// Prefix of the temporary copies' names.
+pub const TMP_PREFIX: &str = ".~fs";
+
 #[derive(Debug, Clone)]
 pub struct Excludes {
     /// Folded patterns.
@@ -51,8 +54,17 @@ impl Excludes {
         self.patterns.iter().any(|p| wildcard_match(p, &name))
     }
 
+    /// Whether `name` is one of the engine's own temporary copies: `.~fs`,
+    /// 8 lowercase hex digits and `.filesync-tmp`, exactly as
+    /// [`crate::fs::tmp_name`] makes them. Leftovers with such a name are
+    /// deleted, so no other name counts; other names ending in the suffix are
+    /// still left out by `*.filesync-tmp`, and left alone.
     pub fn is_tmp(name: &str) -> bool {
-        fold(name).ends_with(TMP_SUFFIX)
+        name.strip_prefix(TMP_PREFIX)
+            .and_then(|rest| rest.strip_suffix(TMP_SUFFIX))
+            .is_some_and(|hex| {
+                hex.len() == 8 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
     }
 }
 
@@ -142,5 +154,36 @@ mod tests {
     fn tmp_names_are_recognized() {
         assert!(Excludes::is_tmp(".~fs0a1b2c3d.filesync-tmp"));
         assert!(!Excludes::is_tmp("notes.txt"));
+    }
+
+    #[test]
+    fn only_the_engines_own_names_are_tmp() {
+        // M3: a temporary file is deleted, so only names the engine makes count.
+        for _ in 0..100 {
+            assert!(Excludes::is_tmp(&crate::fs::tmp_name()));
+        }
+        assert!(Excludes::is_tmp(".~fs00000000.filesync-tmp"));
+        assert!(Excludes::is_tmp(".~fsffffffff.filesync-tmp"));
+        for n in [
+            "notes.filesync-tmp",
+            ".filesync-tmp",
+            ".~fs.filesync-tmp",
+            ".~fs0a1b2c3.filesync-tmp",
+            ".~fs0a1b2c3d4.filesync-tmp",
+            ".~fs0a1b2c3g.filesync-tmp",
+            ".~fs0a1b2c3D.filesync-tmp",
+            ".~FS0a1b2c3d.filesync-tmp",
+            ".~fs0a1b2c3d.FILESYNC-TMP",
+            "x.~fs0a1b2c3d.filesync-tmp",
+            ".~fs0a1b2c3d.filesync-tmp.txt",
+            ".~fs0a1b2c3d .filesync-tmp",
+            ".~fs\u{e9}0a1b2c.filesync-tmp",
+            ".~fs0a1b2c\u{e9}.filesync-tmp",
+        ] {
+            assert!(!Excludes::is_tmp(n), "{n}");
+        }
+        // Any other name with the suffix is still never synced.
+        let ex = Excludes::new(&[]);
+        assert!(ex.is_excluded("notes.filesync-tmp") && ex.is_excluded("NOTES.FILESYNC-TMP"));
     }
 }

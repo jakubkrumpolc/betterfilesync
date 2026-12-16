@@ -5,8 +5,8 @@ use filesync_engine::platform::{self, AwakeGuard, Device, FolderRef, Location, P
 use filesync_engine::restore::run_folder_name;
 use filesync_engine::{
     Action, CompareError, CompareRequest, Compared, Control, Engine, Event, ExecOptions, Guard,
-    Mode, Note, NullSink, OpOutcome, Resolution, RunEnd, ScanProgress, Selection, Side, SyncError,
-    Way,
+    Mode, Note, NullSink, OpOutcome, RelPath, Resolution, RunEnd, ScanProgress, Selection, Side,
+    SyncError, Way,
 };
 use std::io;
 use std::path::{Path, PathBuf};
@@ -533,6 +533,40 @@ fn only_written_sides_are_cleaned() {
             .exists()
             && !env.right().join(".~fs00000000.filesync-tmp").exists()
     );
+}
+
+#[test]
+fn a_users_file_with_the_temp_suffix_survives_a_sync() {
+    // M3: never synced, but never deleted either.
+    let env = Env::new();
+    write_file(env.right(), "notes.filesync-tmp", b"mine", T0);
+    write_file(env.right(), "sub/.~FSABCDEF01.FILESYNC-TMP", b"mine", T0);
+    write_file(env.right(), "sub/.~fs0000abcd.filesync-tmp", b"partial", T0);
+    write_file(env.left(), "sub/f", b"f", T0);
+    let c = env.compare(Mode::Mirror);
+    assert_eq!(
+        c.tmp_leftovers.right,
+        [RelPath::new("sub/.~fs0000abcd.filesync-tmp")]
+    );
+    env.sync(&c, &Selection::default());
+    assert_eq!(read(env.right(), "notes.filesync-tmp"), b"mine");
+    assert_eq!(read(env.right(), "sub/.~FSABCDEF01.FILESYNC-TMP"), b"mine");
+    assert!(!env.right().join("sub/.~fs0000abcd.filesync-tmp").exists());
+    assert_eq!(read(env.right(), "sub/f"), b"f");
+}
+
+#[test]
+fn sync_deletes_only_temporary_names_whatever_the_comparison_lists() {
+    // M3: a `Compared` can come from outside the engine, so the sync checks
+    // each leftover's name before deleting it.
+    let env = Env::new();
+    for d in [env.left(), env.right()] {
+        write_file(d, "keep.txt", b"keep", T0);
+    }
+    let mut c = env.compare(Mode::Mirror);
+    c.tmp_leftovers.right.push(RelPath::new("keep.txt"));
+    env.sync(&c, &Selection::default());
+    assert_eq!(read(env.right(), "keep.txt"), b"keep");
 }
 
 #[test]

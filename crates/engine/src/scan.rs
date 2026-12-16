@@ -151,7 +151,7 @@ pub fn scan(
         };
         let name = de.file_name().to_string_lossy();
         if excludes.is_excluded(&name) {
-            if Excludes::is_tmp(&name) {
+            if Excludes::is_tmp(&name) && de.file_type().is_file() {
                 tmp_leftovers.push(rel_of(de.path()));
             }
             if de.file_type().is_dir() {

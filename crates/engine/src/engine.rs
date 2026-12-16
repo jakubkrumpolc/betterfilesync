@@ -243,8 +243,12 @@ impl Engine {
             for &side in written_sides(c.mode) {
                 let root = &c.sides.get(side).path;
                 let _ = restore::purge_expired(root, now);
+                // `c` may not come from `compare`, so each name is checked
+                // again: nothing but the engine's own temporary files goes.
                 for rel in c.tmp_leftovers.get(side) {
-                    let _ = self.fs.remove_file(&rel.to_os(root));
+                    if Excludes::is_tmp(rel.name()) {
+                        let _ = self.fs.remove_file(&rel.to_os(root));
+                    }
                 }
             }
         }

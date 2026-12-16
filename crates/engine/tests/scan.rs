@@ -57,6 +57,21 @@ fn records_leftover_temp_files() {
 }
 
 #[test]
+fn other_names_with_the_temp_suffix_are_left_out_but_kept() {
+    // M3: only the engine's own temporary names are leftovers to delete.
+    let d = tempfile::tempdir().unwrap();
+    write_file(d.path(), "notes.filesync-tmp", b"mine", T0);
+    write_file(d.path(), "a/.~FSABCDEF01.FILESYNC-TMP", b"mine", T0);
+    write_file(d.path(), "a/.~fs1234abcd.filesync-tmp", b"partial", T0);
+    let t = scan_ok(d.path());
+    assert_eq!(
+        t.tmp_leftovers,
+        [RelPath::new("a/.~fs1234abcd.filesync-tmp")]
+    );
+    assert!(!t.entries.contains_key(&key("notes.filesync-tmp")));
+}
+
+#[test]
 fn missing_or_file_root_is_unreachable() {
     let d = tempfile::tempdir().unwrap();
     write_file(d.path(), "f", b"x", T0);
