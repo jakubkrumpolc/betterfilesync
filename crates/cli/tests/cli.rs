@@ -142,6 +142,48 @@ fn the_done_line_counts_removed_files_only() {
 }
 
 #[test]
+fn a_record_that_cannot_be_saved_is_a_warning() {
+    // M2: a data folder whose `pairs` is a file.
+    let data = tempfile::tempdir().unwrap();
+    fs::write(data.path().join("pairs"), b"in the way").unwrap();
+    let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fs::write(l.path().join("a.txt"), b"a").unwrap();
+    let out = bin_in(data.path())
+        .args(["sync", "--yes", "--mode", "update"])
+        .arg(l.path())
+        .arg(r.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = stdout(&out);
+    let lines: Vec<&str> = text.lines().collect();
+    let at = |prefix: &str| {
+        lines
+            .iter()
+            .position(|l| l.starts_with(prefix))
+            .unwrap_or_else(|| panic!("no {prefix:?} line in:\n{text}"))
+    };
+    let warning = at("Warning: couldn't save this sync's record: ");
+    assert!(warning > at("Done. 1 copied"), "{text}");
+    assert!(
+        lines[warning].ends_with(". The next compare may show changes that were already synced."),
+        "{}",
+        lines[warning]
+    );
+    assert_eq!(fs::read(r.path().join("a.txt")).unwrap(), b"a");
+
+    // A record that was saved gives no warning.
+    fs::remove_file(data.path().join("pairs")).unwrap();
+    let out = bin_in(data.path())
+        .args(["sync", "--yes", "--mode", "update"])
+        .arg(l.path())
+        .arg(r.path())
+        .output()
+        .unwrap();
+    assert!(!stdout(&out).contains("couldn't save"), "{}", stdout(&out));
+}
+
+#[test]
 fn empty_source_mirror_is_blocked_with_exit_code_2() {
     let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     std::fs::write(r.path().join("a.txt"), b"abc").unwrap();

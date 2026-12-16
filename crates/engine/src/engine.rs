@@ -236,12 +236,16 @@ impl Engine {
         if !confirmed && !to_confirm.is_empty() {
             return Err(SyncError::NeedsConfirmation(to_confirm));
         }
-        let now = Local::now();
-        for &side in written_sides(c.mode) {
-            let root = &c.sides.get(side).path;
-            let _ = restore::purge_expired(root, now);
-            for rel in c.tmp_leftovers.get(side) {
-                let _ = self.fs.remove_file(&rel.to_os(root));
+        // A sync cancelled before it starts writes nothing, so it cleans up
+        // nothing either.
+        if !control.is_cancelled() {
+            let now = Local::now();
+            for &side in written_sides(c.mode) {
+                let root = &c.sides.get(side).path;
+                let _ = restore::purge_expired(root, now);
+                for rel in c.tmp_leftovers.get(side) {
+                    let _ = self.fs.remove_file(&rel.to_os(root));
+                }
             }
         }
         // Not being able to keep the computer awake is no reason not to sync.
@@ -263,7 +267,9 @@ impl Engine {
         if c.mode != Mode::Mirror {
             let next = next_state(c.state.as_ref(), &c.comparison, sel, &plan, &report);
             // A state that can't be saved leaves the previous one in place.
-            let _ = StateStore::new(&self.data_dir).save(&c.pair, &next);
+            if let Err(e) = StateStore::new(&self.data_dir).save(&c.pair, &next) {
+                report.state_error = Some(e.to_string());
+            }
         }
         report.log_path = self.save_log(c, &plan, &report).ok();
         Ok(report)

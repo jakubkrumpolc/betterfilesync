@@ -177,14 +177,15 @@ pub fn copy_speed_line(bytes: u64, seconds: f64) -> Option<String> {
     ))
 }
 
-/// The closing block: the end line, the copy speed, one line per problem, and
-/// the log path.
+/// The closing block: the end line, the copy speed, one line per problem, a
+/// warning when the run's state could not be saved, and the log path.
 pub fn closing_text(
     c: &Compared,
     end: &RunEnd,
     counts: &DoneCounts,
     speed: Option<String>,
     problems: &[Problem],
+    state_error: Option<&str>,
     log: Option<&std::path::Path>,
 ) -> String {
     let head = match end {
@@ -204,6 +205,12 @@ pub fn closing_text(
             problem_text(p.kind, &p.detail)
         )
     }));
+    if let Some(e) = state_error {
+        lines.push(format!(
+            "Warning: couldn't save this sync's record: {e}. \
+             The next compare may show changes that were already synced."
+        ));
+    }
     if let Some(log) = log {
         lines.push(format!("Log: {}", log.display()));
     }

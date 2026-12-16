@@ -618,6 +618,55 @@ fn an_unreadable_left_folder_is_skipped_not_mirrored_as_empty() {
 }
 
 #[test]
+fn a_state_that_cannot_be_saved_is_reported() {
+    // M2: a data folder whose `pairs` is a file.
+    let env = Env::new();
+    write_file(env.left(), "a.txt", b"a", T0);
+    std::fs::write(env.data().join("pairs"), b"in the way").unwrap();
+    let rep = env.sync(&env.compare(Mode::Update), &Selection::default());
+    assert_eq!(rep.end, RunEnd::Completed);
+    assert!(rep.state_error.is_some());
+    assert_eq!(read(env.right(), "a.txt"), b"a");
+    // No state applies to Mirror, so there is nothing to report.
+    write_file(env.left(), "b.txt", b"b", T0);
+    let rep = env.sync(&env.compare(Mode::Mirror), &Selection::default());
+    assert_eq!(rep.state_error, None);
+    // A state that was saved is no error.
+    std::fs::remove_file(env.data().join("pairs")).unwrap();
+    let rep = env.sync(&env.compare(Mode::TwoWay), &Selection::default());
+    assert_eq!(rep.state_error, None);
+    assert!(env.compare(Mode::TwoWay).state.is_some());
+}
+
+#[test]
+fn a_sync_cancelled_before_it_starts_cleans_nothing() {
+    // M6: the purge and the temporary-file cleanup belong to a sync that runs.
+    let env = Env::new();
+    for d in [env.left(), env.right()] {
+        write_file(d, ".filesync-restore/2020-01-01 00-00-00/x", b"x", T0);
+        write_file(d, ".~fs00000000.filesync-tmp", b"partial", T0);
+    }
+    write_file(env.left(), "f", b"f", T0);
+    let c = env.compare(Mode::TwoWay);
+    let before = (everything(env.left()), everything(env.right()));
+    let control = Control::default();
+    control.cancel();
+    let rep = env
+        .engine
+        .sync(
+            &c,
+            &Selection::default(),
+            true,
+            &ExecOptions::default(),
+            &control,
+            &NullSink,
+        )
+        .unwrap();
+    assert_eq!(rep.end, RunEnd::Cancelled);
+    assert_eq!((everything(env.left()), everything(env.right())), before);
+}
+
+#[test]
 fn mirror_neither_loads_nor_stores_state() {
     let env = Env::new();
     write_file(env.left(), "a", b"a", T0);

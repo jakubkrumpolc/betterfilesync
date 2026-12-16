@@ -122,6 +122,7 @@ pub fn report(plan: &Plan, f: impl Fn(&Op) -> OpOutcome) -> RunReport {
         started: now,
         finished: now,
         log_path: None,
+        state_error: None,
     }
 }
 

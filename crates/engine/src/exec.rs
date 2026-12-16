@@ -231,6 +231,10 @@ pub struct RunReport {
     pub finished: DateTime<Local>,
     /// The run log, once it is written.
     pub log_path: Option<PathBuf>,
+    /// Why the pair's state could not be saved after the run. `None` when it
+    /// was saved, or when no state applies, as in Mirror. The previous state
+    /// stays in place, so the next compare may show changes this run made.
+    pub state_error: Option<String>,
 }
 
 /// What the ops of `plan` that ended `Done` did, and how many problems there were.
@@ -390,6 +394,7 @@ pub fn execute(
         started,
         finished: Local::now(),
         log_path: None,
+        state_error: None,
     }
 }
 

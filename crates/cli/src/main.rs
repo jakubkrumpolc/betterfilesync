@@ -288,6 +288,7 @@ fn sync(
             &report.counts,
             copy_speed_line(report.bytes_copied, seconds),
             &report.problems,
+            report.state_error.as_deref(),
             report.log_path.as_deref()
         )
     );
