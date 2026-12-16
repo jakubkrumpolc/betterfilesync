@@ -555,6 +555,40 @@ mod tests {
         }
     }
     #[test]
+    fn a_folder_blocked_only_on_the_right_leaves_both_sides_alone() {
+        // Review Focus 1, on the right. Its contents are unknown: nothing is
+        // copied into it, and in Two-way the files the right "lacks" are
+        // not removed from the left.
+        let r = blocked(
+            tree(&[("a/", 0, 0)]),
+            "a",
+            BlockReason::Unreadable {
+                detail: "denied".into(),
+            },
+        );
+        let l: Spec = &[("a/1.txt", 1, 100), ("a/2.txt", 1, 100)];
+        let st = state_of(l);
+        for (mode, state) in [
+            (Mode::Mirror, None),
+            (Mode::Update, Some(&st)),
+            (Mode::TwoWay, Some(&st)),
+        ] {
+            let c = compare(mode, tree(l), r.clone(), state);
+            for p in ["a", "a/1.txt", "a/2.txt"] {
+                assert!(
+                    matches!(
+                        act(&c, p),
+                        (
+                            Action::Nothing,
+                            Some(Note::Blocked(BlockReason::Unreadable { .. }))
+                        )
+                    ),
+                    "{mode:?} {p}"
+                );
+            }
+        }
+    }
+    #[test]
     fn name_clash_leaves_the_other_side_alone() {
         let c = compare(
             Mode::Mirror,

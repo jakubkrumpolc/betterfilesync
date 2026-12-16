@@ -84,8 +84,19 @@ fn mtime_ns(md: &std::fs::Metadata) -> i64 {
     }
 }
 
+/// The path a walk error blocks, as unreadable. `None` when the error is at
+/// the root, or names no path: walkdir gives no path when a folder's listing
+/// breaks off partway, and the folder can't be told from the error. The
+/// scan then fails closed (Review Focus 1), since carrying on would show
+/// that folder with fewer entries than it has.
+fn walk_error_path(depth: usize, path: Option<&Path>) -> Option<&Path> {
+    path.filter(|_| depth > 0)
+}
+
 /// Walks `root`. Links are never followed; unreadable folders are blocked,
-/// never treated as empty; names that clash after folding are blocked.
+/// never treated as empty; names that clash after folding are blocked. A
+/// walk error that can't be pinned to a path below `root` fails the whole
+/// scan as unreachable.
 pub fn scan(
     root: &Path,
     excludes: &Excludes,
@@ -125,18 +136,16 @@ pub fn scan(
         let de = match item {
             Ok(de) => de,
             Err(err) => {
-                if err.depth() == 0 {
+                let Some(p) = walk_error_path(err.depth(), err.path()) else {
                     return Err(unreachable(format!("{}: {err}", root.display())));
-                }
-                if let Some(p) = err.path() {
-                    block(
-                        &mut blocked,
-                        rel_of(p),
-                        BlockReason::Unreadable {
-                            detail: err.to_string(),
-                        },
-                    );
-                }
+                };
+                block(
+                    &mut blocked,
+                    rel_of(p),
+                    BlockReason::Unreadable {
+                        detail: err.to_string(),
+                    },
+                );
                 continue;
             }
         };
@@ -226,4 +235,20 @@ pub fn scan(
         }
     }
     Ok(tree)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_walk_error_blocks_its_path_or_fails_the_scan() {
+        // Review Focus 1: an error that names no path (a listing that broke
+        // off partway) can't be pinned to one folder, so the scan fails
+        // closed instead of seeing a folder with fewer files than it has.
+        let p = Path::new("x");
+        assert_eq!(walk_error_path(2, Some(p)), Some(p));
+        assert_eq!(walk_error_path(2, None), None);
+        assert_eq!(walk_error_path(0, Some(p)), None);
+    }
 }

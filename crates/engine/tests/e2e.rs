@@ -576,6 +576,47 @@ fn sync_runs_even_when_cleanup_fails() {
     assert_eq!(read(env.right(), "g"), b"g");
 }
 
+#[cfg(windows)]
+#[test]
+fn an_unreadable_left_folder_is_skipped_not_mirrored_as_empty() {
+    // Review Focus 1, through the facade.
+    let env = Env::new();
+    write_file(env.left(), "keep.txt", b"keep", T0);
+    write_file(env.left(), "locked/x.txt", b"x", T0);
+    write_file(env.right(), "locked/x.txt", b"x, older", T0 - 100);
+    write_file(
+        env.right(),
+        "locked/only-right.txt",
+        b"only on the right",
+        T0,
+    );
+    write_file(env.right(), "locked/sub/deep.txt", b"deep", T0);
+    let before = everything(env.right());
+    let _deny = deny_listing(&env.left().join("locked"));
+    let c = env.compare(Mode::Mirror);
+    let (summary, _) = env.engine.check(&c, &Selection::default());
+    assert_eq!(
+        summary
+            .skipped
+            .iter()
+            .map(|b| b.path.as_str())
+            .collect::<Vec<_>>(),
+        ["locked"]
+    );
+    let under: Vec<String> = c
+        .plan(&Selection::default())
+        .ops
+        .iter()
+        .filter(|op| op.key.is_within(&key("locked")))
+        .map(|op| op.kind.to_string())
+        .collect();
+    assert!(under.is_empty(), "{under:?}");
+    assert_eq!(env.sync(&c, &Selection::default()).end, RunEnd::Completed);
+    let mut after = everything(env.right());
+    assert!(after.remove("keep.txt").is_some());
+    assert_eq!(after, before);
+}
+
 #[test]
 fn mirror_neither_loads_nor_stores_state() {
     let env = Env::new();
