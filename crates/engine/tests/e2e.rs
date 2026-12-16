@@ -4,14 +4,14 @@ use chrono::TimeDelta;
 use filesync_engine::platform::{self, AwakeGuard, Device, FolderRef, Location, Platform, Space};
 use filesync_engine::restore::run_folder_name;
 use filesync_engine::{
-    Action, CompareError, CompareRequest, Compared, Control, ExecOptions, Guard, Mode, NullSink,
-    Resolution, RunEnd, ScanProgress, Selection, Side, SyncError, Way,
+    Action, CompareError, CompareRequest, Compared, Control, Engine, ExecOptions, Guard, Mode,
+    NullSink, OpOutcome, Resolution, RunEnd, ScanProgress, Selection, Side, SyncError, Way,
 };
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use support::fakes::SpacePlatform;
+use support::fakes::{HookFs, SpacePlatform};
 use support::fixtures::{all_differences, random};
 use support::invariants::*;
 use support::run::Env;
@@ -153,6 +153,55 @@ fn random_scenarios_keep_every_invariant() {
             env.assert_nothing_left_to_do(mode);
         }
     }
+}
+
+#[test]
+fn a_two_way_replace_whose_final_rename_failed_is_copied_next_time() {
+    // Ruling R14. The old version moved into the restore folder, but the new
+    // one never reached its place. The next compare must copy it again, not
+    // read the missing file as deleted on the right.
+    let env = Env::new();
+    write_file(env.left(), "a.txt", b"a v1", T0);
+    env.sync(&env.compare(Mode::TwoWay), &Selection::default());
+    write_file(env.left(), "a.txt", b"a v2, edited on the left", T0 + 100);
+    let c = env.compare(Mode::TwoWay);
+    assert_eq!(act(&c.comparison, "a.txt").0, Action::Replace(Way::ToRight));
+    let fs = HookFs::default().before_rename(|from, _| {
+        if from.to_string_lossy().ends_with(".filesync-tmp") {
+            Err(io::Error::other("the final rename fails"))
+        } else {
+            Ok(())
+        }
+    });
+    let engine = Engine::with_parts(env.data().to_path_buf(), platform::current(), Arc::new(fs));
+    let rep = engine
+        .sync(
+            &c,
+            &Selection::default(),
+            true,
+            &ExecOptions::default(),
+            &Control::default(),
+            &NullSink,
+        )
+        .unwrap();
+    assert!(
+        matches!(rep.outcomes[..], [OpOutcome::Skipped { .. }]),
+        "{:?}",
+        rep.outcomes
+    );
+    assert!(!env.right().join("a.txt").exists());
+    assert_eq!(
+        std::fs::read(restored(env.right(), "a.txt")).unwrap(),
+        b"a v1"
+    );
+    let c = env.compare(Mode::TwoWay);
+    assert_eq!(
+        act(&c.comparison, "a.txt"),
+        (Action::Copy(Way::ToRight), None)
+    );
+    env.sync(&c, &Selection::default());
+    assert_eq!(read(env.right(), "a.txt"), b"a v2, edited on the left");
+    env.assert_nothing_left_to_do(Mode::TwoWay);
 }
 
 fn request(l: &Path, r: &Path) -> CompareRequest {

@@ -4,8 +4,10 @@ use filesync_engine::exec::{Control, Event, ExecOptions, NullSink, OpOutcome, Ru
 use filesync_engine::fs::{ProblemKind, RealFs};
 use filesync_engine::model::{Mode, Side};
 use filesync_engine::selection::{Resolution, Selection};
+use std::collections::BTreeSet;
+use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use support::fakes::{Fault, FaultyFs, HookFs, SlowFs, UnpluggedFs};
 use support::run::*;
@@ -726,4 +728,88 @@ fn a_remove_target_already_gone_is_done_without_waiting() {
         (RunEnd::Completed, &[OpOutcome::Done][..])
     );
     assert_eq!(rec.count(|e| matches!(e, Event::ConnectionLost { .. })), 0);
+}
+/// `RealFs`, except that the first rename of a temporary file (step 7)
+/// fails as a dropped connection does: the folder is unreachable when next
+/// asked, then back. `on_copy(n)` runs before the `n`th copy, from 0.
+fn drops_at_the_first_final_rename(on_copy: impl Fn(usize) + Send + Sync + 'static) -> HookFs {
+    let lost = Arc::new(AtomicBool::new(false));
+    let (lost2, dropped, copies) = (lost.clone(), AtomicBool::new(false), AtomicUsize::new(0));
+    HookFs::default()
+        .before_rename(move |from, _| {
+            let tmp = from.to_string_lossy().ends_with(".filesync-tmp");
+            if tmp && !dropped.swap(true, Ordering::SeqCst) {
+                lost2.store(true, Ordering::SeqCst);
+                return Err(io::Error::from(io::ErrorKind::NotConnected));
+            }
+            Ok(())
+        })
+        .reachable(move |_| !lost.swap(false, Ordering::SeqCst))
+        .before_copy(move |_, _| {
+            on_copy(copies.fetch_add(1, Ordering::SeqCst));
+            Ok(())
+        })
+}
+/// A replace of `a.txt` on the right, planned.
+fn one_replace() -> (TempDir, TempDir, filesync_engine::plan::Plan) {
+    let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write_file(l.path(), "a.txt", b"v2", T0 + 100);
+    write_file(r.path(), "a.txt", b"v1", T0);
+    let (_, plan) = plan_for(
+        l.path(),
+        r.path(),
+        Mode::Mirror,
+        &Selection::default(),
+        None,
+    );
+    (l, r, plan)
+}
+#[test]
+fn a_copy_that_moved_its_target_aside_and_finished_on_a_rerun_is_not_listed() {
+    // Ruling R14. The first attempt moved v1 aside, then lost the connection
+    // at step 7; the run after the reconnect put v2 in place.
+    let (l, r, plan) = one_replace();
+    let fs = drops_at_the_first_final_rename(|_| {});
+    let rec = Recorder::default();
+    let rep = exec(
+        l.path(),
+        r.path(),
+        &plan,
+        &fs,
+        &opts(1),
+        &Control::default(),
+        &rec,
+    );
+    assert_eq!(rec.count(|e| matches!(e, Event::ConnectionBack { .. })), 1);
+    assert_eq!(
+        (rep.end, &rep.outcomes[..]),
+        (RunEnd::Completed, &[OpOutcome::Done][..])
+    );
+    assert!(rep.moved_aside.is_empty());
+    assert_eq!(read(r.path(), "a.txt"), b"v2");
+    assert_eq!(std::fs::read(restored(r.path(), "a.txt")).unwrap(), b"v1");
+    assert!(tmp_files(r.path()).is_empty());
+}
+#[test]
+fn a_copy_that_moved_its_target_aside_and_was_cancelled_on_its_rerun_is_listed() {
+    // Ruling R14 with `NotRun`: the user cancels while the copy runs again.
+    let (l, r, plan) = one_replace();
+    let ctrl = Arc::new(Control::default());
+    let c2 = ctrl.clone();
+    let fs = drops_at_the_first_final_rename(move |n| {
+        if n == 1 {
+            c2.cancel()
+        }
+    });
+    let rec = Recorder::default();
+    let rep = exec(l.path(), r.path(), &plan, &fs, &opts(1), &ctrl, &rec);
+    assert_eq!(rec.count(|e| matches!(e, Event::ConnectionBack { .. })), 1);
+    assert_eq!(
+        (rep.end, &rep.outcomes[..]),
+        (RunEnd::Cancelled, &[OpOutcome::NotRun][..])
+    );
+    assert_eq!(rep.moved_aside, BTreeSet::from([0]));
+    assert!(!r.path().join("a.txt").exists());
+    assert_eq!(std::fs::read(restored(r.path(), "a.txt")).unwrap(), b"v1");
+    assert!(tmp_files(r.path()).is_empty());
 }

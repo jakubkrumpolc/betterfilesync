@@ -115,6 +115,7 @@ pub fn report(plan: &Plan, f: impl Fn(&Op) -> OpOutcome) -> RunReport {
         end: RunEnd::Completed,
         bytes_copied: 0,
         restore_dirs: PerSide::new(None, None),
+        moved_aside: Default::default(),
         started: now,
         finished: now,
         log_path: None,

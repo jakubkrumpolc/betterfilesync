@@ -8,8 +8,8 @@ use filesync_engine::paths::long_path;
 use filesync_engine::platform;
 use filesync_engine::restore::RESTORE_DIR;
 use filesync_engine::{
-    Action, Compared, ConflictKind, Control, Engine, Event, ExecOptions, Mode, Note, OpOutcome,
-    PerSide, RunEnd, RunReport, Selection, Side,
+    Action, Compared, Control, Engine, Event, ExecOptions, Mode, Note, OpOutcome, PerSide, RunEnd,
+    RunReport, Selection,
 };
 use std::any::Any;
 use std::collections::HashSet;
@@ -114,28 +114,9 @@ fn panic_message(e: &(dyn Any + Send)) -> String {
         .unwrap_or_else(|| "a panic without a message".to_string())
 }
 
-/// A conflict a compare still shows after a faulted run and a normal one.
-#[derive(Debug)]
-struct Conflict {
-    fault: Fault,
-    /// The call the fault hit and the call before it, as [`describe`]
-    /// shows them in the run without a fault.
-    call: String,
-    before: String,
-    path: String,
-    kind: ConflictKind,
-}
-
 /// One faulted sync of a fresh setup, then a normal one, with every check.
-/// `fires_at` is the call the fault must hit, if any. Returns the conflicts a
-/// compare still shows at the end, by path.
-fn check_point(
-    mode: Mode,
-    setup: fn(&Env),
-    k: usize,
-    fault: Fault,
-    fires_at: Option<usize>,
-) -> Vec<(String, ConflictKind)> {
+/// `fires_at` is the call the fault must hit, if any.
+fn check_point(mode: Mode, setup: fn(&Env), k: usize, fault: Fault, fires_at: Option<usize>) {
     let env = Env::new();
     setup(&env);
     let known: HashSet<blake3::Hash> = all_hashes(env.left())
@@ -198,21 +179,25 @@ fn check_point(
         let tmp = tmp_files(root);
         assert!(tmp.is_empty(), "temporary files left: {tmp:?}");
     }
-    env.compare(mode)
+    // `assert_nothing_left_to_do` can't see conflicts: the setups have none,
+    // so a fault must not leave one either (ruling R14).
+    let c = env.compare(mode);
+    let conflicts: Vec<(&str, &Note)> = c
         .comparison
         .items
         .values()
         .filter_map(|i| match &i.note {
-            Some(Note::Conflict(kind)) => Some((i.path.as_str().to_string(), *kind)),
+            Some(note @ Note::Conflict(_)) => Some((i.path.as_str(), note)),
             _ => None,
         })
-        .collect()
+        .collect();
+    assert!(conflicts.is_empty(), "conflicts left: {conflicts:?}");
 }
 
 /// Spec: a fault at each call `k` of the sync, with each [`Fault`], must
 /// keep every invariant (see [`check_point`]). One worker copies, so call
-/// `k` is the same call in every run. Returns the conflicts left.
-fn check_every_fault_point(mode: Mode, setup: fn(&Env)) -> Vec<Conflict> {
+/// `k` is the same call in every run.
+fn check_every_fault_point(mode: Mode, setup: fn(&Env)) {
     let started = Instant::now();
     let (log, roots) = calls_of(mode, setup);
     let n = log.len();
@@ -220,7 +205,6 @@ fn check_every_fault_point(mode: Mode, setup: fn(&Env)) -> Vec<Conflict> {
     assert!(n >= 30 && !copies.is_empty(), "{mode:?}: only {n} calls");
     let shown = |i: usize| describe(&log[i], &roots);
     let mut failures = Vec::new();
-    let mut conflicts = Vec::new();
     for k in 0..n {
         for fault in FAULTS {
             // A full disk hits the first copy at or after call `k`.
@@ -231,19 +215,12 @@ fn check_every_fault_point(mode: Mode, setup: fn(&Env)) -> Vec<Conflict> {
             let checked = panic::catch_unwind(AssertUnwindSafe(|| {
                 check_point(mode, setup, k, fault, fires_at)
             }));
-            match checked {
-                Ok(found) => conflicts.extend(found.into_iter().map(|(path, kind)| Conflict {
-                    fault,
-                    call: shown(k),
-                    before: k.checked_sub(1).map(shown).unwrap_or_default(),
-                    path,
-                    kind,
-                })),
-                Err(e) => failures.push(format!(
+            if let Err(e) = checked {
+                failures.push(format!(
                     "{fault:?} at call {k} ({}): {}",
                     shown(k),
                     panic_message(&*e)
-                )),
+                ));
             }
         }
     }
@@ -256,9 +233,6 @@ fn check_every_fault_point(mode: Mode, setup: fn(&Env)) -> Vec<Conflict> {
         FAULTS.len(),
         started.elapsed()
     );
-    for c in &conflicts {
-        eprintln!("{mode:?}: {c:?}");
-    }
     assert!(
         failures.is_empty(),
         "{mode:?}: {} of {} fault points failed:\n{}",
@@ -266,7 +240,6 @@ fn check_every_fault_point(mode: Mode, setup: fn(&Env)) -> Vec<Conflict> {
         n * FAULTS.len(),
         failures.join("\n")
     );
-    conflicts
 }
 
 /// Two-way: a synced base, then changes on both sides without conflicts.
@@ -288,40 +261,17 @@ fn two_way_changes(e: &Env) {
 
 #[test]
 fn every_fault_point_is_safe_in_mirror() {
-    let conflicts = check_every_fault_point(Mode::Mirror, |e| all_differences(e.left(), e.right()));
-    assert!(conflicts.is_empty(), "{conflicts:#?}");
+    check_every_fault_point(Mode::Mirror, |e| all_differences(e.left(), e.right()));
 }
 
 #[test]
 fn every_fault_point_is_safe_in_update() {
-    let conflicts = check_every_fault_point(Mode::Update, |e| all_differences(e.left(), e.right()));
-    assert!(conflicts.is_empty(), "{conflicts:#?}");
+    check_every_fault_point(Mode::Update, |e| all_differences(e.left(), e.right()));
 }
 
 #[test]
 fn every_fault_point_is_safe_in_two_way() {
-    let conflicts = check_every_fault_point(Mode::TwoWay, two_way_changes);
-    // This pins behaviour that awaits a ruling. When a replace's final rename
-    // fails after the old version was moved into the restore folder, the copy
-    // is skipped and the old version stays there. Two-way keeps the item's old
-    // state entry, so the next compare reads the missing file as deleted on
-    // that side: a conflict for the user to resolve, though no data is lost.
-    // Every conflict left must be exactly that one: an I/O error or a drop at
-    // the rename of `<tmp>` to the item, right after the stash.
-    for c in &conflicts {
-        let ConflictKind::ChangedAndDeleted { deleted_on } = c.kind else {
-            panic!("unexpected conflict: {c:#?}");
-        };
-        let (s, p) = (if deleted_on == Side::Left { "L" } else { "R" }, &c.path);
-        assert!(
-            matches!(c.fault, Fault::Io | Fault::Drop)
-                && c.call == format!("rename {s}:<tmp> -> {s}:{p}")
-                && c.before == format!("rename {s}:{p} -> {s}:<restore>/{p}"),
-            "unexpected conflict: {c:#?}"
-        );
-    }
-    // a.txt and b.txt, each after an I/O error and after a drop.
-    assert_eq!(conflicts.len(), 4, "{conflicts:#?}");
+    check_every_fault_point(Mode::TwoWay, two_way_changes);
 }
 
 /// Update: `a.txt` and `b.txt` deleted on the right and left unticked, plus a

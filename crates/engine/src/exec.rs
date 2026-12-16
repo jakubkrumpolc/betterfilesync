@@ -13,7 +13,7 @@ use crate::platform::classify;
 use crate::restore::RestoreBin;
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -201,6 +201,12 @@ pub struct RunReport {
     pub bytes_copied: u64,
     /// Each side's run folder in its restore folder, once anything moved there.
     pub restore_dirs: PerSide<Option<PathBuf>>,
+    /// Ruling R14: the copies that moved the file at their target into the
+    /// restore folder (step 6, or the step-7 retry) but did not end `Done`,
+    /// by op id. Their target may now have no file at all, so the item's
+    /// stored state must not be kept (see [`crate::state::next_state`]). A
+    /// copy that a later attempt finished is not listed.
+    pub moved_aside: BTreeSet<usize>,
     pub started: DateTime<Local>,
     pub finished: DateTime<Local>,
     /// The run log, once it is written.
@@ -310,6 +316,7 @@ pub fn execute(
         failed: FailedItems::default(),
         gate: Gate::default(),
         bytes_done: Mutex::new(0),
+        moved_aside: Mutex::default(),
     };
     sink.emit(Event::Started {
         ops: plan.ops.len(),
@@ -348,11 +355,14 @@ pub fn execute(
     }
     let end = ctx.gate.lock().stop.unwrap_or(RunEnd::Completed);
     sink.emit(Event::Finished { end });
+    let moved_aside =
+        std::mem::take(&mut *ctx.moved_aside.lock().unwrap_or_else(|e| e.into_inner()));
     RunReport {
         bytes_copied: copied_bytes(plan, &outcomes),
         outcomes,
         end,
         restore_dirs: PerSide::new(bins.left.run_dir(), bins.right.run_dir()),
+        moved_aside,
         started,
         finished: Local::now(),
         log_path: None,
@@ -396,6 +406,8 @@ struct Ctx<'a> {
     /// The `done` of the last `Bytes` event. Locked while the event is sent,
     /// so the events stay in order.
     bytes_done: Mutex<u64>,
+    /// [`RunReport::moved_aside`], filled as copies end.
+    moved_aside: Mutex<BTreeSet<usize>>,
 }
 
 /// Where workers wait while the run is paused or the connection is lost.
@@ -552,11 +564,27 @@ impl Ctx<'_> {
         outcome
     }
 
+    /// Runs `op` (see [`Ctx::attempts`]). A copy that moved its target into
+    /// the restore folder in any attempt, but did not end `Done`, is listed
+    /// in [`RunReport::moved_aside`] (ruling R14).
+    fn attempt(&self, op: &Op) -> OpOutcome {
+        let mut moved_aside = false;
+        let outcome = self.attempts(op, &mut moved_aside);
+        if moved_aside && outcome != OpOutcome::Done {
+            self.moved_aside
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(op.id);
+        }
+        outcome
+    }
+
     /// Runs `op`, and again from the start each time a lost connection comes
     /// back, unless an earlier attempt already put the copy in place (ruling
     /// R12, see [`finish_placed`]). A copy stopped by cancel or a full disk
-    /// ends `NotRun`. A full disk stops the run.
-    fn attempt(&self, op: &Op) -> OpOutcome {
+    /// ends `NotRun`. A full disk stops the run. `moved_aside` is set once an
+    /// attempt moves the file at the copy's target into the restore folder.
+    fn attempts(&self, op: &Op, moved_aside: &mut bool) -> OpOutcome {
         let size = match &op.kind {
             OpKind::Copy { expect, .. } => expect.size,
             _ => 0,
@@ -571,7 +599,7 @@ impl Ctx<'_> {
             let placed = if rerun { finish_placed(self, op) } else { None };
             let result = match placed {
                 Some(result) => result,
-                None => run_op(self, op, &mut |n| {
+                None => run_op(self, op, moved_aside, &mut |n| {
                     written += n;
                     let mark = written.min(size);
                     if mark > high {
@@ -755,8 +783,15 @@ impl From<io::Error> for Skip {
 }
 
 /// Runs one op. A copy passes each chunk's length to `on_bytes`; returning
-/// false stops the copy and removes its temporary file.
-fn run_op(ctx: &Ctx, op: &Op, on_bytes: &mut dyn FnMut(u64) -> bool) -> Result<(), Skip> {
+/// false stops the copy and removes its temporary file. A copy sets
+/// `moved_aside` once it has moved the file at its target into the restore
+/// folder.
+fn run_op(
+    ctx: &Ctx,
+    op: &Op,
+    moved_aside: &mut bool,
+    on_bytes: &mut dyn FnMut(u64) -> bool,
+) -> Result<(), Skip> {
     let side = op.kind.target_side();
     let root = ctx.roots.get(side);
     match &op.kind {
@@ -773,7 +808,15 @@ fn run_op(ctx: &Ctx, op: &Op, on_bytes: &mut dyn FnMut(u64) -> bool) -> Result<(
             path,
             replace,
             expect,
-        } => copy(ctx, *from, path, replace.as_ref(), expect, on_bytes),
+        } => copy(
+            ctx,
+            *from,
+            path,
+            replace.as_ref(),
+            expect,
+            moved_aside,
+            on_bytes,
+        ),
     }
 }
 
@@ -801,13 +844,15 @@ fn remove(ctx: &Ctx, side: Side, path: &RelPath) -> Result<(), Skip> {
 ///
 /// Every failure from step 3 to step 7 removes the temporary file, except
 /// when step 3 finds its name already taken (ruling R10). If that removal
-/// fails, the skip carries the file as its `leftover`.
+/// fails, the skip carries the file as its `leftover`. `moved_aside` is set
+/// once step 6 or the step-7 retry has moved a file into the restore folder.
 fn copy(
     ctx: &Ctx,
     from: Side,
     path: &RelPath,
     replace: Option<&RelPath>,
     expect: &Meta,
+    moved_aside: &mut bool,
     on_bytes: &mut dyn FnMut(u64) -> bool,
 ) -> Result<(), Skip> {
     let (fs, to) = (ctx.fs, from.other());
@@ -834,7 +879,7 @@ fn copy(
         "it changed while it was being copied",
     )
     .and_then(|()| verify_copy(fs, &tmp, expect))
-    .and_then(|()| put_in_place(ctx, to, &tmp, path, replace));
+    .and_then(|()| put_in_place(ctx, to, &tmp, path, replace, moved_aside));
     if let Err(mut skip) = placed {
         skip.leftover = discard(fs, &tmp);
         return Err(skip);
@@ -926,12 +971,14 @@ fn verify_copy(fs: &dyn Fs, tmp: &Path, expect: &Meta) -> Result<(), Skip> {
 /// Steps 6 and 7: moves the file at `replace` (or `path`) into the restore
 /// folder, then renames `tmp` to `path`. A file that appears at `path` in the
 /// meantime is moved into the restore folder too, and the rename tried once more.
+/// Each move into the restore folder sets `moved_aside` (ruling R14).
 fn put_in_place(
     ctx: &Ctx,
     side: Side,
     tmp: &Path,
     path: &RelPath,
     replace: Option<&RelPath>,
+    moved_aside: &mut bool,
 ) -> Result<(), Skip> {
     let (fs, root, bin) = (ctx.fs, ctx.roots.get(side), ctx.bins.get(side));
     let old = replace.unwrap_or(path);
@@ -943,12 +990,16 @@ fn put_in_place(
                 "a folder with this name is in the way",
             ));
         }
-        Some((Kind::File, _)) => bin.stash_file(fs, old)?,
+        Some((Kind::File, _)) => {
+            bin.stash_file(fs, old)?;
+            *moved_aside = true;
+        }
     }
     let dest = path.to_os(root);
     match fs.rename(tmp, &dest) {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             bin.stash_file(fs, path)?;
+            *moved_aside = true;
             fs.rename(tmp, &dest)?;
         }
         other => other?,

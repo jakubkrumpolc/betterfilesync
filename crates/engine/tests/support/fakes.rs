@@ -14,6 +14,7 @@ use std::time::Duration;
 type PathHook = Box<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
 type PathsHook = Box<dyn Fn(&Path, &Path) -> io::Result<()> + Send + Sync>;
 type AfterCopyHook = Box<dyn Fn(&Path, &Path) + Send + Sync>;
+type ReachableHook = Box<dyn Fn(&Path) -> bool + Send + Sync>;
 
 /// `RealFs` with hooks around some calls. A `before_` hook runs first; when
 /// it returns an error, the call fails with it and does nothing. Every hook
@@ -24,6 +25,7 @@ pub struct HookFs {
     after_copy: AfterCopyHook,
     before_rename: PathsHook,
     before_set_attributes: PathHook,
+    reachable: ReachableHook,
 }
 
 impl Default for HookFs {
@@ -34,6 +36,7 @@ impl Default for HookFs {
             after_copy: Box::new(|_, _| {}),
             before_rename: Box::new(|_, _| Ok(())),
             before_set_attributes: Box::new(|_| Ok(())),
+            reachable: Box::new(|_| true),
         }
     }
 }
@@ -69,6 +72,13 @@ impl HookFs {
         f: impl Fn(&Path) -> io::Result<()> + Send + Sync + 'static,
     ) -> HookFs {
         self.before_set_attributes = Box::new(f);
+        self
+    }
+
+    /// `f(root)` runs on each `reachable`; the root is reachable only when
+    /// `f` says so too.
+    pub fn reachable(mut self, f: impl Fn(&Path) -> bool + Send + Sync + 'static) -> HookFs {
+        self.reachable = Box::new(f);
         self
     }
 }
@@ -113,7 +123,7 @@ impl Fs for HookFs {
     }
 
     fn reachable(&self, root: &Path) -> bool {
-        self.inner.reachable(root)
+        (self.reachable)(root) && self.inner.reachable(root)
     }
 }
 

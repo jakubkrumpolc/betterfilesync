@@ -8,10 +8,11 @@ use filesync_engine::model::{Mode, PerSide};
 use filesync_engine::paths::RelPath;
 use filesync_engine::plan::Plan;
 use filesync_engine::selection::{Resolution, Selection};
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 use support::fakes::HookFs;
 use support::run::*;
@@ -660,4 +661,95 @@ fn removing_what_is_already_gone_is_done() {
     );
     assert!(!r.path().join(".filesync-restore").exists());
     assert!(tmp_files(r.path()).is_empty());
+}
+/// Fails every rename of a temporary file: step 7, and its retry.
+fn final_rename_fails(from: &Path, _: &Path) -> io::Result<()> {
+    if is_tmp(from) {
+        Err(io::Error::other("the final rename fails"))
+    } else {
+        Ok(())
+    }
+}
+#[test]
+fn a_copy_that_moved_its_target_aside_but_did_not_finish_is_listed() {
+    // Ruling R14: the target may now have no file.
+    let replace = || {
+        let (l, r) = dirs();
+        write_file(l.path(), "a.txt", b"v2", T0 + 100);
+        write_file(r.path(), "a.txt", b"v1", T0);
+        let plan = mirror_plan(&l, &r);
+        (l, r, plan)
+    };
+    // Step 6 moved the old version aside, then step 7 failed.
+    let (l, r, plan) = replace();
+    let rep = run(
+        &l,
+        &r,
+        &plan,
+        &HookFs::default().before_rename(final_rename_fails),
+    );
+    assert!(matches!(rep.outcomes[..], [OpOutcome::Skipped { .. }]));
+    assert_eq!(rep.moved_aside, BTreeSet::from([0]));
+    assert!(!r.path().join("a.txt").exists());
+    assert_eq!(std::fs::read(restored(r.path(), "a.txt")).unwrap(), b"v1");
+    assert!(tmp_files(r.path()).is_empty());
+
+    // Step 8 failed after step 6 moved the old version aside. Listed too,
+    // though the copy is in place: the next compare finds both sides the same.
+    let (l, r, plan) = replace();
+    let fs = HookFs::default()
+        .before_set_attributes(|_| Err(io::Error::from(io::ErrorKind::PermissionDenied)));
+    let rep = run(&l, &r, &plan, &fs);
+    assert!(matches!(rep.outcomes[..], [OpOutcome::Skipped { .. }]));
+    assert_eq!(rep.moved_aside, BTreeSet::from([0]));
+    assert_eq!(read(r.path(), "a.txt"), b"v2");
+    assert!(tmp_files(r.path()).is_empty());
+
+    // The step-7 retry moved a file that appeared at the target aside, then
+    // the rename failed again.
+    let (l, r) = dirs();
+    write_file(l.path(), "a.txt", b"new", T0);
+    let plan = mirror_plan(&l, &r);
+    let renames = AtomicUsize::new(0);
+    let fs = HookFs::default().before_rename(move |from, to| {
+        if is_tmp(from) && renames.fetch_add(1, Ordering::SeqCst) == 0 {
+            return std::fs::write(to, b"surprise");
+        }
+        final_rename_fails(from, to)
+    });
+    let rep = run(&l, &r, &plan, &fs);
+    assert!(matches!(rep.outcomes[..], [OpOutcome::Skipped { .. }]));
+    assert_eq!(rep.moved_aside, BTreeSet::from([0]));
+    assert!(!r.path().join("a.txt").exists());
+    assert_eq!(
+        std::fs::read(restored(r.path(), "a.txt")).unwrap(),
+        b"surprise"
+    );
+    assert!(tmp_files(r.path()).is_empty());
+}
+#[test]
+fn copies_that_moved_nothing_aside_or_finished_are_not_listed() {
+    // Ruling R14. Nothing was at the target, so step 7's failure moved
+    // nothing aside.
+    let (l, r) = dirs();
+    write_file(l.path(), "a.txt", b"new", T0);
+    let plan = mirror_plan(&l, &r);
+    let rep = run(
+        &l,
+        &r,
+        &plan,
+        &HookFs::default().before_rename(final_rename_fails),
+    );
+    assert!(matches!(rep.outcomes[..], [OpOutcome::Skipped { .. }]));
+    assert!(rep.moved_aside.is_empty());
+    assert!(!r.path().join(".filesync-restore").exists());
+    // A replace that ends `Done` moved the old version aside, as it should.
+    let (l, r) = dirs();
+    write_file(l.path(), "a.txt", b"v2", T0 + 100);
+    write_file(r.path(), "a.txt", b"v1", T0);
+    let plan = mirror_plan(&l, &r);
+    let rep = run(&l, &r, &plan, &RealFs);
+    assert_eq!(rep.outcomes, [OpOutcome::Done]);
+    assert!(rep.moved_aside.is_empty());
+    assert_eq!(restore_files(r.path()), ["a.txt"]);
 }

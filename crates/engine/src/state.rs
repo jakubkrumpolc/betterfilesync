@@ -156,7 +156,17 @@ fn has_skipped_ancestor(key: &Key, sel: &Selection, blocked: &[&Key]) -> bool {
         .any(|a| sel.left_out.contains(&a) || blocked.contains(&&a))
 }
 
-/// The state to store after a run.
+/// The state to store after a run. An item whose ops all ended `Done` gets
+/// the entry its action leaves. One with an op that did not keeps its old
+/// entry, except:
+/// - ruling R14, in every mode: when one of its copies moved the file at its
+///   target into the restore folder but did not end `Done`
+///   ([`RunReport::moved_aside`]), the target may now have no file, so the
+///   item gets no entry. In Two-way the old entry would read that missing
+///   file as deleted there, a conflict; with none, the next compare copies
+///   the file again.
+/// - rulings R11 and R11a, in Update: a copy that ended `Skipped` drops the
+///   entry too; one that ended `NotRun` keeps it.
 pub fn next_state(
     old: Option<&PairState>,
     cmp: &Comparison,
@@ -182,6 +192,11 @@ pub fn next_state(
             let all_done = ops.iter().all(|&id| report.outcomes[id] == OpOutcome::Done);
             if all_done {
                 completed_entry(item, sel.effective_action(item))
+            } else if ops.iter().any(|id| report.moved_aside.contains(id)) {
+                // R14: the target's file went into the restore folder and the
+                // copy never took its place, so the target may have no file.
+                // An old entry would read that as a deletion there.
+                None
             } else if cmp.mode == Mode::Update
                 && ops.iter().any(|&id| {
                     matches!(plan.ops[id].kind, OpKind::Copy { .. })
@@ -190,8 +205,8 @@ pub fn next_state(
             {
                 // A skipped replace may have left the destination without the
                 // file. Keeping the old entry would read that as a deletion
-                // (R11). A copy that ended `NotRun` moved nothing, so its
-                // entry stays (R11a).
+                // (R11). A copy that ended `NotRun` and moved nothing aside
+                // (R14) changed nothing, so its entry stays (R11a).
                 None
             } else {
                 keep_old()
@@ -353,6 +368,67 @@ mod tests {
         assert_eq!(
             act(&again, "a"),
             (Action::Nothing, Some(Note::DeletedOnRight))
+        );
+    }
+    #[test]
+    fn a_copy_that_moved_its_target_aside_drops_the_entry() {
+        // R14, Two-way: the replace moved the right's `a` into the restore
+        // folder, then failed. Keeping the old entry would make the missing
+        // file a deletion on the right; without one, `a` is copied again.
+        let st = state_of(&[("a", 1, 100)]);
+        let sel = Selection::default();
+        let c = compare(
+            Mode::TwoWay,
+            tree(&[("a", 2, 200)]),
+            tree(&[("a", 1, 100)]),
+            Some(&st),
+        );
+        let p = build_plan(&c, &sel, &labels());
+        let mut rep = report(&p, skipped);
+        let not_moved = next_state(Some(&st), &c, &sel, &p, &rep);
+        assert_eq!(not_moved.entries[&key("a")].right, m(1, 100));
+        rep.moved_aside.insert(p.ops[0].id);
+        let next = next_state(Some(&st), &c, &sel, &p, &rep);
+        assert!(!next.entries.contains_key(&key("a")));
+        let again =
+            |st: &PairState| compare(Mode::TwoWay, tree(&[("a", 2, 200)]), tree(&[]), Some(st));
+        assert_eq!(
+            act(&again(&next), "a"),
+            (Action::Copy(crate::compare::Way::ToRight), None)
+        );
+        assert_eq!(
+            act(&again(&not_moved), "a").1,
+            Some(Note::Conflict(
+                crate::compare::ConflictKind::ChangedAndDeleted {
+                    deleted_on: Side::Right
+                }
+            ))
+        );
+    }
+    #[test]
+    fn a_copy_that_moved_its_target_aside_drops_the_entry_even_if_not_run() {
+        // R14 comes before R11a: an Update copy that moved its target aside,
+        // then ended `NotRun` (a later attempt was cancelled), keeps no entry.
+        let st = state_of(&[("a", 1, 100)]);
+        let sel = Selection::default();
+        let c = compare(
+            Mode::Update,
+            tree(&[("a", 2, 200)]),
+            tree(&[("a", 1, 100)]),
+            Some(&st),
+        );
+        let p = build_plan(&c, &sel, &labels());
+        let mut rep = report(&p, |_| OpOutcome::NotRun);
+        assert!(
+            next_state(Some(&st), &c, &sel, &p, &rep)
+                .entries
+                .contains_key(&key("a"))
+        );
+        rep.moved_aside.insert(p.ops[0].id);
+        assert!(
+            !next_state(Some(&st), &c, &sel, &p, &rep)
+                .entries
+                .contains_key(&key("a"))
         );
     }
     #[test]
