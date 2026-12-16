@@ -4,17 +4,19 @@ use chrono::TimeDelta;
 use filesync_engine::platform::{self, AwakeGuard, Device, FolderRef, Location, Platform, Space};
 use filesync_engine::restore::run_folder_name;
 use filesync_engine::{
-    Action, CompareError, CompareRequest, Compared, Control, Engine, ExecOptions, Guard, Mode,
-    Note, NullSink, OpOutcome, Resolution, RunEnd, ScanProgress, Selection, Side, SyncError, Way,
+    Action, CompareError, CompareRequest, Compared, Control, Engine, Event, ExecOptions, Guard,
+    Mode, Note, NullSink, OpOutcome, Resolution, RunEnd, ScanProgress, Selection, Side, SyncError,
+    Way,
 };
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use support::fakes::{HookFs, SpacePlatform};
+use std::time::Duration;
+use support::fakes::{Fault, FaultyFs, HookFs, SpacePlatform, SwapPlatform};
 use support::fixtures::{all_differences, random};
 use support::invariants::*;
-use support::run::Env;
+use support::run::{Env, Recorder};
 use support::*;
 
 #[test]
@@ -276,6 +278,116 @@ fn a_two_way_replace_whose_final_rename_failed_is_copied_next_time() {
     env.sync(&c, &Selection::default());
     assert_eq!(read(env.right(), "a.txt"), b"a v2, edited on the left");
     env.assert_nothing_left_to_do(Mode::TwoWay);
+}
+
+#[test]
+fn a_folder_swapped_after_the_compare_is_refused() {
+    // I3 (a): SSD A is swapped for SSD B, with the same letter and layout,
+    // between Compare and Sync. The plan made for A must not run on B.
+    for side in [Side::Left, Side::Right] {
+        let platform = Arc::new(SwapPlatform::new(platform::current()));
+        let env = Env::with_platform(platform.clone());
+        write_file(env.left(), "a.txt", b"a", T0);
+        write_file(env.right(), "b.txt", b"b", T0);
+        for d in [env.left(), env.right()] {
+            write_file(d, ".filesync-restore/2020-01-01 00-00-00/x", b"x", T0);
+            write_file(d, ".~fs00000000.filesync-tmp", b"partial", T0);
+        }
+        let c = env.compare(Mode::TwoWay);
+        let before = (everything(env.left()), everything(env.right()));
+        platform.swap(c.sides.get(side).path.as_path());
+        let r = env.engine.sync(
+            &c,
+            &Selection::default(),
+            true,
+            &ExecOptions::default(),
+            &Control::default(),
+            &NullSink,
+        );
+        assert!(
+            matches!(r, Err(SyncError::FolderChanged { side: s }) if s == side),
+            "{side:?}: {r:?}"
+        );
+        // Nothing written, nothing purged, no state, no log.
+        assert_eq!((everything(env.left()), everything(env.right())), before);
+        assert_eq!(std::fs::read_dir(env.data()).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn a_folder_gone_after_the_compare_is_refused() {
+    let env = Env::new();
+    write_file(env.left(), "a.txt", b"a", T0);
+    let c = env.compare(Mode::Mirror);
+    let moved = env.right().with_extension("moved");
+    std::fs::rename(env.right(), &moved).unwrap();
+    let r = env.engine.sync(
+        &c,
+        &Selection::default(),
+        true,
+        &ExecOptions::default(),
+        &Control::default(),
+        &NullSink,
+    );
+    std::fs::rename(&moved, env.right()).unwrap();
+    assert!(
+        matches!(r, Err(SyncError::FolderChanged { side: Side::Right })),
+        "{r:?}"
+    );
+    assert!(everything(env.right()).is_empty());
+}
+
+#[test]
+fn a_different_drive_reconnected_in_place_is_still_lost() {
+    // I3 (b): the connection drops before anything is written, and another
+    // volume answers at the same path. That must read as "still lost": the
+    // run keeps waiting, and a cancel ends it with nothing written.
+    let platform = Arc::new(SwapPlatform::new(platform::current()));
+    let env = Env::with_platform(platform.clone());
+    for i in 0..3 {
+        write_file(env.left(), &format!("f{i}.txt"), b"f", T0);
+    }
+    let c = env.compare(Mode::Mirror);
+    // Call 0 is the first copy's look at its source.
+    let fs = Arc::new(FaultyFs::new(0, Fault::Drop));
+    let engine = Engine::with_parts(env.data().to_path_buf(), platform.clone(), fs.clone());
+    let control = Arc::new(Control::default());
+    let hook = {
+        let (fs, platform, control) = (fs.clone(), platform.clone(), control.clone());
+        let right = c.sides.right.path.clone();
+        move |e: &Event| {
+            if matches!(e, Event::ConnectionLost { .. }) {
+                let (fs, platform, control) = (fs.clone(), platform.clone(), control.clone());
+                let right = right.clone();
+                std::thread::spawn(move || {
+                    // Another drive takes the folder's place, and answers.
+                    platform.swap(&right);
+                    fs.reconnect();
+                    std::thread::sleep(Duration::from_millis(500));
+                    control.cancel();
+                });
+            }
+        }
+    };
+    let rec = Recorder::with_hook(hook);
+    let opts = ExecOptions {
+        parallel_copies: 1,
+        retry_every: Duration::from_millis(20),
+    };
+    let rep = engine
+        .sync(&c, &Selection::default(), true, &opts, &control, &rec)
+        .unwrap();
+    assert_eq!(rep.end, RunEnd::Cancelled);
+    assert_eq!(
+        rec.count(|e| *e == Event::ConnectionLost { side: Side::Right }),
+        1
+    );
+    assert_eq!(rec.count(|e| matches!(e, Event::ConnectionBack { .. })), 0);
+    assert!(
+        platform.impostor_checks() > 1,
+        "the identity was not checked"
+    );
+    assert!(everything(env.right()).is_empty());
 }
 
 fn request(l: &Path, r: &Path) -> CompareRequest {

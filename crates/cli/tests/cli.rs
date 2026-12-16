@@ -2,7 +2,7 @@
 
 use filesync_cli::fmt_bytes;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
@@ -250,6 +250,67 @@ fn large_removal_needs_typed_yes() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(stdout(&out).contains("3 removed"));
     assert!(!r.path().join("b.txt").exists());
+}
+
+#[test]
+fn a_folder_that_changed_after_the_compare_exits_1_and_writes_nothing() {
+    let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fs::write(l.path().join("a.txt"), b"a").unwrap();
+    for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+        fs::write(r.path().join(name), b"old").unwrap();
+    }
+    // The sync waits at the removal prompt. Meanwhile the To folder goes.
+    let mut child = bin()
+        .arg("sync")
+        .arg(l.path())
+        .arg(r.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = child.stdout.take().unwrap();
+    let mut seen = Vec::new();
+    let mut buf = [0u8; 256];
+    while !String::from_utf8_lossy(&seen).contains("Type yes to remove") {
+        let n = out.read(&mut buf).unwrap();
+        assert!(n > 0, "no prompt in:\n{}", String::from_utf8_lossy(&seen));
+        seen.extend_from_slice(&buf[..n]);
+    }
+    let moved = r.path().with_extension("moved");
+    fs::rename(r.path(), &moved).unwrap();
+    child.stdin.take().unwrap().write_all(b"yes\n").unwrap();
+    out.read_to_end(&mut seen).unwrap();
+    let done = child.wait_with_output().unwrap();
+    fs::rename(&moved, r.path()).unwrap();
+    assert_eq!(done.status.code(), Some(1));
+    assert!(
+        stderr(&done).contains("The To folder is now on a different drive. Compare again."),
+        "{}",
+        stderr(&done)
+    );
+    assert!(!String::from_utf8_lossy(&seen).contains("Done."));
+    let mut names: Vec<_> = fs::read_dir(r.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["a.txt", "b.txt", "c.txt", "d.txt"]);
+    assert_eq!(fs::read(r.path().join("a.txt")).unwrap(), b"old");
+}
+
+#[test]
+fn folder_changed_names_the_side() {
+    use filesync_cli::output::folder_changed_text;
+    use filesync_engine::Side;
+    assert_eq!(
+        folder_changed_text(Side::Left),
+        "The From folder is now on a different drive. Compare again."
+    );
+    assert_eq!(
+        folder_changed_text(Side::Right),
+        "The To folder is now on a different drive. Compare again."
+    );
 }
 
 #[test]

@@ -130,6 +130,14 @@ pub fn blocked_lines(c: &Compared, guards: &[Guard]) -> Vec<String> {
         .collect()
 }
 
+/// The error when a folder is not the one that was compared, or is gone.
+pub fn folder_changed_text(side: Side) -> String {
+    format!(
+        "The {} folder is now on a different drive. Compare again.",
+        if side == Side::Left { "From" } else { "To" }
+    )
+}
+
 /// The question asked before a large removal.
 pub fn removal_prompt(c: &Compared, side: Side, count: u64) -> String {
     format!(

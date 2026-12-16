@@ -7,7 +7,7 @@ use crate::exec::{self, Control, EventSink, ExecOptions, RunReport};
 use crate::fs::{Fs, RealFs};
 use crate::guards::{Guard, check_guards};
 use crate::log::write_log;
-use crate::model::{Mode, PerSide, Side};
+use crate::model::{Kind, Meta, Mode, PerSide, Side};
 use crate::paths::RelPath;
 use crate::plan::{Plan, PlanOptions, build_plan};
 use crate::platform::{self, FolderRef, Platform, Reachability, WAKE_TIMEOUT};
@@ -94,6 +94,11 @@ pub enum SyncError {
     /// The guards that need the user's confirmation.
     #[error("the sync needs confirmation")]
     NeedsConfirmation(Vec<Guard>),
+    /// `side`'s folder can't be found, or is no longer the one that was
+    /// compared: another drive has taken its drive letter, say. Nothing was
+    /// done; compare again.
+    #[error("the {side:?} folder is not the one that was compared")]
+    FolderChanged { side: Side },
 }
 
 pub struct Engine {
@@ -195,12 +200,17 @@ impl Engine {
         (summary, guards)
     }
 
-    /// Runs the sync. Before it starts, each side this mode writes gets its
-    /// expired restore run folders and leftover temporary files deleted (best
-    /// effort: a failure never stops the sync). The computer is kept awake
-    /// while it runs. Afterwards the pair state is stored (Update and Two-way
-    /// only) and the run log written; `report.log_path` stays `None` if the
-    /// log can't be written.
+    /// Runs the sync. First each folder must still resolve to the location
+    /// the compare identified, or the sync fails with
+    /// [`SyncError::FolderChanged`] before anything is written; then the
+    /// guard rails are checked. Before it starts, each side this mode writes
+    /// gets its expired restore run folders and leftover temporary files
+    /// deleted (best effort: a failure never stops the sync). The computer
+    /// is kept awake while it runs. While it runs, a folder that comes back
+    /// after a lost connection counts as back only if it is still the same
+    /// one (see [`SameFolders`]). Afterwards the pair state is stored (Update
+    /// and Two-way only) and the run log written; `report.log_path` stays
+    /// `None` if the log can't be written.
     pub fn sync(
         &self,
         c: &Compared,
@@ -210,6 +220,13 @@ impl Engine {
         control: &Control,
         sink: &dyn EventSink,
     ) -> Result<RunReport, SyncError> {
+        // The plan was made for the folders the compare identified. Another
+        // drive given the same letter must not get it.
+        for side in [Side::Left, Side::Right] {
+            if !still_there(&*self.platform, c.sides.get(side)) {
+                return Err(SyncError::FolderChanged { side });
+            }
+        }
         let (_, guards) = self.check(c, sel);
         let (blocking, to_confirm): (Vec<Guard>, Vec<Guard>) =
             guards.into_iter().partition(Guard::is_blocking);
@@ -236,7 +253,12 @@ impl Engine {
             RestoreBin::new(&roots.left, started),
             RestoreBin::new(&roots.right, started),
         );
-        let mut report = exec::execute(&plan, &roots, &*self.fs, &bins, opts, control, sink);
+        let fs = SameFolders {
+            fs: &*self.fs,
+            platform: &*self.platform,
+            sides: &c.sides,
+        };
+        let mut report = exec::execute(&plan, &roots, &fs, &bins, opts, control, sink);
         drop(awake);
         if c.mode != Mode::Mirror {
             let next = next_state(c.state.as_ref(), &c.comparison, sel, &plan, &report);
@@ -265,6 +287,69 @@ impl Engine {
             }
         }
         Err(io::ErrorKind::AlreadyExists.into())
+    }
+}
+
+/// Whether `folder.path` still resolves to the location the compare saw.
+fn still_there(platform: &dyn Platform, folder: &FolderRef) -> bool {
+    platform
+        .resolve(&folder.path)
+        .is_ok_and(|now| now.location.id() == folder.location.id())
+}
+
+/// The file system the executor gets during a sync. A sync folder counts as
+/// reachable only while it still resolves to the location the compare saw:
+/// after a lost connection, another volume reconnected at the same path
+/// reads as still lost, so the run waits instead of running the plan on it.
+/// The executor asks only on its failure and retry paths, so copies that go
+/// well pay nothing for this, and the check never waits for a sleeping NAS.
+/// Every other call is passed through unchanged.
+struct SameFolders<'a> {
+    fs: &'a dyn Fs,
+    platform: &'a dyn Platform,
+    sides: &'a PerSide<FolderRef>,
+}
+
+impl Fs for SameFolders<'_> {
+    fn stat(&self, p: &Path) -> io::Result<Option<(Kind, Meta)>> {
+        self.fs.stat(p)
+    }
+
+    fn copy_to_tmp(
+        &self,
+        src: &Path,
+        tmp: &Path,
+        on_bytes: &mut dyn FnMut(u64) -> bool,
+    ) -> io::Result<()> {
+        self.fs.copy_to_tmp(src, tmp, on_bytes)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.fs.rename(from, to)
+    }
+
+    fn create_dir_all(&self, p: &Path) -> io::Result<()> {
+        self.fs.create_dir_all(p)
+    }
+
+    fn remove_empty_dir(&self, p: &Path) -> io::Result<()> {
+        self.fs.remove_empty_dir(p)
+    }
+
+    fn remove_file(&self, p: &Path) -> io::Result<()> {
+        self.fs.remove_file(p)
+    }
+
+    fn set_attributes(&self, p: &Path, readonly: bool, hidden: bool) -> io::Result<()> {
+        self.fs.set_attributes(p, readonly, hidden)
+    }
+
+    fn reachable(&self, root: &Path) -> bool {
+        self.fs.reachable(root)
+            && [&self.sides.left, &self.sides.right]
+                .into_iter()
+                .filter(|f| f.path == root)
+                .all(|f| still_there(self.platform, f))
     }
 }
 

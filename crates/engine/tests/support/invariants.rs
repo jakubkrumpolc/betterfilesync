@@ -43,6 +43,15 @@ pub fn all_hashes(root: &Path) -> HashSet<blake3::Hash> {
         .collect()
 }
 
+/// Every file and folder under `root`, the engine's own included: each
+/// relative path, with a file's content hash.
+pub fn everything(root: &Path) -> BTreeMap<String, Option<blake3::Hash>> {
+    walk(root, false)
+        .into_iter()
+        .map(|(rel, path, is_dir)| (rel.as_str().to_string(), (!is_dir).then(|| hash(&path))))
+        .collect()
+}
+
 /// Both folders hold the same keys, and each file the same content. Keys at
 /// or under a `left_out` path are not compared.
 pub fn assert_mirrored(l: &Path, r: &Path, left_out: &[&str]) {

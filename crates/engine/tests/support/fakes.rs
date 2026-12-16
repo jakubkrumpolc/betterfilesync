@@ -1,5 +1,5 @@
-//! `Fs` wrappers that inject behaviour into the real filesystem, and a
-//! `Platform` wrapper that fakes free space.
+//! `Fs` wrappers that inject behaviour into the real filesystem, and
+//! `Platform` wrappers that fake free space or a swapped drive.
 
 use filesync_engine::fs::{Fs, RealFs};
 use filesync_engine::model::{Kind, Meta};
@@ -469,6 +469,73 @@ impl Fs for UnpluggedFs {
     fn reachable(&self, root: &Path) -> bool {
         let gone = self.gone.load(Ordering::SeqCst) && long_path(root) == self.root;
         !gone && self.inner.reachable(root)
+    }
+}
+
+/// `inner`, except that after [`SwapPlatform::swap`] the folder at that root
+/// resolves to another volume (or another server), as when a different
+/// drive takes the drive letter of the one that was compared.
+pub struct SwapPlatform {
+    inner: Arc<dyn Platform>,
+    impostor: Mutex<Option<PathBuf>>,
+    /// How many times the swapped folder was resolved after the swap.
+    impostor_checks: AtomicUsize,
+}
+
+impl SwapPlatform {
+    pub fn new(inner: Arc<dyn Platform>) -> SwapPlatform {
+        SwapPlatform {
+            inner,
+            impostor: Mutex::default(),
+            impostor_checks: AtomicUsize::new(0),
+        }
+    }
+
+    /// From now on, `root` is on a different device.
+    pub fn swap(&self, root: &Path) {
+        *self.impostor.lock().unwrap() = Some(long_path(root));
+    }
+
+    pub fn impostor_checks(&self) -> usize {
+        self.impostor_checks.load(Ordering::SeqCst)
+    }
+}
+
+impl Platform for SwapPlatform {
+    fn resolve(&self, path: &Path) -> io::Result<FolderRef> {
+        let mut f = self.inner.resolve(path)?;
+        let swapped = self.impostor.lock().unwrap().as_deref() == Some(&*long_path(path));
+        if swapped {
+            self.impostor_checks.fetch_add(1, Ordering::SeqCst);
+            f.location = match f.location {
+                Location::Volume { serial, rel } => Location::Volume {
+                    serial: !serial,
+                    rel,
+                },
+                Location::Network { server, share, rel } => Location::Network {
+                    server: format!("{server}-impostor"),
+                    share,
+                    rel,
+                },
+            };
+        }
+        Ok(f)
+    }
+
+    fn locate(&self, loc: &Location) -> Option<PathBuf> {
+        self.inner.locate(loc)
+    }
+
+    fn space(&self, path: &Path) -> io::Result<Space> {
+        self.inner.space(path)
+    }
+
+    fn devices(&self) -> Vec<Device> {
+        self.inner.devices()
+    }
+
+    fn keep_awake(&self) -> io::Result<AwakeGuard> {
+        self.inner.keep_awake()
     }
 }
 

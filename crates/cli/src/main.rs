@@ -3,7 +3,7 @@
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use filesync_cli::output::{
-    blocked_lines, closing_text, copy_speed_line, removal_prompt, summary_text,
+    blocked_lines, closing_text, copy_speed_line, folder_changed_text, removal_prompt, summary_text,
 };
 use filesync_cli::progress::ProgressSink;
 use filesync_engine::{
@@ -270,6 +270,9 @@ fn sync(
                     }
                 }
                 confirmed = true;
+            }
+            Err(SyncError::FolderChanged { side }) => {
+                return Err(Failure::error(folder_changed_text(side)));
             }
         }
     };
