@@ -80,9 +80,20 @@ pub(crate) fn fold(s: &str) -> String {
 
 /// NFC + lowercase form of a [`RelPath`]. Ordering is component by component
 /// (`/` sorts below every other character), so a folder's subtree is contiguous.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+///
+/// Serializes as its string. Deserializing folds the string the way
+/// [`RelPath::key`] does, so a key spelled any other way (`"Photos"`, or a
+/// row's `path`) still matches. Folding a key again changes nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(transparent)]
 pub struct Key(String);
+
+impl<'de> Deserialize<'de> for Key {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Key, D::Error> {
+        let s = String::deserialize(d)?;
+        Ok(RelPath::new(&s).key())
+    }
+}
 
 impl Key {
     pub fn as_str(&self) -> &str {
@@ -196,6 +207,33 @@ mod tests {
             key("a/b/c").ancestors().collect::<Vec<_>>(),
             [key("a/b"), key("a"), key("")]
         );
+    }
+    #[test]
+    fn deserialized_keys_are_folded() {
+        let k: Key = serde_json::from_str(r#""Photos""#).unwrap();
+        assert_eq!(k, key("photos"));
+        assert!(key("photos/x").is_within(&k));
+        let k: Key = serde_json::from_str(r#""\\Caf\u0065\u0301\\IMG.JPG\\""#).unwrap();
+        assert_eq!(k.as_str(), "caf\u{e9}/img.jpg");
+    }
+    #[test]
+    fn folding_is_idempotent() {
+        for s in [
+            "Photos/Caf\u{e9}.JPG",
+            "Cafe\u{301}/X",
+            "\u{130}stanbul",
+            "\u{3a3}\u{391}\u{3a3}/\u{1f48}\u{394}\u{3a5}\u{3a3}\u{3a3}\u{395}\u{38e}\u{3a3}",
+            "\u{1e9e}tra\u{df}e",
+            "\u{212b}ngstr\u{f6}m",
+            "\u{1c5}\u{1c4}",
+            "a/b c/\u{1f4f7} photo \u{1f389}.jpg",
+        ] {
+            let k = key(s);
+            let json = serde_json::to_string(&k).unwrap();
+            let back: Key = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, k, "{s:?}");
+            assert_eq!(RelPath::new(k.as_str()).key(), k, "{s:?}");
+        }
     }
     #[cfg(windows)]
     #[test]

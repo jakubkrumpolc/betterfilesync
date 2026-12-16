@@ -215,6 +215,28 @@ mod tests {
     }
 
     #[test]
+    fn a_selection_from_json_matches_whatever_the_spelling() {
+        // A row path typed or sent back by the interface leaves out the
+        // folder however it is spelled.
+        let c = compare(
+            Mode::Mirror,
+            tree(&[("photos/x", 1, 100), ("b", 1, 100)]),
+            tree(&[]),
+            None,
+        );
+        let sel: Selection = serde_json::from_str(
+            r#"{"leftOut":["Photos"],"optedIn":["B"],"resolutions":{"PHOTOS/X":"keepLeft"}}"#,
+        )
+        .unwrap();
+        assert!(sel.is_left_out(&key("photos/x")) && sel.is_opted_in(&key("b")));
+        assert!(sel.resolutions.contains_key(&key("photos/x")));
+        assert_eq!(
+            sel.effective_action(&c.items[&key("photos/x")]),
+            Action::Nothing
+        );
+    }
+
+    #[test]
     fn untouched_items_keep_their_compare_action() {
         let c = compare(Mode::Mirror, tree(&[("a", 1, 100)]), tree(&[]), None);
         assert_eq!(

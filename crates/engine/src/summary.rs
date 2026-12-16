@@ -268,6 +268,10 @@ pub fn summarize(cmp: &Comparison, sel: &Selection) -> Summary {
 #[serde(rename_all = "camelCase")]
 pub struct FolderRow {
     pub path: RelPath,
+    /// `path`'s key, to put in [`Selection::left_out`] as it is. For the
+    /// loose-files row it is the parent folder's key; leave those files out
+    /// with [`Selection::set_loose_files`].
+    pub key: Key,
     /// The row for the files sitting directly in `path`.
     pub loose_files: bool,
     pub new: u64,
@@ -282,6 +286,7 @@ pub struct FolderRow {
 impl FolderRow {
     fn new(path: RelPath, loose_files: bool) -> FolderRow {
         FolderRow {
+            key: path.key(),
             path,
             loose_files,
             new: 0,
@@ -387,6 +392,8 @@ pub struct ItemQuery {
 #[serde(rename_all = "camelCase")]
 pub struct ItemRow {
     pub path: RelPath,
+    /// The item's key, for [`Selection`]'s sets as it is.
+    pub key: Key,
     pub kind: Kind,
     pub category: Category,
     /// What will run once the selection is applied.
@@ -416,6 +423,7 @@ pub fn query_items(cmp: &Comparison, sel: &Selection, q: &ItemQuery) -> (Vec<Ite
         if total >= q.offset && page.len() < q.limit {
             page.push(ItemRow {
                 path: item.path.clone(),
+                key: key.clone(),
                 kind: item.left.or(item.right).map_or(Kind::Dir, |p| p.kind),
                 category: cat,
                 action: sel.effective_action(item),
@@ -712,6 +720,49 @@ mod tests {
                 .unwrap()
                 .left_out
         );
+    }
+
+    #[test]
+    fn rows_carry_their_key() {
+        let c = compare(
+            Mode::Mirror,
+            tree(&[("Photos/x", 1, 100), ("Top.txt", 1, 100)]),
+            tree(&[]),
+            None,
+        );
+        let rows = folder_rows(&c, &Selection::default(), &RelPath::root());
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.path.as_str(), r.key.clone()))
+                .collect::<Vec<_>>(),
+            [("Photos", key("photos")), ("", key(""))]
+        );
+        let q = ItemQuery {
+            categories: vec![],
+            search: String::new(),
+            offset: 0,
+            limit: 10,
+        };
+        let (items, _) = query_items(&c, &Selection::default(), &q);
+        assert_eq!(
+            items
+                .iter()
+                .map(|r| (r.path.as_str(), r.key.clone()))
+                .collect::<Vec<_>>(),
+            [
+                ("Photos", key("photos")),
+                ("Photos/x", key("photos/x")),
+                ("Top.txt", key("top.txt"))
+            ]
+        );
+        // The interface sends a row's key back as it got it.
+        let json = serde_json::to_value(&rows[0]).unwrap();
+        assert_eq!(json["key"], "photos");
+        let mut sel = Selection::default();
+        sel.left_out
+            .insert(serde_json::from_value(json["key"].clone()).unwrap());
+        assert!(sel.is_left_out(&key("photos/x")));
+        assert_eq!(serde_json::to_value(&items[2]).unwrap()["key"], "top.txt");
     }
 
     #[test]
