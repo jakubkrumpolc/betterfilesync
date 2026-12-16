@@ -26,6 +26,11 @@ fn stderr(out: &Output) -> String {
     String::from_utf8(out.stderr.clone()).unwrap()
 }
 
+/// The last line of `text`, after any progress line that `\r` overwrote.
+fn last_line(text: &str) -> &str {
+    text.trim_end().rsplit(['\r', '\n']).next().unwrap_or("")
+}
+
 /// Runs `cmd` with `input` on its standard input.
 fn run_with_input(mut cmd: Command, input: &str) -> Output {
     let mut child = cmd
@@ -420,6 +425,73 @@ fn two_way_conflict_follows_resolve() {
         .unwrap();
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(fs::read(r.path().join("a.txt")).unwrap(), b"left version");
+}
+
+#[test]
+fn resolve_on_an_item_that_is_no_conflict_exits_1_and_writes_nothing() {
+    // M10b: a flag the sync would ignore is an error, like a typo.
+    let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    for d in [l.path(), r.path()] {
+        fs::write(d.join("same.txt"), b"same").unwrap();
+    }
+    fs::write(l.path().join("new.txt"), b"new").unwrap();
+    fs::write(l.path().join("k"), b"file").unwrap();
+    fs::create_dir(r.path().join("k")).unwrap();
+    let sync = |mode: &str, resolve: &str| {
+        bin()
+            .args(["sync", "--yes", "--mode", mode, "--resolve", resolve])
+            .arg(l.path())
+            .arg(r.path())
+            .output()
+            .unwrap()
+    };
+    for (mode, resolve, message) in [
+        ("two-way", "same.txt=keep-left", "Not a conflict: same.txt"),
+        ("two-way", "NEW.TXT=keep-right", "Not a conflict: NEW.TXT"),
+        ("mirror", "new.txt=keep-both", "Not a conflict: new.txt"),
+        (
+            "two-way",
+            "k=keep-left",
+            "Can't resolve k: it is a file on one side and a folder on the other.",
+        ),
+    ] {
+        let out = sync(mode, resolve);
+        assert_eq!(out.status.code(), Some(1), "{resolve}");
+        assert_eq!(last_line(&stderr(&out)), message);
+        assert!(!r.path().join("new.txt").exists());
+    }
+    assert!(r.path().join("k").is_dir());
+}
+
+#[test]
+fn copy_deleted_on_an_item_not_deleted_exits_1_and_writes_nothing() {
+    let data = tempfile::tempdir().unwrap();
+    let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fs::write(l.path().join("a.txt"), b"a").unwrap();
+    let run = |verb: &str, mode: &str, extra: &[&str]| {
+        bin_in(data.path())
+            .args([verb, "--mode", mode])
+            .args(extra)
+            .arg(l.path())
+            .arg(r.path())
+            .output()
+            .unwrap()
+    };
+    let shown = stdout(&run("compare", "update", &[]));
+    let device = shown
+        .lines()
+        .find_map(|l| l.strip_prefix("To: "))
+        .and_then(|l| l.split("  ").next())
+        .unwrap_or_else(|| panic!("no To line in:\n{shown}"));
+    for mode in ["update", "two-way", "mirror"] {
+        let out = run("sync", mode, &["--yes", "--copy-deleted", "a.txt"]);
+        assert_eq!(out.status.code(), Some(1), "{mode}");
+        assert_eq!(
+            last_line(&stderr(&out)),
+            format!("Not deleted on {device}: a.txt")
+        );
+        assert!(!r.path().join("a.txt").exists());
+    }
 }
 
 #[test]

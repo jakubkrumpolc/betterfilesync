@@ -138,6 +138,22 @@ pub fn folder_changed_text(side: Side) -> String {
     )
 }
 
+/// The error for `--copy-deleted <rel>` when `rel` was not deleted on the To side.
+pub fn not_deleted_text(c: &Compared, rel: &str) -> String {
+    format!("Not deleted on {}: {rel}", device_name(c, Side::Right))
+}
+
+/// The error for `--resolve <rel>=…` when `rel` is no conflict.
+pub fn not_a_conflict_text(rel: &str) -> String {
+    format!("Not a conflict: {rel}")
+}
+
+/// The error for `--resolve <rel>=…` when `rel` is a file on one side and a
+/// folder on the other, a conflict the sync always leaves alone.
+pub fn kind_mismatch_text(rel: &str) -> String {
+    format!("Can't resolve {rel}: it is a file on one side and a folder on the other.")
+}
+
 /// The question asked before a large removal.
 pub fn removal_prompt(c: &Compared, side: Side, count: u64) -> String {
     format!(

@@ -3,12 +3,13 @@
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use filesync_cli::output::{
-    blocked_lines, closing_text, copy_speed_line, folder_changed_text, removal_prompt, summary_text,
+    blocked_lines, closing_text, copy_speed_line, folder_changed_text, kind_mismatch_text,
+    not_a_conflict_text, not_deleted_text, removal_prompt, summary_text,
 };
 use filesync_cli::progress::ProgressSink;
 use filesync_engine::{
-    CompareError, CompareRequest, Compared, Control, Engine, ExecOptions, Guard, Mode, RelPath,
-    Resolution, RunEnd, ScanProgress, Selection, Side, SyncError,
+    CompareError, CompareRequest, Compared, ConflictKind, Control, Engine, ExecOptions, Guard,
+    Mode, Note, RelPath, Resolution, RunEnd, ScanProgress, Selection, Side, SyncError,
 };
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -210,23 +211,36 @@ fn compare(
         },
     })?;
 
-    let key_of = |rel: &str| {
+    let item_of = |rel: &str| {
         let key = RelPath::new(rel).key();
-        if compared.comparison.items.contains_key(&key) {
-            Ok(key)
-        } else {
-            Err(Failure::error(format!("Not in the compare: {rel}")))
+        match compared.comparison.items.get(&key) {
+            Some(item) => Ok((key, item)),
+            None => Err(Failure::error(format!("Not in the compare: {rel}"))),
         }
     };
     let mut sel = Selection::default();
     for rel in &args.leave_out {
-        sel.left_out.insert(key_of(rel)?);
+        sel.left_out.insert(item_of(rel)?.0);
     }
+    // A flag the sync would ignore is an error too: only a file deleted on
+    // the To side can be copied back, and only a conflict can be resolved.
     for rel in copy_deleted {
-        sel.opted_in.insert(key_of(rel)?);
+        let (key, item) = item_of(rel)?;
+        if item.note != Some(Note::DeletedOnRight) {
+            return Err(Failure::error(not_deleted_text(&compared, rel)));
+        }
+        sel.opted_in.insert(key);
     }
     for (rel, resolution) in resolve {
-        sel.resolutions.insert(key_of(rel)?, *resolution);
+        let (key, item) = item_of(rel)?;
+        match item.note {
+            Some(Note::Conflict(ConflictKind::KindMismatch)) => {
+                return Err(Failure::error(kind_mismatch_text(rel)));
+            }
+            Some(Note::Conflict(_)) => {}
+            _ => return Err(Failure::error(not_a_conflict_text(rel))),
+        }
+        sel.resolutions.insert(key, *resolution);
     }
     Ok((compared, sel))
 }
