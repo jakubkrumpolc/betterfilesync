@@ -1,0 +1,51 @@
+# Manual pass: FileSync engine on real devices
+
+Status: local NTFS pre-checks done. The device runs wait for the owner.
+
+## Owner's devices
+
+| Device | Model | File system / share path |
+|---|---|---|
+| External SSD | (to fill in with the owner) | (to fill in with the owner; exFAT preferred, to cover 2-second times) |
+| NAS | (to fill in with the owner) | (to fill in with the owner; share path as `\\server\share`, and the mapped drive letter) |
+
+## Setup
+
+1. Build the CLI: `cargo build --release -p filesync-cli`. The binary is `target\release\filesync.exe`.
+2. On each of the PC, the SSD and the NAS, make a new folder named `FileSync-test`. Put about 2 GB of copied sample files in the PC one (photos, documents, a few large files, some nested folders). Never use the owner's real folders.
+3. Set `FILESYNC_DATA_DIR` to a scratch folder, so test state stays out of `%LOCALAPPDATA%`.
+4. Record each result in the table below as pass or fail, with what was seen.
+
+## CLI wording to expect
+
+- Summary: `New: n (size)`, `Changed: n (size)`, `Remove: n (size)`, `Same: n`, and `Conflicts: n` in Two-way.
+- `Info: 1 file deleted on <device> since last time won't be copied again.` (singular for 1, plural otherwise). It appears only in Update mode.
+- `Warning: 1 conflict will be left alone: <path>`.
+- Closing block of `sync`: `Done. <n> copied, <n> replaced, <n> removed (restorable for 30 days).`, then `Copied <size> in <s> s (<size>/s).` when bytes were copied, then `Skipped:` lines, then `Log: <path>`.
+- Connection events go to stderr: `Connection to <device> is back.` after the loss line.
+- Exit codes: 0 done, 1 error or finished with problems, 2 blocked by a guard, 3 cancelled or confirmation declined.
+
+## Checks
+
+| # | Check | Expected | Result | Notes |
+|---|---|---|---|---|
+| 1 | Mirror PC -> SSD, then `compare` again | Second compare: New 0, Changed 0, Remove 0, even on exFAT | Device: pending (owner). Pre-check on local NTFS: pass | Mirror copied 6 files (3.0 MB). The second `compare` printed `New: 0 (0 B)`, `Changed: 0 (0 B)`, `Remove: 0 (0 B)`, `Same: 6`, exit 0. |
+| 2 | Edit and delete files on the PC, Mirror again | Old versions under `E:\FileSync-test\.filesync-restore\<run>\`, with the folder hidden | Device: pending (owner). Pre-check on local NTFS: pass | Edited `docs/f1.txt`, deleted `docs/f2.txt`, mirrored: `Done. 0 copied, 1 replaced, 1 removed`. Both old versions were under `R\.filesync-restore\2026-12-16 08-53-54\docs\`. `(Get-Item -Force ...).Attributes` gave `Hidden, Directory`; `attrib` showed `H`. |
+| 3 | Unplug the SSD during a large Mirror, then plug it back in | "Lost connection to ..." appears, the sync continues by itself and the result is correct; no `.filesync-tmp` files remain after the next sync | pending (owner) | Needs the SSD and hands. |
+| 4 | Mirror PC -> NAS by `\\server\share` and by the mapped letter; run `FILESYNC_TEST_MAPPED=Z:\FileSync-test cargo test -p filesync-engine --test platform -- --ignored` | Both work; the mapped test passes; comparing the mapped and UNC forms of one folder is refused as overlapping (`The folders overlap: one is inside the other.`, exit 1) | pending (owner) | Needs the NAS. |
+| 5 | Leave the NAS until its disks sleep, then `compare` | Waits and succeeds within about 60 s | pending (owner) | Needs the NAS. |
+| 6 | Unplug the network cable during a sync to the NAS, then reconnect | Pauses, then continues to a correct result | pending (owner) | Needs the NAS and a cable. |
+| 7 | Update PC -> NAS, delete a file on the NAS, Update again | Not copied back; `Info: 1 file deleted on <device> since last time won't be copied again.`; `--copy-deleted <path>` brings it back | Device: pending (owner). Pre-check on local NTFS: pass | Update copied 3 files. After deleting `u2.txt` on the right, the next Update printed `Info: 1 file deleted on This PC since last time won't be copied again.`, `Same: 2`, and the right still had only `u1.txt`, `u3.txt`. `compare` printed the same Info line. `sync --copy-deleted u2.txt` copied 1 file and `u2.txt` was back. Both sides were local, so the Info line names `This PC` for the right side. |
+| 8 | Two-way PC <-> NAS: edit different files on each side, then the same file on both | The edits cross over; the shared file is reported as a conflict and left alone; `--resolve <file>=keep-both` gives `name (from <device>).ext` on both sides | Device: pending (owner). Pre-check on local NTFS: pass | After an initial Two-way, edited `a.txt` on the left and `b.txt` on the right: `Changed: 2`, both crossed over. Then edited `shared.txt` on both: `Conflicts: 1`, `Warning: 1 conflict will be left alone: shared.txt`, `0 copied, 0 replaced`, both files unchanged. With `--resolve shared.txt=keep-both`: `Done. 2 copied`, and both sides held `shared.txt` (left's text) and `shared (from This PC).txt` (right's text). Both sides were local, so the suffix names `This PC`; on real devices it should name the other device. |
+| 9 | Copy one 5 GB file to the NAS over wired gigabit | At least 90 MB/s, read from the `Copied <size> in <s> s (<size>/s).` line | pending (owner) | Needs the NAS. Local sample only: `Copied 3.0 MB in 0.0 s (145.3 MB/s).` (too small to mean anything). |
+| 10 | A folder with a path over 260 characters and emoji names | Copied, then removed into the restore folder, without errors | Device: pending (owner). Pre-check on local NTFS: pass | Built `deep\` plus six 47-character folders plus `🌴 holiday 🎉\`, holding `📷 photo 🎉.jpg` and `ñandú ★.txt`; the full file path was 436 characters. Mirror copied 3 files, exit 0. After deleting `deep` on the left and mirroring again, the right had no `deep` folder and both files were under `R\.filesync-restore\2026-12-16 08-54-40\deep\...\🌴 holiday 🎉\`. No errors, exit 0. |
+
+## Observations from the pre-checks
+
+- The removal warning counts files (`2 files will be removed`), while the closing line counts every item, folders included (`10 removed`). Not a bug in the engine, but the two numbers differ for folder removals.
+- Both pre-check sides are on this PC, so both device names are `This PC`. The device runs will show whether the names read well when they differ.
+
+## Performance (release, this PC)
+
+- Scan of 100,000 files: 2.1 s (limit 10 s).
+- Compare plus summarize of 1,000,000 files: 3.2 s plus 0.3 s, peak 582 MiB including the test's own inputs (limit 1 GiB).
