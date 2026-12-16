@@ -304,6 +304,20 @@ fn space_of(path: &Path) -> io::Result<Space> {
     Ok(Space { free, total })
 }
 
+/// `plain`'s path below its volume's `root`, with `/` between names. A path
+/// the root doesn't contain is an error, which `resolve` reports as
+/// unreachable: an empty `rel` would stand for the whole volume.
+fn rel_under(plain: &Path, root: &Path) -> io::Result<String> {
+    let rel = plain.strip_prefix(root).map_err(|_| {
+        io::Error::other(format!(
+            "{} is not on the volume at {}",
+            plain.display(),
+            root.display()
+        ))
+    })?;
+    Ok(rel.to_string_lossy().replace('\\', "/"))
+}
+
 /// Removes `\\?\` and turns `\\?\UNC\` back into `\\`.
 fn strip_verbatim(p: &Path) -> PathBuf {
     let s = p.to_string_lossy();
@@ -334,10 +348,7 @@ impl Platform for WindowsPlatform {
         }
         let root = volume_root(&plain)?;
         let info = volume_info(&root)?;
-        let rel = plain
-            .strip_prefix(&root)
-            .map(|r| r.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_default();
+        let rel = rel_under(&plain, &root)?;
         Ok(FolderRef {
             path: abs,
             device: local_device_info(&root, &info.label),
@@ -437,5 +448,25 @@ impl Platform for WindowsPlatform {
         Ok(AwakeGuard {
             _request: Box::new(request),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_outside_its_volume_root_is_an_error() {
+        // Task 12 minor (2): an empty `rel` would stand for the whole volume.
+        let rel = |p: &str, root: &str| rel_under(Path::new(p), Path::new(root));
+        assert_eq!(rel(r"C:\Users\x\Photos", r"C:\").unwrap(), "Users/x/Photos");
+        assert_eq!(rel(r"C:\", r"C:\").unwrap(), "");
+        assert_eq!(
+            rel(r"C:\mnt\disk\Photos", r"C:\mnt\disk\").unwrap(),
+            "Photos"
+        );
+        assert!(rel(r"D:\Photos", r"C:\").is_err());
+        assert!(rel(r"C:\mnt\other\Photos", r"C:\mnt\disk\").is_err());
+        assert!(rel(r"Volume{0b1c}\Photos", r"C:\mnt\disk\").is_err());
     }
 }

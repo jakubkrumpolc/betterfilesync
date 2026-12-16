@@ -21,8 +21,9 @@ Status: local NTFS pre-checks done. The device runs wait for the owner.
 - Summary: `New: n (size)`, `Changed: n (size)`, `Remove: n (size)`, `Same: n`, and `Conflicts: n` in Two-way.
 - `Info: 1 file deleted on <device> since last time won't be copied again.` (singular for 1, plural otherwise). It appears only in Update mode.
 - `Warning: 1 conflict will be left alone: <path>`.
-- Closing block of `sync`: `Done. <n> copied, <n> replaced, <n> removed (restorable for 30 days).`, then `Copied <size> in <s> s (<size>/s).` when bytes were copied, then `Skipped:` lines, then `Log: <path>`.
-- Connection events go to stderr: `Connection to <device> is back.` after the loss line.
+- Closing block of `sync`: `Done. <n> copied, <n> replaced, <n> removed (restorable for 30 days).` (removed counts files only), then `Copied <size> in <s> s (<size>/s).` when bytes were copied, then `Skipped:` lines, then `Warning: couldn't save this sync's record: <error>. The next compare may show changes that were already synced.` if the record could not be saved, then `Log: <path>`.
+- Connection events go to stderr: `Lost connection to <device>. Waiting for it to come back…` when a side drops, then `Connection to <device> is back.` when it returns.
+- Errors on stderr, exit 1, before anything is written: `Not in the compare: <path>`, `Not deleted on <device>: <path>` (`--copy-deleted`), `Not a conflict: <path>` or `Can't resolve <path>: it is a file on one side and a folder on the other.` (`--resolve`), and `The From|To folder is now on a different drive. Compare again.` when a folder changed between the compare and the sync.
 - Exit codes: 0 done, 1 error or finished with problems, 2 blocked by a guard, 3 cancelled or confirmation declined.
 
 ## Checks
@@ -32,7 +33,7 @@ Status: local NTFS pre-checks done. The device runs wait for the owner.
 | 1 | Mirror PC -> SSD, then `compare` again | Second compare: New 0, Changed 0, Remove 0, even on exFAT | Device: pending (owner). Pre-check on local NTFS: pass | Mirror copied 6 files (3.0 MB). The second `compare` printed `New: 0 (0 B)`, `Changed: 0 (0 B)`, `Remove: 0 (0 B)`, `Same: 6`, exit 0. |
 | 2 | Edit and delete files on the PC, Mirror again | Old versions under `E:\FileSync-test\.filesync-restore\<run>\`, with the folder hidden | Device: pending (owner). Pre-check on local NTFS: pass | Edited `docs/f1.txt`, deleted `docs/f2.txt`, mirrored: `Done. 0 copied, 1 replaced, 1 removed`. Both old versions were under `R\.filesync-restore\2026-12-16 08-53-54\docs\`. `(Get-Item -Force ...).Attributes` gave `Hidden, Directory`; `attrib` showed `H`. |
 | 3 | Unplug the SSD during a large Mirror, then plug it back in | "Lost connection to ..." appears, the sync continues by itself and the result is correct; no `.filesync-tmp` files remain after the next sync | pending (owner) | Needs the SSD and hands. |
-| 4 | Mirror PC -> NAS by `\\server\share` and by the mapped letter; run `FILESYNC_TEST_MAPPED=Z:\FileSync-test cargo test -p filesync-engine --test platform -- --ignored` | Both work; the mapped test passes; comparing the mapped and UNC forms of one folder is refused as overlapping (`The folders overlap: one is inside the other.`, exit 1) | pending (owner) | Needs the NAS. |
+| 4 | Mirror PC -> NAS by `\\server\share` and by the mapped letter, then `compare` again; run `FILESYNC_TEST_MAPPED=Z:\FileSync-test cargo test -p filesync-engine --test platform -- --ignored` | Both work; the second `compare` prints New 0, Changed 0, Remove 0, which shows modification times survive on the real SMB server; the mapped test passes; comparing the mapped and UNC forms of one folder is refused as overlapping (`The folders overlap: one is inside the other.`, exit 1) | pending (owner) | Needs the NAS. |
 | 5 | Leave the NAS until its disks sleep, then `compare` | Waits and succeeds within about 60 s | pending (owner) | Needs the NAS. |
 | 6 | Unplug the network cable during a sync to the NAS, then reconnect | Pauses, then continues to a correct result | pending (owner) | Needs the NAS and a cable. |
 | 7 | Update PC -> NAS, delete a file on the NAS, Update again | Not copied back; `Info: 1 file deleted on <device> since last time won't be copied again.`; `--copy-deleted <path>` brings it back | Device: pending (owner). Pre-check on local NTFS: pass | Update copied 3 files. After deleting `u2.txt` on the right, the next Update printed `Info: 1 file deleted on This PC since last time won't be copied again.`, `Same: 2`, and the right still had only `u1.txt`, `u3.txt`. `compare` printed the same Info line. `sync --copy-deleted u2.txt` copied 1 file and `u2.txt` was back. Both sides were local, so the Info line names `This PC` for the right side. |
@@ -42,7 +43,7 @@ Status: local NTFS pre-checks done. The device runs wait for the owner.
 
 ## Observations from the pre-checks
 
-- The removal warning counts files (`2 files will be removed`), while the closing line counts every item, folders included (`10 removed`). Not a bug in the engine, but the two numbers differ for folder removals.
+- The removal warning counts files (`2 files will be removed`), while the closing line counted every item, folders included (`10 removed`). Fixed in the final fix wave: the closing line now counts files only, so the two numbers agree.
 - Both pre-check sides are on this PC, so both device names are `This PC`. The device runs will show whether the names read well when they differ.
 
 ## Performance (release, this PC)
