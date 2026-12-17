@@ -19,7 +19,9 @@ pub(crate) mod testutil;
 
 // The facade and the types its callers work with.
 pub use compare::{Action, Comparison, ConflictKind, Item, Note, Way};
-pub use engine::{CompareError, CompareRequest, Compared, Engine, ScanProgress, SyncError};
+pub use engine::{
+    CompareError, CompareRequest, Compared, Engine, ScanProgress, SyncError, wait_until_reachable,
+};
 pub use exec::{
     Control, DoneCounts, Event, EventSink, ExecOptions, NullSink, OpOutcome, Problem, RunEnd,
     RunReport,

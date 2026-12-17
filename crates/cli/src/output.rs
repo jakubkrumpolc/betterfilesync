@@ -130,11 +130,24 @@ pub fn blocked_lines(c: &Compared, guards: &[Guard]) -> Vec<String> {
         .collect()
 }
 
-/// The error when a folder is not the one that was compared, or is gone.
+/// `From` for the left folder, `To` for the right one.
+fn folder_label(side: Side) -> &'static str {
+    if side == Side::Left { "From" } else { "To" }
+}
+
+/// The error when a folder is not the one that was compared.
 pub fn folder_changed_text(side: Side) -> String {
     format!(
         "The {} folder is now on a different drive. Compare again.",
-        if side == Side::Left { "From" } else { "To" }
+        folder_label(side)
+    )
+}
+
+/// The error when a folder that was compared can't be found any more.
+pub fn folder_gone_text(side: Side) -> String {
+    format!(
+        "The {} folder can't be found. Reconnect it and compare again.",
+        folder_label(side)
     )
 }
 

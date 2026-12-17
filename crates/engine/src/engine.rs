@@ -94,9 +94,14 @@ pub enum SyncError {
     /// The guards that need the user's confirmation.
     #[error("the sync needs confirmation")]
     NeedsConfirmation(Vec<Guard>),
-    /// `side`'s folder can't be found, or is no longer the one that was
-    /// compared: another drive has taken its drive letter, say. Nothing was
-    /// done; compare again.
+    /// `side`'s folder can't be found: it was deleted, or its drive is
+    /// unplugged. Nothing was done; reconnect it and compare again. Run
+    /// [`wait_until_reachable`] first, so a NAS that is still waking up is
+    /// not reported as gone.
+    #[error("the {side:?} folder can't be found")]
+    FolderGone { side: Side },
+    /// `side`'s folder is no longer the one that was compared: another drive
+    /// has taken its drive letter, say. Nothing was done; compare again.
     #[error("the {side:?} folder is not the one that was compared")]
     FolderChanged { side: Side },
 }
@@ -201,16 +206,20 @@ impl Engine {
     }
 
     /// Runs the sync. First each folder must still resolve to the location
-    /// the compare identified, or the sync fails with
-    /// [`SyncError::FolderChanged`] before anything is written; then the
-    /// guard rails are checked. Before it starts, each side this mode writes
-    /// gets its expired restore run folders and leftover temporary files
-    /// deleted (best effort: a failure never stops the sync). The computer
-    /// is kept awake while it runs. While it runs, a folder that comes back
-    /// after a lost connection counts as back only if it is still the same
-    /// one (see [`SameFolders`]). Afterwards the pair state is stored (Update
-    /// and Two-way only) and the run log written; `report.log_path` stays
-    /// `None` if the log can't be written.
+    /// the compare identified, the left one first, before anything is
+    /// written: one that can't be found fails the sync with
+    /// [`SyncError::FolderGone`], and one that is now somewhere else with
+    /// [`SyncError::FolderChanged`]. This does not wait for a NAS to wake, so
+    /// call [`wait_until_reachable`] first. Then the guard rails are checked.
+    /// Before it starts, each side this mode writes gets its expired restore
+    /// run folders and leftover temporary files deleted (best effort: a
+    /// failure never stops the sync). The computer is kept awake while it
+    /// runs. While it runs, a folder counts as reachable only if it is still
+    /// the same one (see [`SameFolders`]), so a drive swapped during a lost
+    /// connection or a pause is waited out like a lost connection.
+    /// Afterwards the pair state is stored (Update and Two-way only) and the
+    /// run log written; `report.log_path` stays `None` if the log can't be
+    /// written.
     pub fn sync(
         &self,
         c: &Compared,
@@ -223,8 +232,13 @@ impl Engine {
         // The plan was made for the folders the compare identified. Another
         // drive given the same letter must not get it.
         for side in [Side::Left, Side::Right] {
-            if !still_there(&*self.platform, c.sides.get(side)) {
-                return Err(SyncError::FolderChanged { side });
+            let compared = c.sides.get(side);
+            match self.platform.resolve(&compared.path) {
+                Err(_) => return Err(SyncError::FolderGone { side }),
+                Ok(now) if now.location.id() != compared.location.id() => {
+                    return Err(SyncError::FolderChanged { side });
+                }
+                Ok(_) => {}
             }
         }
         let (_, guards) = self.check(c, sel);
@@ -309,11 +323,11 @@ fn still_there(platform: &dyn Platform, folder: &FolderRef) -> bool {
 
 /// The file system the executor gets during a sync. A sync folder counts as
 /// reachable only while it still resolves to the location the compare saw:
-/// after a lost connection, another volume reconnected at the same path
-/// reads as still lost, so the run waits instead of running the plan on it.
-/// The executor asks only on its failure and retry paths, so copies that go
-/// well pay nothing for this, and the check never waits for a sleeping NAS.
-/// Every other call is passed through unchanged.
+/// after a lost connection or a pause, another volume at the same path reads
+/// as lost, so the run waits instead of running the plan on it. The executor
+/// asks only on its failure and retry paths and when a wait ends, so copies
+/// that go well pay nothing for this, and the check never waits for a
+/// sleeping NAS. Every other call is passed through unchanged.
 struct SameFolders<'a> {
     fs: &'a dyn Fs,
     platform: &'a dyn Platform,
@@ -371,10 +385,15 @@ fn written_sides(mode: Mode) -> &'static [Side] {
     }
 }
 
-/// Probes both folders at the same time. The probes run on detached threads,
+/// Waits for both folders to answer, up to [`WAKE_TIMEOUT`], so a NAS can
+/// wake. [`Engine::compare`] calls it; call it before [`Engine::sync`] too,
+/// which does not wait. The probes run at the same time on detached threads,
 /// so a cancel returns at once even while a NAS is still waking. When both
 /// fail, the left one is reported.
-fn wait_until_reachable(paths: &PerSide<PathBuf>, cancel: &AtomicBool) -> Result<(), CompareError> {
+pub fn wait_until_reachable(
+    paths: &PerSide<PathBuf>,
+    cancel: &AtomicBool,
+) -> Result<(), CompareError> {
     let (tx, rx) = mpsc::channel();
     for side in [Side::Left, Side::Right] {
         let (tx, path) = (tx.clone(), paths.get(side).clone());

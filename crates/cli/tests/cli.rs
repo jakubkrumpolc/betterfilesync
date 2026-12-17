@@ -333,7 +333,7 @@ fn large_removal_needs_typed_yes() {
 }
 
 #[test]
-fn a_folder_that_changed_after_the_compare_exits_1_and_writes_nothing() {
+fn a_folder_gone_after_the_compare_exits_1_and_writes_nothing() {
     let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     fs::write(l.path().join("a.txt"), b"a").unwrap();
     for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
@@ -365,7 +365,7 @@ fn a_folder_that_changed_after_the_compare_exits_1_and_writes_nothing() {
     fs::rename(&moved, r.path()).unwrap();
     assert_eq!(done.status.code(), Some(1));
     assert!(
-        stderr(&done).contains("The To folder is now on a different drive. Compare again."),
+        stderr(&done).contains("The To folder can't be found. Reconnect it and compare again."),
         "{}",
         stderr(&done)
     );
@@ -390,6 +390,20 @@ fn folder_changed_names_the_side() {
     assert_eq!(
         folder_changed_text(Side::Right),
         "The To folder is now on a different drive. Compare again."
+    );
+}
+
+#[test]
+fn folder_gone_names_the_side() {
+    use filesync_cli::output::folder_gone_text;
+    use filesync_engine::Side;
+    assert_eq!(
+        folder_gone_text(Side::Left),
+        "The From folder can't be found. Reconnect it and compare again."
+    );
+    assert_eq!(
+        folder_gone_text(Side::Right),
+        "The To folder can't be found. Reconnect it and compare again."
     );
 }
 

@@ -120,18 +120,23 @@ pub enum Event {
         op: usize,
         outcome: OpOutcome,
     },
-    /// An op failed and `side`'s folder is unreachable. Every worker waits
-    /// until `ConnectionBack`. Sent once per loss, not once per worker.
+    /// `side`'s folder is unreachable: an op failed and found it so, or the
+    /// check after a wait did. Every worker waits until `ConnectionBack`.
+    /// Sent once per loss, not once per worker.
     ConnectionLost {
         side: Side,
     },
-    /// The folder is reachable again; the ops that failed run again.
+    /// The folder is reachable again. Both folders are checked again before
+    /// any op runs; one that can't be reached gets its own `ConnectionLost`.
+    /// Then the ops that failed run again.
     ConnectionBack {
         side: Side,
     },
     /// Sent once when a worker first sees the pause; the others wait silently.
     Paused,
-    /// Sent once when a worker first sees the resume.
+    /// Sent once when a worker first sees the resume. Both folders are
+    /// checked before any op runs again, since a drive may have been swapped
+    /// during the pause; one that can't be reached gets `ConnectionLost`.
     Resumed,
     Finished {
         end: RunEnd,
@@ -319,6 +324,12 @@ fn problems(plan: &Plan, outcomes: &[OpOutcome]) -> Vec<Problem> {
 /// at once on [`Control::retry_now`]. When it is back, the op runs again from
 /// the start, with a new temporary name. A copy that an earlier attempt
 /// already put in place only gets its attributes set (ruling R12).
+///
+/// Whenever a wait ends, with `Resumed` or `ConnectionBack`, the worker that
+/// ends it checks that both folders are reachable, the right one first,
+/// before any op runs again; the others wait. A folder that isn't is waited
+/// for in the same way. So when `fs` reports a swapped drive as unreachable,
+/// as the engine's does, a drive swapped during a pause is never written to.
 pub fn execute(
     plan: &Plan,
     roots: &PerSide<PathBuf>,
@@ -454,8 +465,12 @@ struct GateState {
     paused: bool,
     /// The side whose connection is lost, while one worker waits for it.
     lost: Option<Side>,
-    /// A worker is checking whether its op's folders are reachable.
+    /// A worker is checking whether folders are reachable: its op's, after
+    /// the op failed, or both, after a wait ended.
     checking: bool,
+    /// A wait ended, and both folders must be found reachable before any op
+    /// runs again (see [`Ctx::check_folders`]). Every worker holds until then.
+    recheck: bool,
     /// How many times a lost connection came back.
     reconnects: u64,
     /// Why the run stops early, once it does.
@@ -513,8 +528,11 @@ impl Ctx<'_> {
         self.gate.changed.notify_all();
     }
 
-    /// Waits while the run is paused or the connection is lost, and sends
-    /// `Paused` or `Resumed` when this worker is the first to see the change.
+    /// Waits while the run is paused, a connection is lost, or the folders
+    /// are checked after a wait, and sends `Paused` or `Resumed` when this
+    /// worker is the first to see the change. The worker that sends `Resumed`
+    /// checks the folders itself, unless another worker is already checking
+    /// or waiting for one; then the first worker free to do it does it.
     /// False once the run is stopping.
     fn hold(&self) -> bool {
         let mut state = self.gate.lock();
@@ -525,14 +543,25 @@ impl Ctx<'_> {
             let paused = self.control.is_paused();
             if paused != state.paused {
                 state.paused = paused;
-                self.sink.emit(if paused {
-                    Event::Paused
+                if paused {
+                    self.sink.emit(Event::Paused);
                 } else {
-                    Event::Resumed
-                });
+                    // A drive may have been swapped during the pause.
+                    state.recheck = true;
+                    self.sink.emit(Event::Resumed);
+                }
             }
             if !paused && state.lost.is_none() {
-                return true;
+                if !state.recheck {
+                    return true;
+                }
+                if !state.checking {
+                    state = match self.check_folders(state) {
+                        Some(state) => state,
+                        None => return false,
+                    };
+                    continue;
+                }
             }
             state = self.gate.wait(state, TICK);
         }
@@ -674,10 +703,11 @@ impl Ctx<'_> {
     /// when the op's folders are reachable, so the error is the op's own, or
     /// when the run is stopping.
     ///
-    /// The worker that finds a folder unreachable sends `ConnectionLost` and
-    /// checks again until it is back; the others wait for it. `unreachable`
-    /// is a side the op already found unreachable (ruling R13), so it is
-    /// not checked twice.
+    /// The worker that finds a folder unreachable waits for it (see
+    /// [`Ctx::wait_for_connection`]) and then checks both folders (see
+    /// [`Ctx::check_folders`]); the others wait for it. `unreachable` is a
+    /// side the op already found unreachable (ruling R13), so it is not
+    /// checked twice.
     fn reconnected(&self, op: &Op, reconnects: u64, unreachable: Option<Side>) -> bool {
         let mut state = self.gate.lock();
         loop {
@@ -695,35 +725,66 @@ impl Ctx<'_> {
         let side = match unreachable {
             Some(side) => side,
             None => {
-                state.checking = true;
-                drop(state);
-                let target = op.kind.target_side();
                 let source = match op.kind {
                     OpKind::Copy { from, .. } => Some(from),
                     _ => None,
                 };
-                let lost = std::iter::once(target)
-                    .chain(source)
-                    .find(|&side| !self.fs.reachable(self.roots.get(side)));
-                state = self.gate.lock();
-                state.checking = false;
-                self.gate.changed.notify_all();
+                let sides = std::iter::once(op.kind.target_side()).chain(source);
+                let lost;
+                (state, lost) = self.find_unreachable(state, sides);
                 match lost {
                     Some(side) => side,
                     None => return false,
                 }
             }
         };
+        self.wait_for_connection(state, side)
+            .and_then(|state| self.check_folders(state))
+            .is_some()
+    }
+
+    /// The first of `sides` whose folder can't be reached. Sets `checking`
+    /// while it looks, without holding the gate's lock: a folder that has
+    /// gone can take long to answer. Called while no other worker checks.
+    fn find_unreachable<'s>(
+        &'s self,
+        mut state: MutexGuard<'s, GateState>,
+        sides: impl IntoIterator<Item = Side>,
+    ) -> (MutexGuard<'s, GateState>, Option<Side>) {
+        state.checking = true;
+        drop(state);
+        let lost = sides
+            .into_iter()
+            .find(|&side| !self.fs.reachable(self.roots.get(side)));
+        let mut state = self.gate.lock();
+        state.checking = false;
+        self.gate.changed.notify_all();
+        (state, lost)
+    }
+
+    /// Waits out a lost connection to `side`'s folder, which this worker
+    /// found unreachable: sends `ConnectionLost`, checks again every
+    /// `retry_every` or at once on [`Control::retry_now`], and sends
+    /// `ConnectionBack` once it answers. Every worker holds meanwhile, and
+    /// after it until [`Ctx::check_folders`] has run: this worker must call
+    /// it next. `None` once the run is stopping.
+    fn wait_for_connection<'s>(
+        &'s self,
+        mut state: MutexGuard<'s, GateState>,
+        side: Side,
+    ) -> Option<MutexGuard<'s, GateState>> {
         if self.stopping(&mut state) {
-            return false;
+            return None;
         }
         state.lost = Some(side);
-        self.sink.emit(Event::ConnectionLost { side });
+        // Cleared before the event, so a retry asked for once the user sees
+        // the loss is never lost.
         self.control.take_retry();
+        self.sink.emit(Event::ConnectionLost { side });
         let mut checked = Instant::now();
         loop {
             if self.stopping(&mut state) {
-                return false;
+                return None;
             }
             if checked.elapsed() >= self.retry_every || self.control.take_retry() {
                 drop(state);
@@ -731,16 +792,40 @@ impl Ctx<'_> {
                 state = self.gate.lock();
                 if back {
                     state.lost = None;
+                    state.recheck = true;
                     state.reconnects += 1;
                     self.sink.emit(Event::ConnectionBack { side });
                     self.gate.changed.notify_all();
-                    return true;
+                    return Some(state);
                 }
                 checked = Instant::now();
                 continue;
             }
             let until_check = self.retry_every.saturating_sub(checked.elapsed());
             state = self.gate.wait(state, until_check.min(TICK));
+        }
+    }
+
+    /// The check after a wait ends: both folders must be reachable, the
+    /// right one first, before any op runs again. One that isn't is waited
+    /// for as a lost connection, and then both are checked again. Clears
+    /// `recheck`. Called while no other worker checks or waits for a folder.
+    /// `None` once the run is stopping.
+    fn check_folders<'s>(
+        &'s self,
+        mut state: MutexGuard<'s, GateState>,
+    ) -> Option<MutexGuard<'s, GateState>> {
+        loop {
+            let lost;
+            (state, lost) = self.find_unreachable(state, [Side::Right, Side::Left]);
+            match lost {
+                Some(side) => state = self.wait_for_connection(state, side)?,
+                None => {
+                    state.recheck = false;
+                    self.gate.changed.notify_all();
+                    return Some(state);
+                }
+            }
         }
     }
 }

@@ -14,9 +14,10 @@ use support::run::*;
 use support::*;
 use tempfile::TempDir;
 
-fn twenty_files() -> (TempDir, TempDir) {
+/// `n` files on the left, named `f00`, `f01`..., and an empty right.
+fn new_files(n: usize) -> (TempDir, TempDir) {
     let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    for i in 0..20 {
+    for i in 0..n {
         write_file(
             l.path(),
             &format!("f{i:02}"),
@@ -25,6 +26,26 @@ fn twenty_files() -> (TempDir, TempDir) {
         );
     }
     (l, r)
+}
+fn twenty_files() -> (TempDir, TempDir) {
+    new_files(20)
+}
+/// `parallel` workers, and a lost connection is checked again only on
+/// `retry_now`.
+fn retry_only_when_asked(parallel: usize) -> ExecOptions {
+    ExecOptions {
+        parallel_copies: parallel,
+        retry_every: Duration::from_secs(60),
+    }
+}
+/// Asserts that the right folder has each of the first `n` files of [`new_files`].
+fn assert_copied(r: &TempDir, n: usize) {
+    for i in 0..n {
+        assert_eq!(
+            read(r.path(), &format!("f{i:02}")),
+            format!("content {i}").as_bytes()
+        );
+    }
 }
 fn opts(parallel: usize) -> ExecOptions {
     ExecOptions {
@@ -393,6 +414,234 @@ fn retry_now_checks_the_connection_at_once() {
     assert_eq!(rep.end, RunEnd::Completed);
     assert!(rep.outcomes.iter().all(|o| *o == OpOutcome::Done));
     assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+}
+#[test]
+fn resume_rechecks_both_folders() {
+    // Review focus 2: while the run is paused, the To drive is swapped for
+    // another with the same letter. On resume the run must wait as for a lost
+    // connection, and start nothing until the folder is the right one again.
+    let (l, r) = new_files(4);
+    let (_, plan) = plan_for(
+        l.path(),
+        r.path(),
+        Mode::Mirror,
+        &Selection::default(),
+        None,
+    );
+    assert_eq!(plan.ops.len(), 4);
+    let swapped = Arc::new(AtomicBool::new(false));
+    let fs = {
+        let (swapped, right) = (swapped.clone(), r.path().to_path_buf());
+        HookFs::default().reachable(move |root| !(root == right && swapped.load(Ordering::SeqCst)))
+    };
+    let ctrl = Arc::new(Control::default());
+    let c2 = ctrl.clone();
+    let rec = Arc::new(Recorder::with_hook(move |e| {
+        if matches!(e, Event::OpFinished { op: 0, .. }) {
+            c2.pause()
+        }
+    }));
+    let (l2, r2, rec2, ctrl2) = (
+        l.path().to_path_buf(),
+        r.path().to_path_buf(),
+        rec.clone(),
+        ctrl.clone(),
+    );
+    let h = std::thread::spawn(move || {
+        exec(
+            &l2,
+            &r2,
+            &plan,
+            &fs,
+            &retry_only_when_asked(1),
+            &ctrl2,
+            &*rec2,
+        )
+    });
+    wait_for(&rec, |e| *e == Event::Paused);
+    swapped.store(true, Ordering::SeqCst);
+    ctrl.resume();
+    wait_for(&rec, |e| *e == Event::ConnectionLost { side: Side::Right });
+    swapped.store(false, Ordering::SeqCst);
+    let t = Instant::now();
+    ctrl.retry_now();
+    let rep = h.join().unwrap();
+    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+    assert_eq!(rep.end, RunEnd::Completed);
+    assert_eq!(rep.outcomes, vec![OpOutcome::Done; 4]);
+    assert_copied(&r, 4);
+    let events = rec.events();
+    let resumed = rec.position(|e| *e == Event::Resumed);
+    assert_eq!(
+        events[resumed + 1],
+        Event::ConnectionLost { side: Side::Right }
+    );
+    let back = rec.position(|e| *e == Event::ConnectionBack { side: Side::Right });
+    assert!(
+        !events[resumed..back]
+            .iter()
+            .any(|e| matches!(e, Event::OpStarted { .. })),
+        "{events:?}"
+    );
+}
+#[test]
+fn connection_back_rechecks_the_other_folder() {
+    // The right folder is lost; while the run waits for it, the left goes
+    // too. When the right comes back, the left must be found lost before any
+    // op runs again.
+    let (l, r) = new_files(4);
+    let (_, plan) = plan_for(
+        l.path(),
+        r.path(),
+        Mode::Mirror,
+        &Selection::default(),
+        None,
+    );
+    let left_lost = Arc::new(AtomicBool::new(false));
+    let right_lost = Arc::new(AtomicBool::new(false));
+    let fs = {
+        let (left_lost, right_lost, right) = (
+            left_lost.clone(),
+            right_lost.clone(),
+            r.path().to_path_buf(),
+        );
+        let (drop_right, dropped) = (right_lost.clone(), AtomicBool::new(false));
+        HookFs::default()
+            // The first copy loses the connection to the right.
+            .before_copy(move |_, _| {
+                if !dropped.swap(true, Ordering::SeqCst) {
+                    drop_right.store(true, Ordering::SeqCst);
+                    return Err(io::Error::from(io::ErrorKind::NotConnected));
+                }
+                Ok(())
+            })
+            .reachable(move |root| {
+                let lost = if root == right {
+                    &right_lost
+                } else {
+                    &left_lost
+                };
+                !lost.load(Ordering::SeqCst)
+            })
+    };
+    let ctrl = Arc::new(Control::default());
+    let rec = Arc::new(Recorder::default());
+    let (l2, r2, rec2, ctrl2) = (
+        l.path().to_path_buf(),
+        r.path().to_path_buf(),
+        rec.clone(),
+        ctrl.clone(),
+    );
+    let h = std::thread::spawn(move || {
+        exec(
+            &l2,
+            &r2,
+            &plan,
+            &fs,
+            &retry_only_when_asked(1),
+            &ctrl2,
+            &*rec2,
+        )
+    });
+    wait_for(&rec, |e| *e == Event::ConnectionLost { side: Side::Right });
+    left_lost.store(true, Ordering::SeqCst);
+    right_lost.store(false, Ordering::SeqCst);
+    ctrl.retry_now();
+    wait_for(&rec, |e| *e == Event::ConnectionLost { side: Side::Left });
+    left_lost.store(false, Ordering::SeqCst);
+    let t = Instant::now();
+    ctrl.retry_now();
+    let rep = h.join().unwrap();
+    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+    assert_eq!(rep.end, RunEnd::Completed);
+    assert_eq!(rep.outcomes, vec![OpOutcome::Done; 4]);
+    assert_copied(&r, 4);
+    let events = rec.events();
+    let back = rec.position(|e| *e == Event::ConnectionBack { side: Side::Right });
+    assert_eq!(
+        events[back + 1],
+        Event::ConnectionLost { side: Side::Left },
+        "{events:?}"
+    );
+    assert!(
+        rec.position(|e| *e == Event::ConnectionBack { side: Side::Left }) > back + 1,
+        "{events:?}"
+    );
+}
+#[test]
+fn after_a_pause_one_worker_rechecks_while_the_others_hold() {
+    // Paused before the run starts, so every worker waits at the gate when
+    // the drive is swapped. On resume exactly one of them checks the folders.
+    // The swapped drive is slow to answer, so the others wake at least once
+    // while the check runs.
+    let (l, r) = twenty_files();
+    let (_, plan) = plan_for(
+        l.path(),
+        r.path(),
+        Mode::Mirror,
+        &Selection::default(),
+        None,
+    );
+    let swapped = Arc::new(AtomicBool::new(false));
+    let fs = {
+        let (swapped, right) = (swapped.clone(), r.path().to_path_buf());
+        HookFs::default().reachable(move |root| {
+            let gone = root == right && swapped.load(Ordering::SeqCst);
+            if gone {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            !gone
+        })
+    };
+    let ctrl = Arc::new(Control::default());
+    ctrl.pause();
+    let rec = Arc::new(Recorder::default());
+    let (l2, r2, rec2, ctrl2) = (
+        l.path().to_path_buf(),
+        r.path().to_path_buf(),
+        rec.clone(),
+        ctrl.clone(),
+    );
+    let h = std::thread::spawn(move || {
+        exec(
+            &l2,
+            &r2,
+            &plan,
+            &fs,
+            &retry_only_when_asked(4),
+            &ctrl2,
+            &*rec2,
+        )
+    });
+    wait_for(&rec, |e| *e == Event::Paused);
+    swapped.store(true, Ordering::SeqCst);
+    ctrl.resume();
+    wait_for(&rec, |e| *e == Event::ConnectionLost { side: Side::Right });
+    swapped.store(false, Ordering::SeqCst);
+    ctrl.retry_now();
+    let rep = h.join().unwrap();
+    assert_eq!(rep.end, RunEnd::Completed);
+    assert_eq!(rep.outcomes, vec![OpOutcome::Done; 20]);
+    assert_copied(&r, 20);
+    let events = rec.events();
+    let count = |want: Event| events.iter().filter(|e| **e == want).count();
+    assert_eq!(
+        [
+            count(Event::Resumed),
+            count(Event::ConnectionLost { side: Side::Right }),
+            count(Event::ConnectionBack { side: Side::Right }),
+        ],
+        [1, 1, 1],
+        "{events:?}"
+    );
+    let resumed = rec.position(|e| *e == Event::Resumed);
+    assert_eq!(
+        events[resumed + 1],
+        Event::ConnectionLost { side: Side::Right }
+    );
+    let back = rec.position(|e| *e == Event::ConnectionBack { side: Side::Right });
+    let first_op = rec.position(|e| matches!(e, Event::OpStarted { .. }));
+    assert!(back < first_op, "{events:?}");
 }
 #[test]
 fn a_failure_with_both_folders_reachable_skips_only_that_file() {

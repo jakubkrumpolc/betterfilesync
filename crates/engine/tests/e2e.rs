@@ -5,8 +5,8 @@ use filesync_engine::platform::{self, AwakeGuard, Device, FolderRef, Location, P
 use filesync_engine::restore::run_folder_name;
 use filesync_engine::{
     Action, CompareError, CompareRequest, Compared, Control, Engine, Event, ExecOptions, Guard,
-    Mode, Note, NullSink, OpOutcome, RelPath, Resolution, RunEnd, ScanProgress, Selection, Side,
-    SyncError, Way,
+    Mode, Note, NullSink, OpOutcome, PerSide, RelPath, Resolution, RunEnd, ScanProgress, Selection,
+    Side, SyncError, Way, wait_until_reachable,
 };
 use std::io;
 use std::path::{Path, PathBuf};
@@ -331,10 +331,53 @@ fn a_folder_gone_after_the_compare_is_refused() {
     );
     std::fs::rename(&moved, env.right()).unwrap();
     assert!(
-        matches!(r, Err(SyncError::FolderChanged { side: Side::Right })),
+        matches!(r, Err(SyncError::FolderGone { side: Side::Right })),
         "{r:?}"
     );
     assert!(everything(env.right()).is_empty());
+}
+
+#[test]
+fn sync_reports_a_deleted_folder_as_gone() {
+    let env = Env::new();
+    write_file(env.left(), "a.txt", b"a", T0);
+    let c = env.compare(Mode::Mirror);
+    std::fs::remove_dir_all(env.left()).unwrap();
+    let r = env.engine.sync(
+        &c,
+        &Selection::default(),
+        true,
+        &ExecOptions::default(),
+        &Control::default(),
+        &NullSink,
+    );
+    assert!(
+        matches!(r, Err(SyncError::FolderGone { side: Side::Left })),
+        "{r:?}"
+    );
+    // Nothing written, no log.
+    assert!(everything(env.right()).is_empty());
+    assert_eq!(std::fs::read_dir(env.data()).unwrap().count(), 0);
+}
+
+#[test]
+fn wait_until_reachable_reports_the_missing_side() {
+    let env = Env::new();
+    let cancel = AtomicBool::new(false);
+    let both = PerSide::new(env.left().to_path_buf(), env.right().to_path_buf());
+    assert_eq!(wait_until_reachable(&both, &cancel), Ok(()));
+    let missing = PerSide::new(env.left().to_path_buf(), env.right().join("missing"));
+    let r = wait_until_reachable(&missing, &cancel);
+    assert!(
+        matches!(
+            r,
+            Err(CompareError::Unreachable {
+                side: Side::Right,
+                ..
+            })
+        ),
+        "{r:?}"
+    );
 }
 
 #[test]
