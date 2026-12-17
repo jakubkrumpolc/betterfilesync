@@ -22,6 +22,17 @@ pub fn is_hidden(_md: &std::fs::Metadata) -> bool {
     false
 }
 
+/// The drive letters in use as a bit mask (bit 0 is A:). Never touches a network share.
+#[cfg(windows)]
+pub fn drive_mask() -> u32 {
+    windows::drive_mask()
+}
+
+#[cfg(not(windows))]
+pub fn drive_mask() -> u32 {
+    0
+}
+
 /// Renames `from` to `to`, failing with `AlreadyExists` rather than replacing.
 #[cfg(windows)]
 pub fn rename_no_replace(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
@@ -158,6 +169,7 @@ pub fn parse_unc(p: &Path) -> Option<(String, String, String)> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum DeviceKind {
     Internal,
     External,

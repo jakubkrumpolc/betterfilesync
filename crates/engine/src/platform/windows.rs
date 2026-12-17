@@ -296,6 +296,20 @@ fn network_info(server: &str) -> DeviceInfo {
     }
 }
 
+/// Name of a mapped drive. An unknown server (the connection is down) gets a generic name.
+fn mapped_drive_name(server: &str, letter: char) -> String {
+    if server.is_empty() {
+        format!("Network drive ({letter}:)")
+    } else {
+        network_info(server).name
+    }
+}
+
+/// The bit mask of drive letters in use (bit 0 is A:). Local data only.
+pub(super) fn drive_mask() -> u32 {
+    unsafe { GetLogicalDrives() }
+}
+
 fn space_of(path: &Path) -> io::Result<Space> {
     let w = wide(path);
     let (mut free, mut total) = (0u64, 0u64);
@@ -412,7 +426,10 @@ impl Platform for WindowsPlatform {
                         .and_then(|u| parse_unc(Path::new(&u)).map(|(s, _, _)| s))
                         .unwrap_or_default();
                     out.push(Device {
-                        info: network_info(&server),
+                        info: DeviceInfo {
+                            kind: DeviceKind::Network,
+                            name: mapped_drive_name(&server, letter),
+                        },
                         root,
                         space: None,
                     });
@@ -454,6 +471,12 @@ impl Platform for WindowsPlatform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mapped_drive_names() {
+        assert_eq!(mapped_drive_name("homenas", 'Z'), "HOMENAS");
+        assert_eq!(mapped_drive_name("", 'Z'), "Network drive (Z:)");
+    }
 
     #[test]
     fn a_folder_outside_its_volume_root_is_an_error() {

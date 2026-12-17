@@ -65,3 +65,11 @@ fn mapped_drive_resolves_to_unc() {
     assert!(fr.path.to_string_lossy().starts_with(r"\\"));
     assert_eq!(fr.device.kind, DeviceKind::Network);
 }
+
+#[test]
+fn drive_mask_has_the_system_drive() {
+    let drive = std::env::var("SystemDrive").unwrap();
+    let letter = drive.chars().next().unwrap().to_ascii_uppercase();
+    let bit = letter as u32 - 'A' as u32;
+    assert!(platform::drive_mask() & (1 << bit) != 0);
+}

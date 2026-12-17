@@ -15,6 +15,7 @@ const CHUNK: usize = 4 * 1024 * 1024;
 /// What went wrong with one file, in terms the user can act on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum ProblemKind {
     SourceChanged,
     InUse,

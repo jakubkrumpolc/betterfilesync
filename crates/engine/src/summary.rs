@@ -2,7 +2,7 @@
 
 use crate::compare::{Action, Comparison, Item, Note, Way};
 use crate::model::{Kind, Meta, PerSide, Side};
-use crate::paths::{Key, RelPath};
+use crate::paths::{Key, RelPath, fold};
 use crate::scan::Blocked;
 use crate::selection::{Selection, is_file_on, item_is_file, present, subtree};
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,7 @@ pub const FIRST_FEW: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum Category {
     Same,
     New,
@@ -407,7 +408,7 @@ pub struct ItemRow {
 
 /// One page of matching items, and the total number of matches.
 pub fn query_items(cmp: &Comparison, sel: &Selection, q: &ItemQuery) -> (Vec<ItemRow>, usize) {
-    let needle = q.search.to_lowercase();
+    let needle = fold(&q.search);
     let mut total = 0;
     let mut page = Vec::new();
     for (key, item) in &cmp.items {
@@ -417,7 +418,7 @@ pub fn query_items(cmp: &Comparison, sel: &Selection, q: &ItemQuery) -> (Vec<Ite
         } else {
             q.categories.contains(&cat)
         };
-        if !wanted || !(needle.is_empty() || item.path.as_str().to_lowercase().contains(&needle)) {
+        if !wanted || !(needle.is_empty() || key.as_str().contains(&needle)) {
             continue;
         }
         if total >= q.offset && page.len() < q.limit {
@@ -795,6 +796,34 @@ mod tests {
         let (rows, total) = q(vec![], "", 5, 3);
         assert_eq!((rows[0].path.as_str(), rows.len(), total), ("f5", 3, 10));
         assert_eq!(q(vec![Category::Same], "", 0, 10).1, 1);
+    }
+
+    #[test]
+    fn search_ignores_case_and_unicode_form() {
+        let c = compare(
+            Mode::Mirror,
+            tree(&[("Caf\u{e9}/Notes.TXT", 1, 100), ("Other/a.txt", 1, 100)]),
+            tree(&[]),
+            None,
+        );
+        let q = |search: &str| {
+            let (rows, total) = query_items(
+                &c,
+                &Selection::default(),
+                &ItemQuery {
+                    categories: vec![],
+                    search: search.into(),
+                    offset: 0,
+                    limit: 10,
+                },
+            );
+            (rows, total)
+        };
+        // The folder "Caf\u{e9}" is an item too, so the NFD needle includes the file name.
+        let (rows, total) = q("CAFE\u{301}/NOTES");
+        assert_eq!(total, 1);
+        assert_eq!(rows[0].path.as_str(), "Caf\u{e9}/Notes.TXT");
+        assert_eq!(q("notes.txt").1, 1);
     }
 
     #[test]
