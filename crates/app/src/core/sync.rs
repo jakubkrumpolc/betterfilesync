@@ -1,0 +1,168 @@
+//! `AppCore::sync`, the controls of a running sync, and the paths of the
+//! last run's report.
+
+use super::{AppCore, lock};
+use crate::progress::ProgressSink;
+use crate::views::{AppError, ProgressView, SyncOutcome, guard_view, report_view};
+use filesync_engine::{
+    CompareError, Control, ExecOptions, PerSide, Side, SyncError, wait_until_reachable,
+};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The running sync's controls, shared between `AppCore::running` and the
+/// sync itself.
+#[derive(Clone, Default)]
+pub(super) struct Running {
+    control: Arc<Control>,
+    /// Stops the wait for the folders before the run.
+    wait_cancel: Arc<AtomicBool>,
+}
+
+/// Ends the sync on every way out of [`AppCore::sync`], a panic included:
+/// the session can change again, and the controls do nothing.
+struct EndSync<'a>(&'a AppCore);
+
+impl Drop for EndSync<'_> {
+    fn drop(&mut self) {
+        let mut slot = lock(&self.0.session);
+        if let Some(session) = slot.as_mut() {
+            session.syncing = false;
+        }
+        *lock(&self.0.running) = None;
+    }
+}
+
+impl AppCore {
+    /// Syncs the session's compare with its selection, sending progress to
+    /// `progress`.
+    ///
+    /// First it waits for both folders to answer (state `Connecting`, up to
+    /// the engine's wake timeout); `cancel_sync` stops the wait. Then the
+    /// engine checks that they are the folders compared and checks the guard
+    /// rails again; `confirmed` accepts the ones that need confirmation. A
+    /// finished run's report is kept for [`AppCore::log_path`] and
+    /// [`AppCore::restore_dir`]. While the sync runs, `compare`, the
+    /// selection methods and another `sync` return `Busy`. No lock is held
+    /// while it waits or runs, nor while `progress` is called, so `progress`
+    /// may use the core.
+    pub fn sync(
+        &self,
+        confirmed: bool,
+        progress: Box<dyn Fn(ProgressView) + Send + Sync>,
+    ) -> Result<SyncOutcome, AppError> {
+        let running = Running::default();
+        let (compared, selection) = {
+            let mut slot = lock(&self.session);
+            let session = slot.as_mut().ok_or(AppError::NoSession)?;
+            if session.syncing {
+                return Err(AppError::Busy);
+            }
+            session.syncing = true;
+            *lock(&self.running) = Some(running.clone());
+            (Arc::clone(&session.compared), session.selection.clone())
+        };
+        let _end = EndSync(self);
+        let sink = ProgressSink::new(progress);
+        sink.connecting();
+        let sides = &compared.sides;
+        let paths = PerSide::new(sides.left.path.clone(), sides.right.path.clone());
+        match wait_until_reachable(&paths, &running.wait_cancel) {
+            Ok(()) => {}
+            Err(CompareError::Cancelled) => return Ok(SyncOutcome::CancelledBeforeStart),
+            Err(CompareError::Unreachable { side, .. }) => {
+                return Ok(SyncOutcome::FolderGone { side });
+            }
+            // The wait reports nothing else.
+            Err(e @ CompareError::Overlap) => {
+                return Err(AppError::Io {
+                    detail: e.to_string(),
+                });
+            }
+        }
+        // A cancel that came just as the wait ended: nothing has started.
+        if running.wait_cancel.load(Ordering::SeqCst) {
+            return Ok(SyncOutcome::CancelledBeforeStart);
+        }
+        let result = self.engine.sync(
+            &compared,
+            &selection,
+            confirmed,
+            &ExecOptions::default(),
+            &running.control,
+            &sink,
+        );
+        Ok(match result {
+            Ok(report) => {
+                let view = report_view(&report);
+                // `compare` does not replace a syncing session, so this is
+                // still the one synced.
+                if let Some(session) = lock(&self.session).as_mut() {
+                    session.last_report = Some(report);
+                }
+                SyncOutcome::Done { report: view }
+            }
+            Err(SyncError::Blocked(guards)) => SyncOutcome::Blocked {
+                guards: guards.iter().map(guard_view).collect(),
+            },
+            Err(SyncError::NeedsConfirmation(guards)) => SyncOutcome::NeedsConfirmation {
+                guards: guards.iter().map(guard_view).collect(),
+            },
+            Err(SyncError::FolderGone { side }) => SyncOutcome::FolderGone { side },
+            Err(SyncError::FolderChanged { side }) => SyncOutcome::FolderChanged { side },
+        })
+    }
+
+    /// Runs `f` on the running sync's controls; does nothing without one.
+    fn with_running(&self, f: impl FnOnce(&Running)) {
+        if let Some(running) = lock(&self.running).as_ref() {
+            f(running);
+        }
+    }
+
+    /// Pauses the running sync once its workers see it.
+    pub fn pause_sync(&self) {
+        self.with_running(|r| r.control.pause());
+    }
+
+    pub fn resume_sync(&self) {
+        self.with_running(|r| r.control.resume());
+    }
+
+    /// Stops the running sync: the wait for the folders, which then gives
+    /// `CancelledBeforeStart`, or the run, which then ends `Cancelled`.
+    pub fn cancel_sync(&self) {
+        self.with_running(|r| {
+            r.wait_cancel.store(true, Ordering::SeqCst);
+            r.control.cancel();
+        });
+    }
+
+    /// Checks a lost connection again now instead of at the next retry.
+    pub fn retry_sync_now(&self) {
+        self.with_running(|r| r.control.retry_now());
+    }
+
+    pub fn is_syncing(&self) -> bool {
+        self.syncing()
+    }
+
+    /// The last run's log, if it was written.
+    pub fn log_path(&self) -> Option<PathBuf> {
+        let slot = lock(&self.session);
+        slot.as_ref()?.last_report.as_ref()?.log_path.clone()
+    }
+
+    /// `side`'s run folder in its restore folder, if the last run moved
+    /// anything there.
+    pub fn restore_dir(&self, side: Side) -> Option<PathBuf> {
+        let slot = lock(&self.session);
+        slot.as_ref()?
+            .last_report
+            .as_ref()?
+            .restore_dirs
+            .get(side)
+            .clone()
+    }
+}

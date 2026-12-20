@@ -2,9 +2,12 @@
 //! it across threads, so all state sits behind mutexes.
 //!
 //! Lock order: when more than one lock is held, take `session`, then
-//! `recent`, then `settings`. No lock is held while `Engine::compare` runs: a
-//! compare can take minutes, and `cancel_compare` (or the progress callback)
-//! must be able to use the core meanwhile.
+//! `recent`, then `settings`. `running` (the sync's controls) may be taken
+//! while `session` is held, and no other lock is taken while it is held. No
+//! lock is held while `Engine::compare` or a sync runs, nor while sync
+//! progress is sent: a compare or a sync can take minutes, and the controls
+//! (or the progress callback) must be able to use the core meanwhile. The
+//! sync lives in the `sync` submodule.
 
 use crate::recent::RecentStore;
 use crate::session::Session;
@@ -24,6 +27,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+mod sync;
 
 /// The most rows one `query_items` call returns.
 pub const QUERY_LIMIT_MAX: u32 = 500;
@@ -71,6 +76,8 @@ pub struct AppCore {
     session: Mutex<Option<Session>>,
     /// The running compare's cancel flag; each compare gets a new one.
     compare_cancel: Mutex<Arc<AtomicBool>>,
+    /// The running sync's controls; `None` when no sync runs.
+    running: Mutex<Option<sync::Running>>,
 }
 
 impl AppCore {
@@ -81,6 +88,7 @@ impl AppCore {
             settings: Mutex::new(SettingsStore::open(&data_dir)),
             session: Mutex::new(None),
             compare_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
+            running: Mutex::new(None),
         }
     }
 

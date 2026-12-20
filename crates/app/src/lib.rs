@@ -1,5 +1,6 @@
 pub mod core;
 pub mod folders;
+pub mod progress;
 pub mod recent;
 pub mod session;
 pub mod settings;
