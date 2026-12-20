@@ -1,3 +1,4 @@
+pub mod folders;
 pub mod recent;
 pub mod settings;
 pub mod views;
