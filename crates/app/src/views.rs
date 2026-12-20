@@ -1,0 +1,923 @@
+//! The IPC contract: every type that crosses between Rust and the interface,
+//! and the conversions from engine types. Times are Unix milliseconds.
+//! `Compared`, `Plan`, `Selection` and `Meta` never cross as they are.
+
+use filesync_engine::model::Meta;
+use filesync_engine::{
+    Action, BlockReason, Blocked, Category, ConflictKind, Count, DeviceInfo, DeviceKind, FolderRef,
+    FolderRow, Guard, ItemRow, Kind, Mode, Note, PerSide, ProblemKind, RelPath, Resolution, RunEnd,
+    RunReport, Selection, Side, Summary, Totals, Warning, Way,
+};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use ts_rs::TS;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Sides<T> {
+    pub left: T,
+    pub right: T,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct DeviceView {
+    pub kind: DeviceKind,
+    /// Never empty.
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SpaceView {
+    pub free: u64,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct DeviceTile {
+    pub device: DeviceView,
+    pub root: String,
+    pub space: Option<SpaceView>,
+    pub used_before: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum UnreachableReason {
+    NotFound,
+    NotAFolder,
+    NoAccess,
+    CantReach,
+    NotConnected,
+    TimedOut,
+    Other { detail: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum FolderStatus {
+    Ready {
+        path: String,
+        device: DeviceView,
+        space: Option<SpaceView>,
+    },
+    Unreachable {
+        path: String,
+        reason: UnreachableReason,
+        server: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct WindowLook {
+    pub mica: bool,
+    /// `#rrggbb`
+    pub accent_light: String,
+    /// `#rrggbb`
+    pub accent_dark: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ScanProgressView {
+    pub side: Side,
+    pub entries: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SideView {
+    pub path: String,
+    pub device: DeviceView,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct CountView {
+    pub files: u64,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct TotalsView {
+    pub new: CountView,
+    pub changed: CountView,
+    pub remove: CountView,
+    pub same: CountView,
+    pub conflicts: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum WarningView {
+    Removes {
+        side: Side,
+        count: u64,
+        first: Vec<String>,
+    },
+    ReplacesNewer {
+        count: u64,
+        first: Vec<String>,
+    },
+    Conflicts {
+        count: u64,
+        first: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum GuardView {
+    EmptySourceMirror,
+    NotEnoughSpace { side: Side, need: u64, free: u64 },
+    LargeRemoval { side: Side, count: u64, of: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum SkipReasonView {
+    Link,
+    NameClash,
+    Unreadable { detail: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SkippedView {
+    pub path: String,
+    pub reason: SkipReasonView,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ReviewView {
+    pub totals: TotalsView,
+    pub write_bytes: Sides<u64>,
+    pub remove_files: Sides<u64>,
+    pub free_bytes: Sides<Option<u64>>,
+    pub warnings: Vec<WarningView>,
+    pub deleted_on_right: u64,
+    pub skipped: Vec<SkippedView>,
+    pub guards: Vec<GuardView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct FolderRowView {
+    pub path: String,
+    pub key: String,
+    pub loose_files: bool,
+    pub new: u64,
+    pub changed: u64,
+    pub remove: u64,
+    pub conflicts: u64,
+    pub transfer_bytes: u64,
+    pub has_subfolders: bool,
+    pub left_out: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct CompareView {
+    pub mode: Mode,
+    pub sides: Sides<SideView>,
+    pub review: ReviewView,
+    pub rows: Vec<FolderRowView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+#[allow(clippy::large_enum_variant)] // built once per compare; boxing would change the contract shape
+pub enum CompareOutcome {
+    Compared { view: CompareView },
+    Overlap,
+    Unreachable { side: Side, detail: String },
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RowsUnder {
+    pub parent: String,
+    pub rows: Vec<FolderRowView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SelectionResult {
+    pub review: ReviewView,
+    pub rows: Vec<RowsUnder>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ItemQueryView {
+    pub categories: Vec<Category>,
+    pub search: String,
+    pub offset: u32,
+    pub limit: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MetaView {
+    pub size: u64,
+    pub modified_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum ActionView {
+    Nothing,
+    Copy { to: Side },
+    Replace { on: Side },
+    Remove { from: Side },
+    RenameCase { on: Side },
+    KeepBoth,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum ConflictView {
+    BothNew,
+    BothChanged,
+    ChangedAndDeleted { deleted_on: Side },
+    KindMismatch,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum NoteView {
+    ReplacesNewer,
+    NewerOnRight,
+    DeletedOnRight,
+    KindMismatch,
+    Conflict { conflict: ConflictView },
+    Blocked { reason: SkipReasonView },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ItemRowView {
+    pub path: String,
+    pub key: String,
+    pub kind: Kind,
+    pub category: Category,
+    pub action: ActionView,
+    pub note: Option<NoteView>,
+    pub resolution: Option<Resolution>,
+    pub included: bool,
+    pub left: Option<MetaView>,
+    pub right: Option<MetaView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ItemPage {
+    pub rows: Vec<ItemRowView>,
+    pub total: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum RunStateView {
+    Connecting,
+    Running,
+    Paused,
+    Waiting { side: Side },
+    Finished,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ProgressView {
+    pub state: RunStateView,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub ops_done: u32,
+    pub ops_total: u32,
+    pub current: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum RunEndView {
+    Completed,
+    Cancelled,
+    DiskFull { side: Side },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct DoneCountsView {
+    pub copied: u64,
+    pub replaced: u64,
+    pub removed: u64,
+    pub removed_folders: u64,
+    pub renamed: u64,
+    pub skipped: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ProblemView {
+    pub path: String,
+    pub kind: ProblemKind,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ReportView {
+    pub end: RunEndView,
+    pub counts: DoneCountsView,
+    pub problems: Vec<ProblemView>,
+    pub bytes_copied: u64,
+    pub seconds: f64,
+    pub has_log: bool,
+    pub restore_sides: Vec<Side>,
+    pub state_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum SyncOutcome {
+    Done { report: ReportView },
+    Blocked { guards: Vec<GuardView> },
+    NeedsConfirmation { guards: Vec<GuardView> },
+    FolderGone { side: Side },
+    FolderChanged { side: Side },
+    CancelledBeforeStart,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RecentSideView {
+    pub device: DeviceView,
+    pub path: Option<String>,
+    pub short_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RecentView {
+    pub id: String,
+    pub left: RecentSideView,
+    pub right: RecentSideView,
+    pub mode: Mode,
+    pub used_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SettingsView {
+    pub always_leave_out: Vec<String>,
+    pub built_in: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum SettingsError {
+    Empty,
+    IsPath,
+    EverythingWildcard,
+    BadCharacter,
+    TooLong,
+    Duplicate,
+    CouldNotSave { detail: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum SettingsResult {
+    Saved { settings: SettingsView },
+    Rejected { error: SettingsError },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum AppError {
+    NoSession,
+    Busy,
+    BadPath { path: String },
+    NotApplicable,
+    Io { detail: String },
+}
+
+// ---------------------------------------------------------------------------
+// Conversions from engine types.
+
+/// A path as the user should see it: no `\\?\` prefix, `\` separators.
+pub fn display_path(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    let s = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        s.into_owned()
+    };
+    s.replace('/', "\\")
+}
+
+pub fn rel_display(path: &RelPath) -> String {
+    path.as_str().replace('/', "\\")
+}
+
+pub fn device_view(info: &DeviceInfo) -> DeviceView {
+    let name = if info.name.trim().is_empty() {
+        "Unknown device".to_string()
+    } else {
+        info.name.clone()
+    };
+    DeviceView {
+        kind: info.kind,
+        name,
+    }
+}
+
+pub fn side_view(folder: &FolderRef) -> SideView {
+    SideView {
+        path: display_path(&folder.path),
+        device: device_view(&folder.device),
+    }
+}
+
+fn count_view(c: &Count) -> CountView {
+    CountView {
+        files: c.files,
+        bytes: c.bytes,
+    }
+}
+
+fn totals_view(t: &Totals) -> TotalsView {
+    TotalsView {
+        new: count_view(&t.new),
+        changed: count_view(&t.changed),
+        remove: count_view(&t.remove),
+        same: count_view(&t.same),
+        conflicts: t.conflicts,
+    }
+}
+
+fn rel_list(paths: &[RelPath]) -> Vec<String> {
+    paths.iter().map(rel_display).collect()
+}
+
+fn warning_view(w: &Warning) -> WarningView {
+    match w {
+        Warning::Removes { side, count, first } => WarningView::Removes {
+            side: *side,
+            count: *count,
+            first: rel_list(first),
+        },
+        Warning::ReplacesNewer { count, first } => WarningView::ReplacesNewer {
+            count: *count,
+            first: rel_list(first),
+        },
+        Warning::Conflicts { count, first } => WarningView::Conflicts {
+            count: *count,
+            first: rel_list(first),
+        },
+    }
+}
+
+pub fn guard_view(g: &Guard) -> GuardView {
+    match g {
+        Guard::EmptySourceMirror => GuardView::EmptySourceMirror,
+        Guard::NotEnoughSpace { side, need, free } => GuardView::NotEnoughSpace {
+            side: *side,
+            need: *need,
+            free: *free,
+        },
+        Guard::LargeRemoval { side, count, of } => GuardView::LargeRemoval {
+            side: *side,
+            count: *count,
+            of: *of,
+        },
+    }
+}
+
+fn skip_reason_view(r: &BlockReason) -> SkipReasonView {
+    match r {
+        BlockReason::Link => SkipReasonView::Link,
+        BlockReason::NameClash => SkipReasonView::NameClash,
+        BlockReason::Unreadable { detail } => SkipReasonView::Unreadable {
+            detail: detail.clone(),
+        },
+    }
+}
+
+fn skipped_view(b: &Blocked) -> SkippedView {
+    SkippedView {
+        path: rel_display(&b.path),
+        reason: skip_reason_view(&b.reason),
+    }
+}
+
+/// `u64::MAX` means the free space is unknown.
+fn known(free: u64) -> Option<u64> {
+    (free != u64::MAX).then_some(free)
+}
+
+pub fn review_view(sum: &Summary, guards: &[Guard], free: &PerSide<u64>) -> ReviewView {
+    ReviewView {
+        totals: totals_view(&sum.totals),
+        write_bytes: Sides {
+            left: sum.write_bytes.left,
+            right: sum.write_bytes.right,
+        },
+        remove_files: Sides {
+            left: sum.remove_files.left,
+            right: sum.remove_files.right,
+        },
+        free_bytes: Sides {
+            left: known(free.left),
+            right: known(free.right),
+        },
+        warnings: sum.warnings.iter().map(warning_view).collect(),
+        deleted_on_right: sum.deleted_on_right,
+        skipped: sum.skipped.iter().map(skipped_view).collect(),
+        guards: guards.iter().map(guard_view).collect(),
+    }
+}
+
+pub fn folder_row_view(r: &FolderRow) -> FolderRowView {
+    FolderRowView {
+        path: rel_display(&r.path),
+        key: r.key.as_str().to_string(),
+        loose_files: r.loose_files,
+        new: r.new,
+        changed: r.changed,
+        remove: r.remove,
+        conflicts: r.conflicts,
+        transfer_bytes: r.transfer_bytes,
+        has_subfolders: r.has_subfolders,
+        left_out: r.left_out,
+    }
+}
+
+pub fn meta_view(m: &Meta) -> MetaView {
+    MetaView {
+        size: m.size,
+        modified_ms: m.mtime_ns.div_euclid(1_000_000),
+    }
+}
+
+fn to_side(way: Way) -> Side {
+    match way {
+        Way::ToRight => Side::Right,
+        Way::ToLeft => Side::Left,
+    }
+}
+
+pub fn action_view(a: Action) -> ActionView {
+    match a {
+        Action::Nothing => ActionView::Nothing,
+        Action::Copy(w) => ActionView::Copy { to: to_side(w) },
+        Action::Replace(w) => ActionView::Replace { on: to_side(w) },
+        Action::Remove(side) => ActionView::Remove { from: side },
+        Action::RenameCase(side) => ActionView::RenameCase { on: side },
+        Action::KeepBoth => ActionView::KeepBoth,
+    }
+}
+
+fn conflict_view(c: &ConflictKind) -> ConflictView {
+    match c {
+        ConflictKind::BothNew => ConflictView::BothNew,
+        ConflictKind::BothChanged => ConflictView::BothChanged,
+        ConflictKind::ChangedAndDeleted { deleted_on } => ConflictView::ChangedAndDeleted {
+            deleted_on: *deleted_on,
+        },
+        ConflictKind::KindMismatch => ConflictView::KindMismatch,
+    }
+}
+
+pub fn note_view(n: &Note) -> NoteView {
+    match n {
+        Note::ReplacesNewer => NoteView::ReplacesNewer,
+        Note::NewerOnRight => NoteView::NewerOnRight,
+        Note::DeletedOnRight => NoteView::DeletedOnRight,
+        Note::KindMismatch => NoteView::KindMismatch,
+        Note::Conflict(c) => NoteView::Conflict {
+            conflict: conflict_view(c),
+        },
+        Note::Blocked(r) => NoteView::Blocked {
+            reason: skip_reason_view(r),
+        },
+    }
+}
+
+pub fn item_row_view(row: &ItemRow, sel: &Selection) -> ItemRowView {
+    ItemRowView {
+        path: rel_display(&row.path),
+        key: row.key.as_str().to_string(),
+        kind: row.kind,
+        category: row.category,
+        action: action_view(row.action),
+        note: row.note.as_ref().map(note_view),
+        resolution: sel.resolutions.get(&row.key).copied(),
+        included: row.included,
+        left: row.left.as_ref().map(meta_view),
+        right: row.right.as_ref().map(meta_view),
+    }
+}
+
+pub fn report_view(r: &RunReport) -> ReportView {
+    let end = match r.end {
+        RunEnd::Completed => RunEndView::Completed,
+        RunEnd::Cancelled => RunEndView::Cancelled,
+        RunEnd::DiskFull { side } => RunEndView::DiskFull { side },
+    };
+    let restore_sides = [Side::Left, Side::Right]
+        .into_iter()
+        .filter(|s| r.restore_dirs.get(*s).is_some())
+        .collect();
+    let millis = (r.finished - r.started).num_milliseconds().max(0);
+    ReportView {
+        end,
+        counts: DoneCountsView {
+            copied: r.counts.copied,
+            replaced: r.counts.replaced,
+            removed: r.counts.removed,
+            removed_folders: r.counts.removed_folders,
+            renamed: r.counts.renamed,
+            skipped: r.counts.skipped,
+        },
+        problems: r
+            .problems
+            .iter()
+            .map(|p| ProblemView {
+                path: rel_display(&p.path),
+                kind: p.kind,
+                detail: p.detail.clone(),
+            })
+            .collect(),
+        bytes_copied: r.bytes_copied,
+        seconds: millis as f64 / 1000.0,
+        has_log: r.log_path.is_some(),
+        restore_sides,
+        state_error: r.state_error.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::path::PathBuf;
+
+    #[test]
+    fn display_paths_drop_long_prefixes() {
+        assert_eq!(display_path(Path::new(r"\\?\UNC\srv\sh\x")), r"\\srv\sh\x");
+        assert_eq!(display_path(Path::new(r"\\?\C:\x")), r"C:\x");
+        assert_eq!(display_path(Path::new("C:/a/b")), r"C:\a\b");
+        assert_eq!(rel_display(&RelPath::new("a/b/c")), r"a\b\c");
+    }
+
+    #[test]
+    fn meta_times_become_milliseconds() {
+        let meta = |mtime_ns| Meta {
+            size: 3,
+            mtime_ns,
+            readonly: false,
+            hidden: false,
+        };
+        assert_eq!(
+            meta_view(&meta(1_797_000_000_123_456_789)).modified_ms,
+            1_797_000_000_123
+        );
+        assert_eq!(meta_view(&meta(-1_500_000)).modified_ms, -2);
+        assert_eq!(meta_view(&meta(-1_500_000)).size, 3);
+    }
+
+    #[test]
+    fn guards_serialize_tagged() {
+        let g = GuardView::NotEnoughSpace {
+            side: Side::Right,
+            need: 5,
+            free: 3,
+        };
+        assert_eq!(
+            serde_json::to_value(g).unwrap(),
+            json!({"type":"notEnoughSpace","side":"right","need":5,"free":3})
+        );
+        assert_eq!(
+            serde_json::to_value(GuardView::EmptySourceMirror).unwrap(),
+            json!({"type":"emptySourceMirror"})
+        );
+    }
+
+    #[test]
+    fn conflict_fields_are_camel_case() {
+        let c = ConflictView::ChangedAndDeleted {
+            deleted_on: Side::Left,
+        };
+        assert_eq!(
+            serde_json::to_value(c).unwrap(),
+            json!({"type":"changedAndDeleted","deletedOn":"left"})
+        );
+    }
+
+    #[test]
+    fn mode_and_category_names() {
+        assert_eq!(serde_json::to_value(Mode::TwoWay).unwrap(), json!("twoWay"));
+        assert_eq!(
+            serde_json::to_value(Category::DeletedOnRight).unwrap(),
+            json!("deletedOnRight")
+        );
+    }
+
+    #[test]
+    fn actions_name_the_side() {
+        assert_eq!(
+            action_view(Action::Copy(Way::ToRight)),
+            ActionView::Copy { to: Side::Right }
+        );
+        assert_eq!(
+            action_view(Action::Replace(Way::ToLeft)),
+            ActionView::Replace { on: Side::Left }
+        );
+        assert_eq!(
+            action_view(Action::Remove(Side::Left)),
+            ActionView::Remove { from: Side::Left }
+        );
+    }
+
+    fn empty_summary() -> Summary {
+        Summary {
+            totals: Totals::default(),
+            write_bytes: PerSide::default(),
+            remove_files: PerSide::default(),
+            side_files: PerSide::default(),
+            warnings: vec![],
+            deleted_on_right: 0,
+            skipped: vec![],
+        }
+    }
+
+    #[test]
+    fn unknown_free_space_is_none() {
+        let v = review_view(&empty_summary(), &[], &PerSide::new(u64::MAX, 7));
+        assert_eq!(
+            v.free_bytes,
+            Sides {
+                left: None,
+                right: Some(7)
+            }
+        );
+    }
+
+    fn report(restore: (bool, bool), log: bool) -> RunReport {
+        let dir = |on: bool| on.then(|| PathBuf::from("r"));
+        serde_json::from_value(json!({
+            "outcomes": [],
+            "end": "completed",
+            "counts": {"copied":1,"replaced":0,"removed":0,"removedFolders":0,"renamed":0,"skipped":0},
+            "problems": [],
+            "bytesCopied": 9,
+            "restoreDirs": {"left": dir(restore.0), "right": dir(restore.1)},
+            "movedAside": [],
+            "started": "2026-12-16T10:00:00+00:00",
+            "finished": "2026-12-16T10:00:02.500+00:00",
+            "logPath": log.then_some("log.txt"),
+            "stateError": null
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn report_lists_restore_sides_left_first() {
+        let v = report_view(&report((true, true), true));
+        assert_eq!(v.restore_sides, vec![Side::Left, Side::Right]);
+        assert!(v.has_log);
+        assert_eq!(v.seconds, 2.5);
+        let v = report_view(&report((false, true), false));
+        assert_eq!(v.restore_sides, vec![Side::Right]);
+        assert!(!v.has_log);
+        assert_eq!(v.bytes_copied, 9);
+    }
+
+    #[test]
+    fn negative_duration_is_zero() {
+        let mut r = report((false, false), false);
+        std::mem::swap(&mut r.started, &mut r.finished);
+        assert_eq!(report_view(&r).seconds, 0.0);
+    }
+
+    #[test]
+    fn empty_device_name_is_unknown_device() {
+        let info = DeviceInfo {
+            kind: DeviceKind::External,
+            name: String::new(),
+        };
+        let v = device_view(&info);
+        assert_eq!(v.name, "Unknown device");
+        assert_eq!(v.kind, DeviceKind::External);
+    }
+}
