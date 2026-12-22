@@ -56,9 +56,10 @@ export function relativeTime(thenMs: number, nowMs: number): string {
 export function fmtDuration(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return "Working out time left…";
   let s = Math.round(seconds);
+  // Round first, then branch, so 3598 s carries into the hour branch.
+  if (s >= 60 && s < 3600) s = Math.round(s / 5) * 5;
   if (s < 60) return `About ${s} s left`;
   if (s < 3600) {
-    s = Math.round(s / 5) * 5;
     const min = Math.floor(s / 60);
     const sec = s % 60;
     return sec === 0 ? `About ${min} min left` : `About ${min} min ${sec} s left`;

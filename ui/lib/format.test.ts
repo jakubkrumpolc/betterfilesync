@@ -63,6 +63,11 @@ describe("fmtDuration", () => {
     [83, "About 1 min 25 s left"],
     [3725, "About 1 h 2 min left"],
     [Infinity, "Working out time left…"],
+    [59.6, "About 1 min left"],
+    [3598, "About 1 h left"],
+    [3599, "About 1 h left"],
+    [3600, "About 1 h left"],
+    [7199, "About 2 h left"],
   ])("%d -> %s", (s, out) => {
     expect(fmtDuration(s)).toBe(out);
   });

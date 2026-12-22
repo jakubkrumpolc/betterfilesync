@@ -44,6 +44,41 @@ test("Dialog keeps Tab inside", async () => {
   }
 });
 
+const SEG = [
+  { value: "a", label: "A" },
+  { value: "b", label: "B" },
+];
+
+test("Dialog wraps Tab past a trailing Segmented whose last option is unselected", async () => {
+  const user = userEvent.setup();
+  render(
+    <Dialog title="T" onClose={() => {}}>
+      <button>First</button>
+      <Segmented label="S" value="a" onChange={() => {}} options={SEG} />
+    </Dialog>,
+  );
+  const dialog = screen.getByRole("dialog");
+  // Focus starts on the close button, then First, then the selected radio.
+  for (let i = 0; i < 6; i++) {
+    await user.tab();
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+  }
+});
+
+test("Dialog wraps Shift+Tab before a leading Segmented whose first option is unselected", async () => {
+  const user = userEvent.setup();
+  render(
+    <Dialog title="T" onClose={() => {}}>
+      <Segmented label="S" value="b" onChange={() => {}} options={SEG} />
+    </Dialog>,
+  );
+  const dialog = screen.getByRole("dialog");
+  for (let i = 0; i < 6; i++) {
+    await user.tab({ shift: true });
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+  }
+});
+
 test("Segmented moves with ArrowRight", async () => {
   const user = userEvent.setup();
   const onChange = vi.fn();

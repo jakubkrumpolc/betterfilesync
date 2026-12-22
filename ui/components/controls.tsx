@@ -122,7 +122,9 @@ export function Dialog(p: { title: string; onClose(): void; children: ReactNode 
       e.stopPropagation();
       onClose.current();
     } else if (e.key === "Tab" && box.current) {
-      const items = [...box.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
+      const items = [...box.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+        (el) => el.tabIndex >= 0,
+      );
       if (items.length === 0) {
         e.preventDefault();
         return;
