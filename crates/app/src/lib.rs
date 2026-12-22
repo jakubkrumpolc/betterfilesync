@@ -1,14 +1,77 @@
+pub mod commands;
 pub mod core;
+pub mod drives;
 pub mod folders;
+pub mod look;
 pub mod progress;
 pub mod recent;
 pub mod session;
 pub mod settings;
 pub mod views;
 
-#[tauri::command]
-fn app_version() -> String {
-    env!("CARGO_PKG_VERSION").to_string()
+use crate::core::AppCore;
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::{App, Emitter, Manager};
+
+/// How long the main window may stay hidden before it is shown anyway. The
+/// interface shows it after its first paint; this covers an interface that
+/// fails to start.
+const SHOW_ANYWAY_AFTER: Duration = Duration::from_secs(3);
+
+/// The data folder: `FILESYNC_DATA_DIR`, else `%LOCALAPPDATA%\FileSync`,
+/// the same as the CLI. `None` when neither is set.
+pub fn data_dir(
+    filesync_data_dir: Option<OsString>,
+    local_app_data: Option<OsString>,
+) -> Option<PathBuf> {
+    filesync_data_dir
+        .map(PathBuf::from)
+        .or_else(|| local_app_data.map(|p| PathBuf::from(p).join("FileSync")))
+}
+
+fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = match data_dir(
+        std::env::var_os("FILESYNC_DATA_DIR"),
+        std::env::var_os("LOCALAPPDATA"),
+    ) {
+        Some(dir) => dir,
+        None => app.path().app_local_data_dir()?,
+    };
+    // Without the folder, Recent, settings and logs aren't saved, but
+    // compare and sync still work.
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        eprintln!(
+            "FileSync: can't create the data folder {}: {e}",
+            dir.display()
+        );
+    }
+    app.manage(Arc::new(AppCore::for_os(dir)));
+
+    let mica = app
+        .get_webview_window("main")
+        .is_some_and(|w| look::apply(&w).mica);
+    app.manage(commands::Mica(mica));
+
+    let handle = app.handle().clone();
+    drives::spawn(move || {
+        let _ = handle.emit(commands::DRIVES_CHANGED, ());
+    })?;
+
+    let handle = app.handle().clone();
+    std::thread::Builder::new()
+        .name("show-anyway".into())
+        .spawn(move || {
+            std::thread::sleep(SHOW_ANYWAY_AFTER);
+            if let Some(window) = handle.get_webview_window("main")
+                && window.is_visible().is_ok_and(|shown| !shown)
+            {
+                let _ = window.show();
+            }
+        })?;
+    Ok(())
 }
 
 pub fn run() {
@@ -16,7 +79,33 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![app_version])
+        .setup(setup)
+        .invoke_handler(tauri::generate_handler![
+            commands::app_version,
+            commands::window_look,
+            commands::list_devices,
+            commands::inspect_folder,
+            commands::start_compare,
+            commands::cancel_compare,
+            commands::folder_rows,
+            commands::set_left_out,
+            commands::set_loose_files,
+            commands::set_opted_in,
+            commands::set_resolution,
+            commands::query_items,
+            commands::start_sync,
+            commands::pause_sync,
+            commands::resume_sync,
+            commands::cancel_sync,
+            commands::retry_sync_now,
+            commands::open_log,
+            commands::open_restore_folder,
+            commands::recent_list,
+            commands::recent_remove,
+            commands::settings_get,
+            commands::settings_add,
+            commands::settings_remove,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running FileSync");
 }
@@ -26,7 +115,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn version_is_the_package_version() {
-        assert_eq!(app_version(), "0.1.0");
+    fn data_dir_is_the_clis() {
+        let os = |s: &str| Some(OsString::from(s));
+        assert_eq!(
+            data_dir(os(r"D:\fs"), os(r"C:\Users\a\AppData\Local")),
+            Some(PathBuf::from(r"D:\fs"))
+        );
+        assert_eq!(
+            data_dir(None, os(r"C:\Users\a\AppData\Local")),
+            Some(PathBuf::from(r"C:\Users\a\AppData\Local").join("FileSync"))
+        );
+        assert_eq!(data_dir(None, None), None);
     }
 }
