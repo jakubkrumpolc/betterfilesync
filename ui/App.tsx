@@ -6,6 +6,7 @@ import { watchTheme } from "./lib/theme";
 import CompareScreen from "./screens/compare/CompareScreen";
 import Scanning from "./screens/compare/Scanning";
 import FileList from "./screens/files/FileList";
+import SettingsDialog from "./screens/settings/SettingsDialog";
 import StartScreen from "./screens/start/StartScreen";
 import DoneScreen from "./screens/sync/DoneScreen";
 import SyncScreen from "./screens/sync/SyncScreen";
@@ -128,6 +129,7 @@ export default function App({ api = realApi, initial = initialState, theme }: Pr
       <main data-view={state.view.name}>
         {screen()}
       </main>
+      {state.settingsOpen && <SettingsDialog onClose={() => dispatch({ type: "closeSettings" })} />}
     </ApiContext.Provider>
   );
 }

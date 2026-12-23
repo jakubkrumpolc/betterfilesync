@@ -17,20 +17,22 @@ export default function RemovalDialog(p: {
       title={one ? texts[0].title : "Remove files from both folders?"}
       onClose={p.onClose}
     >
-      {texts.map((t, i) => (
-        // Both folders can be on one drive, so the titles may be equal.
-        <div key={i}>
-          {!one && <p className="confirm-sub">{t.title}</p>}
-          <p>{t.body}</p>
+      <div className="removal">
+        {texts.map((t, i) => (
+          // Both folders can be on one drive, so the titles may be equal.
+          <div key={i}>
+            {!one && <p className="confirm-sub">{t.title}</p>}
+            <p>{t.body}</p>
+          </div>
+        ))}
+        <div className="confirm-actions">
+          <Button variant="primary" disabled={p.busy} onClick={p.onConfirm}>
+            Remove and sync
+          </Button>
+          <Button variant="secondary" onClick={p.onClose}>
+            Cancel
+          </Button>
         </div>
-      ))}
-      <div className="confirm-actions">
-        <Button variant="primary" disabled={p.busy} onClick={p.onConfirm}>
-          Remove and sync
-        </Button>
-        <Button variant="secondary" onClick={p.onClose}>
-          Cancel
-        </Button>
       </div>
     </Dialog>
   );

@@ -1,0 +1,130 @@
+.settings h3 {
+  font-family: var(--font-text);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+.settings p {
+  margin: 4px 0 0;
+  color: var(--text-2);
+}
+
+/* A long list scrolls by itself, so the input stays in view. */
+.settings-names {
+  max-height: 184px;
+  overflow: auto;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--card-border);
+  border-radius: var(--r-control);
+}
+.settings-names li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 2px 2px 10px;
+}
+.settings-names li + li {
+  border-top: 1px solid var(--divider);
+}
+.settings-names span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  user-select: text;
+}
+.settings-names button {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  color: var(--text-3);
+  background: none;
+  border: 0;
+  border-radius: var(--r-control);
+  cursor: default;
+}
+.settings-names button:hover {
+  background: var(--track);
+}
+/* Inside the scrolling box an outer ring would be cut off. */
+.settings-names button:focus-visible {
+  outline-offset: -2px;
+}
+
+.settings-add {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.settings-add input {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  font: inherit;
+  color: var(--text);
+  background: var(--control);
+  border: 1px solid var(--control-border);
+  border-radius: var(--r-control);
+  user-select: text;
+}
+.settings-add input::placeholder {
+  color: var(--text-3);
+}
+
+.settings .settings-error {
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+.settings .settings-note {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-3);
+}
+
+.settings-disclosure {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 12px;
+  padding: 4px 8px 4px 2px;
+  font: inherit;
+  color: var(--text);
+  background: none;
+  border: 0;
+  border-radius: var(--r-control);
+  cursor: default;
+}
+.settings-disclosure:hover {
+  background: var(--track);
+}
+.settings-builtin {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 4px 0 0;
+  padding: 0 0 0 24px;
+  list-style: none;
+  font-size: 13px;
+  color: var(--text-3);
+  user-select: text;
+}
+
+.settings .settings-version {
+  margin-top: 16px;
+  padding-top: 12px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-3);
+  border-top: 1px solid var(--divider);
+}

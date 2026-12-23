@@ -89,6 +89,8 @@ export function demoState(screen: string): AppState {
       return { ...initialState, panels, mode: "mirror" };
     case "chooser":
       return { ...demoState("start"), chooser: "left" };
+    case "settings":
+      return { ...demoState("start"), settingsOpen: true };
     case "comparing":
       return {
         ...initialState,

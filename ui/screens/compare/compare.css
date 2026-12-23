@@ -232,10 +232,10 @@
 }
 
 /* Removal dialog */
-.dialog-body p {
+.removal p {
   margin: 0 0 12px;
 }
-.dialog-body .confirm-sub {
+.removal .confirm-sub {
   margin-bottom: 2px;
   font-weight: 600;
 }

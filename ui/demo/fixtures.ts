@@ -130,8 +130,25 @@ export const fixtureRecent: RecentView[] = [
 ];
 
 export const fixtureSettings: SettingsView = {
-  alwaysLeaveOut: ["node_modules"],
-  builtIn: ["Thumbs.db", "desktop.ini", "$RECYCLE.BIN"],
+  alwaysLeaveOut: ["node_modules", "*.bak"],
+  // The engine's DEFAULT_EXCLUDES.
+  builtIn: [
+    "$RECYCLE.BIN",
+    "System Volume Information",
+    "Thumbs.db",
+    ".filesync-restore",
+    "*.filesync-tmp",
+    "*.ffs_db",
+    "*.ffs_tmp",
+    "*.ffs_lock",
+    "@eaDir",
+    "#recycle",
+    "#snapshot",
+    "@Recycle",
+    ".@__thumb",
+    ".DS_Store",
+    "._*",
+  ],
 };
 
 /** The mockup's sync, under way. */

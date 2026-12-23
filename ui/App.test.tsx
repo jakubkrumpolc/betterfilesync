@@ -1,4 +1,5 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "./App";
@@ -83,4 +84,16 @@ test("the native behaviour is installed once and removed on unmount", () => {
   expect(blocked()).toBe(true);
   unmount();
   expect(blocked()).toBe(false);
+});
+
+test("the gear opens Settings, and closing it returns to the gear", async () => {
+  const user = userEvent.setup();
+  render(<App api={makeFakeApi()} />);
+  const gear = screen.getByRole("button", { name: "Settings" });
+  await user.click(gear);
+  expect(await screen.findByRole("dialog", { name: "Settings" })).toBeInTheDocument();
+  expect(await screen.findByText("node_modules")).toBeInTheDocument();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(gear).toHaveFocus();
 });

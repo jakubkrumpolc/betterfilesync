@@ -1,0 +1,185 @@
+import {
+  type FormEvent,
+  type KeyboardEvent,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { useApi } from "../../api";
+import type { SettingsResult } from "../../bindings/SettingsResult";
+import type { SettingsView } from "../../bindings/SettingsView";
+import { Button, Dialog } from "../../components/controls";
+import { Icon } from "../../components/Icon";
+import { settingsErrorText } from "../../lib/text";
+import "./settings.css";
+
+export default function SettingsDialog(p: { onClose(): void }) {
+  const api = useApi();
+  const [settings, setSettings] = useState<SettingsView | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [version, setVersion] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [showBuiltIn, setShowBuiltIn] = useState(false);
+  const errorId = useId();
+  const builtInId = useId();
+
+  /** One change at a time: answers that overtake each other would show an old list. */
+  const changing = useRef(false);
+  const names = useRef<HTMLUListElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  /** Where the removed name was, until the focus has been moved on from it. */
+  const removedAt = useRef<number | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    api.settingsGet().then(
+      (view) => {
+        if (live) setSettings(view);
+      },
+      (e) => {
+        console.error("FileSync: could not read the settings", e);
+        if (live) setLoadFailed(true);
+      },
+    );
+    api.appVersion().then(
+      (v) => {
+        if (live) setVersion(v);
+      },
+      (e) => console.error("FileSync: could not read the version", e),
+    );
+    return () => {
+      live = false;
+    };
+  }, [api]);
+
+  // The focused remove button went with its name: take the one now in its
+  // place, else the last one, else the input.
+  useLayoutEffect(() => {
+    const at = removedAt.current;
+    if (at === null) return;
+    removedAt.current = null;
+    if (document.activeElement !== document.body) return;
+    const buttons = names.current?.querySelectorAll("button") ?? [];
+    (buttons[Math.min(at, buttons.length - 1)] ?? input.current)?.focus();
+  }, [settings]);
+
+  const change = async (call: () => Promise<SettingsResult>, onSaved: () => void) => {
+    if (changing.current) return;
+    changing.current = true;
+    setError(null);
+    try {
+      const result = await call();
+      if (result.type === "saved") {
+        onSaved();
+        setSettings(result.settings);
+      } else {
+        setError(settingsErrorText(result.error));
+      }
+    } catch (e) {
+      console.error("FileSync: could not change the settings", e);
+      setError(settingsErrorText({ type: "couldNotSave", detail: String(e) }));
+    } finally {
+      changing.current = false;
+    }
+  };
+
+  const add = (e: FormEvent) => {
+    e.preventDefault();
+    const typed = name;
+    change(
+      () => api.settingsAdd(typed.trim()),
+      // Whatever was typed meanwhile stays.
+      () => setName((now) => (now === typed ? "" : now)),
+    );
+  };
+
+  const remove = (gone: string, index: number) =>
+    change(
+      () => api.settingsRemove(gone),
+      () => (removedAt.current = index),
+    );
+
+  /** Held down, Enter would add again, or remove one name after another. */
+  const ignoreHeldEnter = (e: KeyboardEvent) => {
+    if (e.key === "Enter" && e.repeat) e.preventDefault();
+  };
+
+  return (
+    <Dialog title="Settings" onClose={p.onClose}>
+      <div className="settings" onKeyDown={ignoreHeldEnter}>
+        <h3>Always leave out</h3>
+        <p>
+          Folders and files with these names are skipped in every transfer. Use * as a wildcard.
+        </p>
+        {loadFailed && (
+          <p className="settings-error" role="alert">
+            Couldn't load your settings.
+          </p>
+        )}
+        {settings && (
+          <>
+            {settings.alwaysLeaveOut.length > 0 && (
+              <ul ref={names} className="settings-names" aria-label="Always leave out">
+                {settings.alwaysLeaveOut.map((n, i) => (
+                  <li key={n}>
+                    <span title={n}>{n}</span>
+                    <button type="button" aria-label={`Remove ${n}`} onClick={() => remove(n, i)}>
+                      <Icon name="close" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <form className="settings-add" onSubmit={add}>
+              <input
+                ref={input}
+                type="text"
+                aria-label="Name to leave out"
+                aria-invalid={error !== null}
+                aria-describedby={error === null ? undefined : errorId}
+                placeholder="Name, such as node_modules"
+                spellCheck={false}
+                autoComplete="off"
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  setError(null);
+                }}
+              />
+              <Button variant="secondary" type="submit">
+                Add
+              </Button>
+            </form>
+            {error && (
+              <p id={errorId} className="settings-error" role="alert">
+                {error}
+              </p>
+            )}
+            <p className="settings-note">Changes apply the next time you compare.</p>
+            <button
+              type="button"
+              className="settings-disclosure"
+              aria-expanded={showBuiltIn}
+              aria-controls={showBuiltIn ? builtInId : undefined}
+              onClick={() => setShowBuiltIn((open) => !open)}
+            >
+              <Icon name={showBuiltIn ? "chevronDown" : "chevronRight"} />
+              Show built-in names
+            </button>
+            {showBuiltIn && (
+              <ul id={builtInId} className="settings-builtin" aria-label="Built-in names">
+                {settings.builtIn.map((n) => (
+                  <li key={n}>{n}</li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
+        {version !== null && <p className="settings-version">FileSync {version}</p>}
+      </div>
+    </Dialog>
+  );
+}
