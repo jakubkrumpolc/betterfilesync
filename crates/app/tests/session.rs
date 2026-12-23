@@ -209,6 +209,44 @@ fn set_left_out_returns_review_and_expanded_rows() {
 }
 
 #[test]
+fn a_row_with_something_left_out_below_is_partly_left_out() {
+    let env = Env::new();
+    make(&env.left, &["a/x/1.txt", "a/2.txt", "b/3.txt"]);
+    env.view(Mode::Mirror);
+    let r = env.core.set_left_out("a/x", true, &[]).unwrap();
+    let a = row(&r.rows[0].rows, "a").clone();
+    assert_eq!((a.new, a.partly_left_out, a.left_out), (1, true, false));
+    assert!(!row(&r.rows[0].rows, "b").partly_left_out);
+    // Leaving the whole folder out and putting it back keeps the untick inside.
+    let r = env.core.set_left_out("a", true, &[]).unwrap();
+    assert!(row(&r.rows[0].rows, "a").left_out);
+    let r = env.core.set_left_out("a", false, &[]).unwrap();
+    assert_eq!(*row(&r.rows[0].rows, "a"), a);
+}
+
+#[test]
+fn folder_only_changes_reach_the_review_and_run() {
+    let env = Env::new();
+    make(&env.left, &["same.txt", "new/"]);
+    make(&env.right, &["old/"]);
+    std::fs::copy(env.left.join("same.txt"), env.right.join("same.txt")).unwrap();
+    let r = env.view(Mode::Mirror).review;
+    assert_eq!((r.new_folders.right, r.remove_folders.right), (1, 1));
+    assert_eq!(r.write_files.right + r.remove_files.right, 0);
+    assert!(r.differs);
+    let done = env
+        .core
+        .sync(false, Box::new(|_| {}))
+        .expect("a session is open");
+    assert!(
+        matches!(done, filesync_app::views::SyncOutcome::Done { .. }),
+        "{done:?}"
+    );
+    assert!(env.right.join("new").is_dir() && !env.right.join("old").exists());
+    assert!(!env.view(Mode::Mirror).review.differs);
+}
+
+#[test]
 fn loose_files_toggle() {
     let env = Env::new();
     make(&env.left, &["x.txt", "y.txt"]);

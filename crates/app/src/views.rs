@@ -141,6 +141,7 @@ pub enum WarningView {
     Removes {
         side: Side,
         count: u64,
+        folders: u64,
         first: Vec<String>,
     },
     ReplacesNewer {
@@ -193,7 +194,16 @@ pub struct SkippedView {
 pub struct ReviewView {
     pub totals: TotalsView,
     pub write_bytes: Sides<u64>,
+    // Files to write into each side. Empty ones write no bytes.
+    pub write_files: Sides<u64>,
     pub remove_files: Sides<u64>,
+    pub new_folders: Sides<u64>,
+    pub remove_folders: Sides<u64>,
+    // Names that only change their case.
+    pub rename_files: u64,
+    pub rename_folders: u64,
+    // Whether the folders differ, whatever is left out.
+    pub differs: bool,
     pub free_bytes: Sides<Option<u64>>,
     pub warnings: Vec<WarningView>,
     pub deleted_on_right: u64,
@@ -212,9 +222,12 @@ pub struct FolderRowView {
     pub changed: u64,
     pub remove: u64,
     pub conflicts: u64,
+    pub new_folders: u64,
+    pub remove_folders: u64,
     pub transfer_bytes: u64,
     pub has_subfolders: bool,
     pub left_out: bool,
+    pub partly_left_out: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -571,9 +584,15 @@ fn rel_list(paths: &[RelPath]) -> Vec<String> {
 
 fn warning_view(w: &Warning) -> WarningView {
     match w {
-        Warning::Removes { side, count, first } => WarningView::Removes {
+        Warning::Removes {
+            side,
+            count,
+            folders,
+            first,
+        } => WarningView::Removes {
             side: *side,
             count: *count,
+            folders: *folders,
             first: rel_list(first),
         },
         Warning::ReplacesNewer { count, first } => WarningView::ReplacesNewer {
@@ -625,17 +644,24 @@ fn known(free: u64) -> Option<u64> {
     (free != u64::MAX).then_some(free)
 }
 
+fn sides(v: &PerSide<u64>) -> Sides<u64> {
+    Sides {
+        left: v.left,
+        right: v.right,
+    }
+}
+
 pub fn review_view(sum: &Summary, guards: &[Guard], free: &PerSide<u64>) -> ReviewView {
     ReviewView {
         totals: totals_view(&sum.totals),
-        write_bytes: Sides {
-            left: sum.write_bytes.left,
-            right: sum.write_bytes.right,
-        },
-        remove_files: Sides {
-            left: sum.remove_files.left,
-            right: sum.remove_files.right,
-        },
+        write_bytes: sides(&sum.write_bytes),
+        write_files: sides(&sum.write_files),
+        remove_files: sides(&sum.remove_files),
+        new_folders: sides(&sum.new_folders),
+        remove_folders: sides(&sum.remove_folders),
+        rename_files: sum.rename_files,
+        rename_folders: sum.rename_folders,
+        differs: sum.differs,
         free_bytes: Sides {
             left: known(free.left),
             right: known(free.right),
@@ -656,9 +682,12 @@ pub fn folder_row_view(r: &FolderRow) -> FolderRowView {
         changed: r.changed,
         remove: r.remove,
         conflicts: r.conflicts,
+        new_folders: r.new_folders,
+        remove_folders: r.remove_folders,
         transfer_bytes: r.transfer_bytes,
         has_subfolders: r.has_subfolders,
         left_out: r.left_out,
+        partly_left_out: r.partly_left_out,
     }
 }
 
@@ -853,7 +882,13 @@ mod tests {
         Summary {
             totals: Totals::default(),
             write_bytes: PerSide::default(),
+            write_files: PerSide::default(),
             remove_files: PerSide::default(),
+            new_folders: PerSide::default(),
+            remove_folders: PerSide::default(),
+            rename_files: 0,
+            rename_folders: 0,
+            differs: false,
             side_files: PerSide::default(),
             warnings: vec![],
             deleted_on_right: 0,

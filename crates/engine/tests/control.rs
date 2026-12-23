@@ -1062,3 +1062,171 @@ fn a_copy_that_moved_its_target_aside_and_was_cancelled_on_its_rerun_is_listed()
     assert_eq!(std::fs::read(restored(r.path(), "a.txt")).unwrap(), b"v1");
     assert!(tmp_files(r.path()).is_empty());
 }
+/// Blocks the first caller of `pass` until the test opens it.
+#[derive(Default)]
+struct Turnstile {
+    state: std::sync::Mutex<(bool, bool)>,
+    changed: std::sync::Condvar,
+}
+impl Turnstile {
+    fn pass(&self) {
+        let mut s = self.state.lock().unwrap();
+        if s.0 {
+            return;
+        }
+        s.0 = true;
+        self.changed.notify_all();
+        while !s.1 {
+            s = self.changed.wait(s).unwrap();
+        }
+    }
+    fn wait_entered(&self) {
+        let s = self.state.lock().unwrap();
+        let (s, _) = self
+            .changed
+            .wait_timeout_while(s, Duration::from_secs(10), |s| !s.0)
+            .unwrap();
+        assert!(s.0, "nobody checked the left folder");
+    }
+    fn open(&self) {
+        self.state.lock().unwrap().1 = true;
+        self.changed.notify_all();
+    }
+}
+/// Resumes; while the check that follows waits for a slow left folder, after
+/// the right one has answered, pauses, swaps the right drive and resumes
+/// again. Nothing may be written to the swapped drive. `seen` waits for a
+/// worker to see the second pause and resume; without it they may pass
+/// unseen, and then nothing but the count of resumes tells.
+fn swapped_during_the_resume_check(seen: bool) {
+    let (l, r) = twenty_files();
+    let (_, plan) = plan_for(
+        l.path(),
+        r.path(),
+        Mode::Mirror,
+        &Selection::default(),
+        None,
+    );
+    let swapped = Arc::new(AtomicBool::new(false));
+    let left_slow = Arc::new(Turnstile::default());
+    let fs = {
+        let (swapped, right) = (swapped.clone(), r.path().to_path_buf());
+        let left_slow = left_slow.clone();
+        HookFs::default().reachable(move |root| {
+            if root == right {
+                return !swapped.load(Ordering::SeqCst);
+            }
+            left_slow.pass();
+            true
+        })
+    };
+    let ctrl = Arc::new(Control::default());
+    ctrl.pause();
+    let rec = Arc::new(Recorder::default());
+    let (l2, r2, rec2, ctrl2) = (
+        l.path().to_path_buf(),
+        r.path().to_path_buf(),
+        rec.clone(),
+        ctrl.clone(),
+    );
+    let h = std::thread::spawn(move || {
+        exec(
+            &l2,
+            &r2,
+            &plan,
+            &fs,
+            &retry_only_when_asked(4),
+            &ctrl2,
+            &*rec2,
+        )
+    });
+    let wait_count = |want: Event, n: usize| {
+        let t = Instant::now();
+        while rec.count(|e| *e == want) < n {
+            assert!(t.elapsed() < Duration::from_secs(10), "no {want:?} {n}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    wait_count(Event::Paused, 1);
+    ctrl.resume();
+    // The right folder has answered; the left is being asked.
+    left_slow.wait_entered();
+    ctrl.pause();
+    if seen {
+        wait_count(Event::Paused, 2);
+    }
+    swapped.store(true, Ordering::SeqCst);
+    ctrl.resume();
+    if seen {
+        wait_count(Event::Resumed, 2);
+    }
+    left_slow.open();
+    wait_for(&rec, |e| {
+        *e == Event::ConnectionLost { side: Side::Right } || matches!(e, Event::Finished { .. })
+    });
+    let events = rec.events();
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::OpStarted { .. })),
+        "an op ran on the swapped drive: {events:?}"
+    );
+    assert_eq!(std::fs::read_dir(r.path()).unwrap().count(), 0);
+    // The right drive is back: the run finishes.
+    swapped.store(false, Ordering::SeqCst);
+    ctrl.retry_now();
+    let rep = h.join().unwrap();
+    assert_eq!(rep.end, RunEnd::Completed);
+    assert_eq!(rep.outcomes, vec![OpOutcome::Done; 20]);
+    assert_copied(&r, 20);
+}
+#[test]
+fn a_drive_swapped_during_the_resume_check_is_never_written_to() {
+    swapped_during_the_resume_check(true);
+}
+#[test]
+fn a_pause_and_resume_no_worker_saw_still_checks_the_folders_again() {
+    swapped_during_the_resume_check(false);
+}
+#[test]
+fn a_resume_without_a_seen_pause_checks_the_folders_before_the_next_op() {
+    // Between two ops, the user pauses, swaps the drive and resumes before
+    // any worker looks: no `Paused` or `Resumed` event, but the next op may
+    // not start on the swapped drive.
+    let (l, r) = new_files(4);
+    let (_, plan) = plan_for(
+        l.path(),
+        r.path(),
+        Mode::Mirror,
+        &Selection::default(),
+        None,
+    );
+    let swapped = Arc::new(AtomicBool::new(false));
+    let fs = {
+        let (swapped, right) = (swapped.clone(), r.path().to_path_buf());
+        HookFs::default().reachable(move |root| !(root == right && swapped.load(Ordering::SeqCst)))
+    };
+    let ctrl = Arc::new(Control::default());
+    let rec = {
+        let (ctrl, swapped) = (ctrl.clone(), swapped.clone());
+        Recorder::with_hook(move |e| match e {
+            Event::OpFinished { op: 0, .. } => {
+                ctrl.pause();
+                swapped.store(true, Ordering::SeqCst);
+                ctrl.resume();
+            }
+            Event::ConnectionLost { .. } => ctrl.cancel(),
+            _ => {}
+        })
+    };
+    let rep = exec(
+        l.path(),
+        r.path(),
+        &plan,
+        &fs,
+        &retry_only_when_asked(1),
+        &ctrl,
+        &rec,
+    );
+    assert_eq!(rep.end, RunEnd::Cancelled, "{:?}", rec.events());
+    assert_eq!(rec.count(|e| *e == Event::Paused), 0);
+    assert_eq!(std::fs::read_dir(r.path()).unwrap().count(), 1);
+}

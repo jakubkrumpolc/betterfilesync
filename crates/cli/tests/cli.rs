@@ -115,7 +115,7 @@ fn sync_shows_the_copy_speed_only_when_bytes_were_copied() {
 
 #[test]
 fn the_done_line_counts_removed_files_only() {
-    // M1: "1 file will be removed" is followed by "1 removed", not by the
+    // M1: "1 file … will be removed" is followed by "1 removed", not by the
     // three folders around it as well.
     let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     fs::write(l.path().join("keep.txt"), b"k").unwrap();
@@ -136,7 +136,7 @@ fn the_done_line_counts_removed_files_only() {
     assert!(out.status.success(), "{}", stderr(&out));
     let text = stdout(&out);
     assert!(
-        text.contains("Warning: 1 file will be removed from"),
+        text.contains("Warning: 1 file and 3 empty folders will be removed from"),
         "{text}"
     );
     assert!(
@@ -144,6 +144,28 @@ fn the_done_line_counts_removed_files_only() {
         "{text}"
     );
     assert!(!r.path().join("old").exists());
+}
+
+#[test]
+fn compare_mentions_folder_only_changes() {
+    let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fs::write(l.path().join("keep.txt"), b"k").unwrap();
+    fs::copy(l.path().join("keep.txt"), r.path().join("keep.txt")).unwrap();
+    fs::create_dir(l.path().join("new")).unwrap();
+    fs::create_dir_all(r.path().join("old/in")).unwrap();
+    let out = bin()
+        .arg("compare")
+        .arg(l.path())
+        .arg(r.path())
+        .output()
+        .unwrap();
+    let text = stdout(&out);
+    assert!(text.contains("Folders: 1 to add, 2 to remove"), "{text}");
+    assert!(
+        text.contains("Warning: 2 empty folders will be removed from"),
+        "{text}"
+    );
+    assert!(text.contains(": old, old/in"), "{text}");
 }
 
 #[test]

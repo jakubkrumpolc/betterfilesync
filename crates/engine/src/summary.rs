@@ -81,9 +81,12 @@ pub struct Totals {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Warning {
+    /// `count` files and `folders` folders. `first` names files, and then
+    /// folders if there is room.
     Removes {
         side: Side,
         count: u64,
+        folders: u64,
         first: Vec<RelPath>,
     },
     ReplacesNewer {
@@ -102,8 +105,20 @@ pub struct Summary {
     pub totals: Totals,
     /// Bytes to write into each side.
     pub write_bytes: PerSide<u64>,
+    /// Files to write into each side. Empty ones write no bytes.
+    pub write_files: PerSide<u64>,
     /// Files to remove from each side.
     pub remove_files: PerSide<u64>,
+    /// Folders to create on each side.
+    pub new_folders: PerSide<u64>,
+    /// Folders to remove from each side, empty by then.
+    pub remove_folders: PerSide<u64>,
+    /// Names that only change their case.
+    pub rename_files: u64,
+    pub rename_folders: u64,
+    /// Whether the two folders differ, or may differ because something was
+    /// skipped. Ignores what is left out.
+    pub differs: bool,
     /// Files on each side.
     pub side_files: PerSide<u64>,
     pub warnings: Vec<Warning>,
@@ -138,6 +153,42 @@ fn source_size(item: &Item, way: Way) -> u64 {
     size_on(item, way.source())
 }
 
+/// What the plan's ops for one item do, apart from removing files.
+#[derive(Default)]
+struct Work {
+    writes_file: PerSide<bool>,
+    creates_folder: PerSide<bool>,
+    removes_folder: PerSide<bool>,
+}
+
+/// Follows [`crate::plan::build_plan`] op for op.
+fn work(item: &Item, action: Action) -> Work {
+    let mut w = Work::default();
+    match action {
+        Action::Copy(way) | Action::Replace(way) => {
+            let target = way.target();
+            let before = present(item, target).map(|p| p.kind);
+            match present(item, way.source()).map(|p| p.kind) {
+                Some(Kind::File) => {
+                    *w.writes_file.get_mut(target) = true;
+                    *w.removes_folder.get_mut(target) = before == Some(Kind::Dir);
+                }
+                Some(Kind::Dir) => {
+                    *w.creates_folder.get_mut(target) = before != Some(Kind::Dir);
+                }
+                None => {}
+            }
+        }
+        Action::KeepBoth => w.writes_file = PerSide::new(true, true),
+        Action::Remove(side) => {
+            *w.removes_folder.get_mut(side) =
+                present(item, side).is_some_and(|p| p.kind == Kind::Dir);
+        }
+        Action::Nothing | Action::RenameCase(_) => {}
+    }
+    w
+}
+
 /// Bytes an action moves or removes.
 fn action_bytes(item: &Item, action: Action) -> u64 {
     match action {
@@ -151,9 +202,14 @@ fn action_bytes(item: &Item, action: Action) -> u64 {
 pub fn summarize(cmp: &Comparison, sel: &Selection) -> Summary {
     let mut totals = Totals::default();
     let mut write_bytes = PerSide::<u64>::default();
+    let mut write_files = PerSide::<u64>::default();
     let mut remove_files = PerSide::<u64>::default();
+    let mut new_folders = PerSide::<u64>::default();
+    let (mut rename_files, mut rename_folders) = (0, 0);
+    let mut differs = false;
     let mut side_files = PerSide::<u64>::default();
-    let (mut removes, mut newer, mut conflicts) = (
+    let (mut removes, mut remove_folders, mut newer, mut conflicts) = (
+        PerSide::<Tally>::default(),
         PerSide::<Tally>::default(),
         Tally::default(),
         Tally::default(),
@@ -173,9 +229,8 @@ pub fn summarize(cmp: &Comparison, sel: &Selection) -> Summary {
                 reason: reason.clone(),
             });
         }
-        if !item_is_file(item) {
-            continue;
-        }
+        let cat = category(item, sel);
+        differs |= cat != Category::Same;
         for side in [Side::Left, Side::Right] {
             if is_file_on(item, side) {
                 *side_files.get_mut(side) += 1;
@@ -184,7 +239,24 @@ pub fn summarize(cmp: &Comparison, sel: &Selection) -> Summary {
         if sel.is_left_out(key) {
             continue;
         }
+        let is_file = item_is_file(item);
         let action = sel.effective_action(item);
+        let work = work(item, action);
+        for side in [Side::Left, Side::Right] {
+            *write_files.get_mut(side) += u64::from(*work.writes_file.get(side));
+            *new_folders.get_mut(side) += u64::from(*work.creates_folder.get(side));
+            if *work.removes_folder.get(side) {
+                remove_folders.get_mut(side).add(&item.path);
+            }
+        }
+        if matches!(action, Action::RenameCase(_)) {
+            rename_files += u64::from(is_file);
+            rename_folders += u64::from(!is_file);
+        }
+        // The rest counts files.
+        if !is_file {
+            continue;
+        }
         match action {
             Action::Copy(w) | Action::Replace(w) => {
                 *write_bytes.get_mut(w.target()) += source_size(item, w);
@@ -199,7 +271,6 @@ pub fn summarize(cmp: &Comparison, sel: &Selection) -> Summary {
             }
             Action::Nothing | Action::RenameCase(_) => {}
         }
-        let cat = category(item, sel);
         let bytes = action_bytes(item, action);
         match cat {
             Category::Same => {
@@ -233,12 +304,17 @@ pub fn summarize(cmp: &Comparison, sel: &Selection) -> Summary {
 
     let mut warnings = Vec::new();
     for side in [Side::Left, Side::Right] {
-        let t = std::mem::take(removes.get_mut(side));
-        if t.count > 0 {
+        let files = std::mem::take(removes.get_mut(side));
+        let folders = remove_folders.get(side);
+        if files.count + folders.count > 0 {
+            let mut first = files.first;
+            first.extend(folders.first.iter().cloned());
+            first.truncate(FIRST_FEW);
             warnings.push(Warning::Removes {
                 side,
-                count: t.count,
-                first: t.first,
+                count: files.count,
+                folders: folders.count,
+                first,
             });
         }
     }
@@ -257,7 +333,13 @@ pub fn summarize(cmp: &Comparison, sel: &Selection) -> Summary {
     Summary {
         totals,
         write_bytes,
+        write_files,
         remove_files,
+        new_folders,
+        remove_folders: PerSide::new(remove_folders.left.count, remove_folders.right.count),
+        rename_files,
+        rename_folders,
+        differs,
         side_files,
         warnings,
         deleted_on_right,
@@ -278,10 +360,16 @@ pub struct FolderRow {
     pub new: u64,
     pub changed: u64,
     pub remove: u64,
+    /// Unresolved conflicts only.
     pub conflicts: u64,
+    /// Folders to create and to remove, this one included.
+    pub new_folders: u64,
+    pub remove_folders: u64,
     pub transfer_bytes: u64,
     pub has_subfolders: bool,
     pub left_out: bool,
+    /// The row is not left out, but something in it is.
+    pub partly_left_out: bool,
 }
 
 impl FolderRow {
@@ -294,40 +382,52 @@ impl FolderRow {
             changed: 0,
             remove: 0,
             conflicts: 0,
+            new_folders: 0,
+            remove_folders: 0,
             transfer_bytes: 0,
             has_subfolders: false,
             left_out: false,
+            partly_left_out: false,
         }
     }
 
-    /// Adds one file's `item.action` (not the selection's) to the counts.
-    fn add_file(&mut self, item: &Item) {
-        match item.action {
-            Action::Copy(w) => {
-                self.new += 1;
-                self.transfer_bytes += source_size(item, w);
-            }
-            Action::Replace(w) => {
-                self.changed += 1;
-                self.transfer_bytes += source_size(item, w);
-            }
-            Action::RenameCase(_) | Action::KeepBoth => self.changed += 1,
+    /// Adds what the selection does with `item` when it is not left out.
+    fn add(&mut self, item: &Item, sel: &Selection) {
+        let action = sel.chosen_action(item);
+        let work = work(item, action);
+        for side in [Side::Left, Side::Right] {
+            self.new_folders += u64::from(*work.creates_folder.get(side));
+            self.remove_folders += u64::from(*work.removes_folder.get(side));
+        }
+        if !item_is_file(item) {
+            return;
+        }
+        match action {
+            Action::Copy(_) => self.new += 1,
+            Action::Replace(_) | Action::RenameCase(_) | Action::KeepBoth => self.changed += 1,
             Action::Remove(_) => self.remove += 1,
             Action::Nothing => {}
         }
-        if matches!(item.note, Some(Note::Conflict(_))) {
+        if !matches!(action, Action::Remove(_)) {
+            self.transfer_bytes += action_bytes(item, action);
+        }
+        if matches!(item.note, Some(Note::Conflict(_))) && sel.resolution_for(item).is_none() {
             self.conflicts += 1;
         }
     }
 }
 
 /// The child folders of `parent` in key order, then one row for the files
-/// directly inside `parent` (when there are any).
+/// directly inside `parent` (when there are any). A row counts what will sync.
+/// One that is left out counts what would if it were put back, which keeps
+/// anything left out inside it left out.
 pub fn folder_rows(cmp: &Comparison, sel: &Selection, parent: &RelPath) -> Vec<FolderRow> {
     let parent_key = parent.key();
     let child_depth = parent.depth() + 1;
     let mut children: BTreeMap<Key, FolderRow> = BTreeMap::new();
-    let mut loose = FolderRow::new(parent.clone(), true);
+    // All the files directly inside, and those that aren't left out one by one.
+    let mut all_loose = FolderRow::new(parent.clone(), true);
+    let mut kept_loose = all_loose.clone();
     let (mut loose_count, mut loose_left_out) = (0u64, 0u64);
 
     for (key, item) in subtree(cmp, &parent_key) {
@@ -336,9 +436,13 @@ pub fn folder_rows(cmp: &Comparison, sel: &Selection, parent: &RelPath) -> Vec<F
         }
         let depth = item.path.depth();
         if depth == child_depth && item_is_file(item) {
-            loose.add_file(item);
+            all_loose.add(item, sel);
             loose_count += 1;
-            loose_left_out += u64::from(sel.is_left_out(key));
+            if sel.is_left_out_below(&parent_key, key) {
+                loose_left_out += 1;
+            } else {
+                kept_loose.add(item, sel);
+            }
             continue;
         }
         // The child folder this item belongs to (or is).
@@ -359,8 +463,10 @@ pub fn folder_rows(cmp: &Comparison, sel: &Selection, parent: &RelPath) -> Vec<F
             // A folder below the child, or any file deeper than the child's own files.
             row.has_subfolders |= !item_is_file(item) || depth > child_depth + 1;
         }
-        if item_is_file(item) {
-            row.add_file(item);
+        if sel.is_left_out_below(&child_key, key) {
+            row.partly_left_out = true;
+        } else {
+            row.add(item, sel);
         }
     }
 
@@ -368,11 +474,15 @@ pub fn folder_rows(cmp: &Comparison, sel: &Selection, parent: &RelPath) -> Vec<F
         .into_iter()
         .map(|(key, mut row)| {
             row.left_out = sel.is_left_out(&key);
+            row.partly_left_out &= !row.left_out;
             row
         })
         .collect();
     if loose_count > 0 {
-        loose.left_out = sel.is_left_out(&parent_key) || loose_left_out == loose_count;
+        let all_out = loose_left_out == loose_count;
+        let mut loose = if all_out { all_loose } else { kept_loose };
+        loose.left_out = all_out || sel.is_left_out(&parent_key);
+        loose.partly_left_out = !loose.left_out && loose_left_out > 0;
         rows.push(loose);
     }
     rows
@@ -529,6 +639,7 @@ mod tests {
             [Warning::Removes {
                 side: Side::Right,
                 count: 5,
+                folders: 0,
                 first: vec![RelPath::new("r1"), RelPath::new("r2"), RelPath::new("r3")]
             }]
         );
@@ -721,6 +832,297 @@ mod tests {
                 .unwrap()
                 .left_out
         );
+    }
+
+    fn row(c: &Comparison, sel: &Selection, parent: &str, path: &str, loose: bool) -> FolderRow {
+        folder_rows(c, sel, &RelPath::new(parent))
+            .into_iter()
+            .find(|r| r.path.as_str() == path && r.loose_files == loose)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_row_counts_only_what_will_sync_and_says_when_part_is_left_out() {
+        let c = compare(
+            Mode::Mirror,
+            tree(&[("a/x", 1, 100), ("a/sub/y", 20, 100), ("b/z", 3, 100)]),
+            tree(&[]),
+            None,
+        );
+        let mut sel = Selection::default();
+        let a = row(&c, &sel, "", "a", false);
+        assert_eq!((a.new, a.transfer_bytes, a.partly_left_out), (2, 21, false));
+
+        sel.left_out.insert(key("a/sub"));
+        let a = row(&c, &sel, "", "a", false);
+        assert_eq!((a.new, a.transfer_bytes), (1, 1));
+        assert!(a.partly_left_out && !a.left_out);
+        assert!(!row(&c, &sel, "", "b", false).partly_left_out);
+
+        // A row that is left out itself shows what it would sync.
+        let sub = row(&c, &sel, "a", "a/sub", false);
+        assert_eq!((sub.new, sub.transfer_bytes), (1, 20));
+        assert!(sub.left_out && !sub.partly_left_out);
+        sel.left_out.insert(key("a"));
+        let a = row(&c, &sel, "", "a", false);
+        assert_eq!((a.new, a.transfer_bytes), (1, 1));
+        assert!(a.left_out && !a.partly_left_out);
+        let sub = row(&c, &sel, "a", "a/sub", false);
+        assert_eq!((sub.new, sub.left_out), (1, true));
+    }
+
+    #[test]
+    fn a_folder_with_only_same_files_left_out_below_is_partly_left_out() {
+        let spec = [("a/x", 1, 100), ("a/sub/y", 1, 100)];
+        let c = compare(Mode::Mirror, tree(&spec), tree(&spec), None);
+        let mut sel = Selection::default();
+        sel.left_out.insert(key("a/sub"));
+        assert!(row(&c, &sel, "", "a", false).partly_left_out);
+    }
+
+    #[test]
+    fn the_loose_files_row_can_be_partly_left_out() {
+        let c = compare(
+            Mode::Mirror,
+            tree(&[("one", 1, 100), ("two", 20, 100)]),
+            tree(&[]),
+            None,
+        );
+        let mut sel = Selection::default();
+        sel.left_out.insert(key("one"));
+        let r = row(&c, &sel, "", "", true);
+        assert_eq!((r.new, r.transfer_bytes), (1, 20));
+        assert!(r.partly_left_out && !r.left_out);
+        sel.left_out.insert(key("two"));
+        let r = row(&c, &sel, "", "", true);
+        assert_eq!((r.new, r.transfer_bytes), (2, 21));
+        assert!(!r.partly_left_out && r.left_out);
+    }
+
+    #[test]
+    fn rows_count_opted_in_files_and_resolved_conflicts_by_what_they_do() {
+        use crate::selection::Resolution;
+        let c = compare(
+            Mode::Update,
+            tree(&[("a/x", 4, 100)]),
+            tree(&[("a/", 0, 0)]),
+            Some(&state_of(&[("a/x", 4, 100)])),
+        );
+        let mut sel = Selection::default();
+        assert_eq!(row(&c, &sel, "", "a", false).new, 0);
+        sel.opted_in.insert(key("a/x"));
+        let a = row(&c, &sel, "", "a", false);
+        assert_eq!((a.new, a.transfer_bytes), (1, 4));
+
+        let c = compare(
+            Mode::TwoWay,
+            tree(&[("a/x", 4, 100), ("a/y", 1, 100)]),
+            tree(&[("a/x", 6, 200), ("a/y", 2, 200)]),
+            None,
+        );
+        let mut sel = Selection::default();
+        let a = row(&c, &sel, "", "a", false);
+        assert_eq!((a.changed, a.conflicts), (0, 2));
+        sel.resolutions.insert(key("a/x"), Resolution::KeepRight);
+        let a = row(&c, &sel, "", "a", false);
+        assert_eq!((a.changed, a.conflicts, a.transfer_bytes), (1, 1, 6));
+        sel.resolutions.insert(key("a/x"), Resolution::KeepBoth);
+        let a = row(&c, &sel, "", "a", false);
+        assert_eq!((a.changed, a.conflicts, a.transfer_bytes), (1, 1, 10));
+    }
+
+    #[test]
+    fn rows_count_the_folders_to_create_and_remove() {
+        let c = compare(
+            Mode::Mirror,
+            tree(&[("k", 1, 1), ("new/in/", 0, 0)]),
+            tree(&[("k", 1, 1), ("old/", 0, 0)]),
+            None,
+        );
+        let sel = Selection::default();
+        assert_eq!(row(&c, &sel, "", "new", false).new_folders, 2);
+        assert_eq!(row(&c, &sel, "", "old", false).remove_folders, 1);
+    }
+
+    /// The counts of `s` that describe work, taken from the plan's ops instead.
+    fn assert_matches_plan(c: &Comparison, sel: &Selection) {
+        use crate::plan::{OpKind, PlanOptions, build_plan};
+        let opts = PlanOptions {
+            labels: PerSide::new("L".into(), "R".into()),
+        };
+        let plan = build_plan(c, sel, &opts);
+        let s = summarize(c, sel);
+        let on = |side: Side, f: &dyn Fn(&OpKind) -> bool| {
+            plan.ops
+                .iter()
+                .filter(|o| o.kind.target_side() == side && f(&o.kind))
+                .count() as u64
+        };
+        for side in [Side::Left, Side::Right] {
+            let dirs = |k: &OpKind| matches!(k, OpKind::CreateDir { .. });
+            let copies = |k: &OpKind| matches!(k, OpKind::Copy { .. });
+            let removed = |k: &OpKind| {
+                matches!(
+                    k,
+                    OpKind::Remove {
+                        kind: Kind::Dir,
+                        ..
+                    }
+                )
+            };
+            assert_eq!(*s.new_folders.get(side), on(side, &dirs), "{plan:?}");
+            assert_eq!(*s.write_files.get(side), on(side, &copies), "{plan:?}");
+            assert_eq!(*s.remove_folders.get(side), on(side, &removed), "{plan:?}");
+        }
+        let work = s.new_folders.left
+            + s.new_folders.right
+            + s.write_files.left
+            + s.write_files.right
+            + s.remove_files.left
+            + s.remove_files.right
+            + s.remove_folders.left
+            + s.remove_folders.right
+            + s.rename_files
+            + s.rename_folders;
+        assert_eq!(work == 0, plan.ops.is_empty(), "{plan:?}");
+        assert!(s.differs || plan.ops.is_empty(), "{plan:?}");
+    }
+
+    #[test]
+    fn the_counts_match_the_plan() {
+        use crate::selection::Resolution;
+        let l = tree(&[
+            ("same/s", 1, 100),
+            ("new/deep/", 0, 0),
+            ("new/f", 0, 100),
+            ("Case/File", 1, 100),
+            ("Empty/", 0, 0),
+            ("fd", 1, 100),
+            ("df/", 0, 0),
+            ("df2/x", 1, 100),
+            ("both", 1, 100),
+        ]);
+        let r = tree(&[
+            ("same/s", 1, 100),
+            ("old/deep/", 0, 0),
+            ("old/f", 1, 100),
+            ("case/file", 1, 100),
+            ("empty/", 0, 0),
+            ("fd/x", 1, 100),
+            ("df", 1, 100),
+            ("df2", 1, 100),
+            ("both", 2, 200),
+        ]);
+        let state = state_of(&[
+            ("same/s", 1, 100),
+            ("old/deep/", 0, 0),
+            ("old/f", 1, 100),
+            ("new/deep/", 0, 0),
+        ]);
+        for mode in [Mode::Mirror, Mode::Update, Mode::TwoWay] {
+            for state in [None, Some(&state)] {
+                let c = compare(mode, l.clone(), r.clone(), state);
+                let mut sel = Selection::default();
+                assert_matches_plan(&c, &sel);
+                sel.opted_in.insert(key("new"));
+                assert_matches_plan(&c, &sel);
+                for res in [
+                    Resolution::KeepLeft,
+                    Resolution::KeepRight,
+                    Resolution::KeepBoth,
+                ] {
+                    for k in c.items.keys() {
+                        sel.resolutions.insert(k.clone(), res);
+                    }
+                    assert_matches_plan(&c, &sel);
+                }
+                for out in ["new/deep", "old", "df", "fd"] {
+                    sel.left_out.insert(key(out));
+                    assert_matches_plan(&c, &sel);
+                }
+                sel.left_out.insert(key(""));
+                assert_matches_plan(&c, &sel);
+                assert!(summarize(&c, &sel).differs);
+            }
+        }
+    }
+
+    #[test]
+    fn folder_only_changes_are_counted_and_warned_about() {
+        let c = compare(
+            Mode::Mirror,
+            tree(&[("k", 1, 1), ("new/", 0, 0)]),
+            tree(&[("k", 1, 1), ("old/in/", 0, 0)]),
+            None,
+        );
+        let s = summarize(&c, &Selection::default());
+        assert_eq!((s.new_folders.right, s.remove_folders.right), (1, 2));
+        assert_eq!(
+            s.warnings,
+            [Warning::Removes {
+                side: Side::Right,
+                count: 0,
+                folders: 2,
+                first: vec![RelPath::new("old"), RelPath::new("old/in")]
+            }]
+        );
+    }
+
+    #[test]
+    fn a_removal_warning_names_files_before_folders() {
+        let c = compare(
+            Mode::Mirror,
+            tree(&[("k", 1, 1)]),
+            tree(&[("k", 1, 1), ("old/f", 1, 1), ("z", 1, 1)]),
+            None,
+        );
+        assert_eq!(
+            summarize(&c, &Selection::default()).warnings,
+            [Warning::Removes {
+                side: Side::Right,
+                count: 2,
+                folders: 1,
+                first: vec![
+                    RelPath::new("old/f"),
+                    RelPath::new("z"),
+                    RelPath::new("old")
+                ]
+            }]
+        );
+    }
+
+    #[test]
+    fn case_renames_are_counted_by_kind() {
+        let c = compare(
+            Mode::Mirror,
+            tree(&[("Dir/A", 1, 1)]),
+            tree(&[("dir/a", 1, 1)]),
+            None,
+        );
+        let s = summarize(&c, &Selection::default());
+        assert_eq!((s.rename_files, s.rename_folders), (1, 1));
+    }
+
+    #[test]
+    fn differs_is_false_only_when_everything_is_the_same() {
+        let same = [("a/x", 1, 100)];
+        let c = compare(Mode::Mirror, tree(&same), tree(&same), None);
+        assert!(!summarize(&c, &Selection::default()).differs);
+        // Newer on the right, and a skipped item: nothing will run.
+        let c = compare(
+            Mode::Update,
+            tree(&[("a", 1, 100)]),
+            tree(&[("a", 2, 200)]),
+            None,
+        );
+        assert!(summarize(&c, &Selection::default()).differs);
+        let c = compare(
+            Mode::Mirror,
+            blocked(tree(&same), "d", crate::scan::BlockReason::Link),
+            tree(&same),
+            None,
+        );
+        assert!(summarize(&c, &Selection::default()).differs);
     }
 
     #[test]

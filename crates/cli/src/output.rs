@@ -37,12 +37,26 @@ fn examples(first: &[RelPath], count: u64) -> String {
 
 fn warning_line(c: &Compared, w: &Warning) -> String {
     match w {
-        Warning::Removes { side, count, first } => format!(
-            "Warning: {} will be removed from {}: {}",
-            plural(*count, "file", "files"),
-            device_name(c, *side),
-            examples(first, *count)
-        ),
+        Warning::Removes {
+            side,
+            count,
+            folders,
+            first,
+        } => {
+            let mut what = Vec::new();
+            if *count > 0 {
+                what.push(plural(*count, "file", "files"));
+            }
+            if *folders > 0 {
+                what.push(plural(*folders, "empty folder", "empty folders"));
+            }
+            format!(
+                "Warning: {} will be removed from {}: {}",
+                what.join(" and "),
+                device_name(c, *side),
+                examples(first, *count + *folders)
+            )
+        }
         Warning::ReplacesNewer { count, first } => format!(
             "Warning: {} on {} {} newer and will be replaced: {}",
             plural(*count, "file", "files"),
@@ -91,6 +105,11 @@ pub fn summary_text(c: &Compared, s: &Summary) -> String {
         format!("Remove: {} ({})", t.remove.files, fmt_bytes(t.remove.bytes)),
         format!("Same: {}", t.same.files),
     ];
+    let add = s.new_folders.left + s.new_folders.right;
+    let remove = s.remove_folders.left + s.remove_folders.right;
+    if add + remove > 0 {
+        lines.push(format!("Folders: {add} to add, {remove} to remove"));
+    }
     if c.mode == Mode::TwoWay {
         lines.push(format!("Conflicts: {}", t.conflicts));
     }

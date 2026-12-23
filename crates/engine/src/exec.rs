@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -47,12 +47,15 @@ impl Default for ExecOptions {
 }
 
 /// The user's controls over a running sync, shared with the interface. Only
-/// flags: workers waiting in the executor look at them at least every 100 ms.
+/// flags and a count: workers waiting in the executor look at them at least
+/// every 100 ms.
 #[derive(Debug, Default)]
 pub struct Control {
     paused: AtomicBool,
     cancelled: AtomicBool,
     retry: AtomicBool,
+    /// How many times `resume` was called.
+    resumes: AtomicU64,
 }
 
 impl Control {
@@ -60,7 +63,10 @@ impl Control {
         self.paused.store(true, Ordering::SeqCst);
     }
 
+    /// Counted before the pause ends, so a worker that no longer sees the
+    /// pause always sees the count.
     pub fn resume(&self) {
+        self.resumes.fetch_add(1, Ordering::SeqCst);
         self.paused.store(false, Ordering::SeqCst);
     }
 
@@ -79,6 +85,10 @@ impl Control {
 
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
+    }
+
+    fn resumes(&self) -> u64 {
+        self.resumes.load(Ordering::SeqCst)
     }
 
     /// Whether `retry_now` was called since the last look. Clears it.
@@ -328,8 +338,11 @@ fn problems(plan: &Plan, outcomes: &[OpOutcome]) -> Vec<Problem> {
 /// Whenever a wait ends, with `Resumed` or `ConnectionBack`, the worker that
 /// ends it checks that both folders are reachable, the right one first,
 /// before any op runs again; the others wait. A folder that isn't is waited
-/// for in the same way. So when `fs` reports a swapped drive as unreachable,
-/// as the engine's does, a drive swapped during a pause is never written to.
+/// for in the same way. The check must have begun after the latest
+/// [`Control::resume`], so one that another pause and resume overtook is made
+/// again, and a pause and resume that no worker saw is checked too. So when
+/// `fs` reports a swapped drive as unreachable, as the engine's does, a drive
+/// swapped during a pause is never written to.
 pub fn execute(
     plan: &Plan,
     roots: &PerSide<PathBuf>,
@@ -468,9 +481,14 @@ struct GateState {
     /// A worker is checking whether folders are reachable: its op's, after
     /// the op failed, or both, after a wait ended.
     checking: bool,
-    /// A wait ended, and both folders must be found reachable before any op
-    /// runs again (see [`Ctx::check_folders`]). Every worker holds until then.
+    /// A lost connection came back, and both folders must be found reachable
+    /// before any op runs again (see [`Ctx::check_folders`]). Every worker
+    /// holds until then.
     recheck: bool,
+    /// The count of [`Control::resume`] calls when the last check that found
+    /// both folders reachable began. A drive may have been swapped during
+    /// any later pause, so every worker holds while the count is higher.
+    checked_resumes: u64,
     /// How many times a lost connection came back.
     reconnects: u64,
     /// Why the run stops early, once it does.
@@ -540,19 +558,19 @@ impl Ctx<'_> {
             if self.stopping(&mut state) {
                 return false;
             }
+            // The pause is read before the count of resumes: once the pause
+            // is over, the count includes the resume that ended it.
             let paused = self.control.is_paused();
             if paused != state.paused {
                 state.paused = paused;
                 if paused {
                     self.sink.emit(Event::Paused);
                 } else {
-                    // A drive may have been swapped during the pause.
-                    state.recheck = true;
                     self.sink.emit(Event::Resumed);
                 }
             }
             if !paused && state.lost.is_none() {
-                if !state.recheck {
+                if !state.recheck && state.checked_resumes == self.control.resumes() {
                     return true;
                 }
                 if !state.checking {
@@ -809,19 +827,23 @@ impl Ctx<'_> {
     /// The check after a wait ends: both folders must be reachable, the
     /// right one first, before any op runs again. One that isn't is waited
     /// for as a lost connection, and then both are checked again. Clears
-    /// `recheck`. Called while no other worker checks or waits for a folder.
-    /// `None` once the run is stopping.
+    /// `recheck`. A resume during the check leaves `checked_resumes` behind,
+    /// so [`Ctx::hold`] checks again before it lets an op run. Called while no
+    /// other worker checks or waits for a folder. `None` once the run is
+    /// stopping.
     fn check_folders<'s>(
         &'s self,
         mut state: MutexGuard<'s, GateState>,
     ) -> Option<MutexGuard<'s, GateState>> {
         loop {
+            let resumes = self.control.resumes();
             let lost;
             (state, lost) = self.find_unreachable(state, [Side::Right, Side::Left]);
             match lost {
                 Some(side) => state = self.wait_for_connection(state, side)?,
                 None => {
                     state.recheck = false;
+                    state.checked_resumes = resumes;
                     self.gate.changed.notify_all();
                     return Some(state);
                 }

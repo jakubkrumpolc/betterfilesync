@@ -5,4 +5,4 @@ import type { SkippedView } from "./SkippedView";
 import type { TotalsView } from "./TotalsView";
 import type { WarningView } from "./WarningView";
 
-export type ReviewView = { totals: TotalsView, writeBytes: Sides<number>, removeFiles: Sides<number>, freeBytes: Sides<number | null>, warnings: Array<WarningView>, deletedOnRight: number, skipped: Array<SkippedView>, guards: Array<GuardView>, };
+export type ReviewView = { totals: TotalsView, writeBytes: Sides<number>, writeFiles: Sides<number>, removeFiles: Sides<number>, newFolders: Sides<number>, removeFolders: Sides<number>, renameFiles: number, renameFolders: number, differs: boolean, freeBytes: Sides<number | null>, warnings: Array<WarningView>, deletedOnRight: number, skipped: Array<SkippedView>, guards: Array<GuardView>, };

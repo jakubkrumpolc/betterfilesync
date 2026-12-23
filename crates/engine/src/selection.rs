@@ -51,12 +51,28 @@ impl Selection {
         }
     }
 
+    /// True when `key`, or a folder that holds it, is left out one by one:
+    /// `folder` itself and what is above it don't count.
+    pub(crate) fn is_left_out_below(&self, folder: &Key, key: &Key) -> bool {
+        !self.left_out.is_empty()
+            && std::iter::once(key.clone())
+                .chain(key.ancestors())
+                .take_while(|k| k != folder)
+                .any(|k| self.left_out.contains(&k))
+    }
+
     /// The action that will run for `item` once the selection is applied.
     pub fn effective_action(&self, item: &Item) -> Action {
-        let key = item.path.key();
-        if self.is_left_out(&key) {
-            return Action::Nothing;
+        if self.is_left_out(&item.path.key()) {
+            Action::Nothing
+        } else {
+            self.chosen_action(item)
         }
+    }
+
+    /// The action for `item` when it is not left out.
+    pub(crate) fn chosen_action(&self, item: &Item) -> Action {
+        let key = item.path.key();
         if item.note == Some(Note::DeletedOnRight) && self.is_opted_in(&key) {
             return Action::Copy(Way::ToRight);
         }
