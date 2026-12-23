@@ -1,22 +1,44 @@
-import { invoke } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEffect, useState } from "react";
+import { useEffect, useReducer, useRef } from "react";
+import { type Api, ApiContext, realApi } from "./api";
+import { installNativeBehavior } from "./lib/native";
+import { watchTheme } from "./lib/theme";
+import { type AppState, initialState, reducer } from "./state";
 
-// Placeholder shell; replaced by the real view router in Task 11.
-export default function App() {
-  const [version, setVersion] = useState<string | null>(null);
+type Props = {
+  api?: Api;
+  /** The state to start in; demo mode passes a screen's state. */
+  initial?: AppState;
+  /** Forces the theme; demo mode only. */
+  theme?: "light" | "dark";
+};
+
+export default function App({ api = realApi, initial = initialState, theme }: Props) {
+  const [state] = useReducer(reducer, initial);
+  const shown = useRef(false);
 
   useEffect(() => {
-    let cancelled = false;
-    invoke<string>("app_version").then(async (v) => {
-      if (cancelled) return;
-      setVersion(v);
-      await getCurrentWindow().show();
+    const removeNative = installNativeBehavior(window);
+    const stopTheme = watchTheme(document.documentElement, api, theme);
+    // After the first paint. The window must show whatever else fails.
+    const frame = requestAnimationFrame(() => {
+      if (shown.current) return;
+      shown.current = true;
+      api.showWindow().catch((error) => console.error("FileSync: could not show the window", error));
     });
     return () => {
-      cancelled = true;
+      cancelAnimationFrame(frame);
+      stopTheme();
+      removeNative();
     };
-  }, []);
+  }, [api, theme]);
 
-  return <main>{version ? `FileSync ${version}` : ""}</main>;
+  return (
+    <ApiContext.Provider value={api}>
+      {/* Placeholder: the screens replace it in later tasks. */}
+      <main data-view={state.view.name}>
+        <h1>FileSync</h1>
+        <p>{state.view.name} screen</p>
+      </main>
+    </ApiContext.Provider>
+  );
 }

@@ -1,0 +1,161 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { open } from "@tauri-apps/plugin-dialog";
+import { isPermissionGranted, sendNotification } from "@tauri-apps/plugin-notification";
+import { createContext, useContext } from "react";
+import type { CompareOutcome } from "./bindings/CompareOutcome";
+import type { DeviceTile } from "./bindings/DeviceTile";
+import type { FolderRowView } from "./bindings/FolderRowView";
+import type { FolderStatus } from "./bindings/FolderStatus";
+import type { ItemPage } from "./bindings/ItemPage";
+import type { ItemQueryView } from "./bindings/ItemQueryView";
+import type { Mode } from "./bindings/Mode";
+import type { ProgressView } from "./bindings/ProgressView";
+import type { RecentView } from "./bindings/RecentView";
+import type { Resolution } from "./bindings/Resolution";
+import type { ScanProgressView } from "./bindings/ScanProgressView";
+import type { SelectionResult } from "./bindings/SelectionResult";
+import type { SettingsResult } from "./bindings/SettingsResult";
+import type { SettingsView } from "./bindings/SettingsView";
+import type { Side } from "./bindings/Side";
+import type { SyncOutcome } from "./bindings/SyncOutcome";
+import type { WindowLook } from "./bindings/WindowLook";
+
+export type DropEvent =
+  | { type: "over"; x: number; y: number }
+  | { type: "drop"; x: number; y: number; paths: string[] }
+  | { type: "leave" }; // x and y are CSS px
+
+/**
+ * Every backend or window call the interface makes.
+ *
+ * Two path formats, never mixed. A display path is backslash-separated, as
+ * shown to the user (`FolderRowView.path`, relative to the folder; "" is
+ * the top): `folderRows(parent)`, `setLooseFiles(parent)` and `expanded`
+ * take these. A row key is slash-separated (`FolderRowView.key`,
+ * `ItemRowView.key`): `setLeftOut`, `setOptedIn` and `setResolution` take
+ * these.
+ */
+export interface Api {
+  appVersion(): Promise<string>;
+  windowLook(): Promise<WindowLook>;
+  listDevices(): Promise<DeviceTile[]>;
+  inspectFolder(path: string): Promise<FolderStatus>;
+  startCompare(left: string, right: string, mode: Mode): Promise<CompareOutcome>;
+  cancelCompare(): Promise<void>;
+  folderRows(parent: string): Promise<FolderRowView[]>;
+  setLeftOut(key: string, leftOut: boolean, expanded: string[]): Promise<SelectionResult>;
+  setLooseFiles(parent: string, included: boolean, expanded: string[]): Promise<SelectionResult>;
+  setOptedIn(key: string, optedIn: boolean, expanded: string[]): Promise<SelectionResult>;
+  setResolution(
+    key: string,
+    resolution: Resolution | null,
+    expanded: string[],
+  ): Promise<SelectionResult>;
+  queryItems(query: ItemQueryView): Promise<ItemPage>;
+  startSync(confirmed: boolean): Promise<SyncOutcome>;
+  pauseSync(): Promise<void>;
+  resumeSync(): Promise<void>;
+  cancelSync(): Promise<void>;
+  retrySyncNow(): Promise<void>;
+  openLog(): Promise<void>;
+  openRestoreFolder(side: Side): Promise<void>;
+  recentList(): Promise<RecentView[]>;
+  recentRemove(id: string): Promise<RecentView[]>;
+  settingsGet(): Promise<SettingsView>;
+  settingsAdd(name: string): Promise<SettingsResult>;
+  settingsRemove(name: string): Promise<SettingsResult>;
+  onCompareProgress(cb: (p: ScanProgressView) => void): Promise<() => void>;
+  onSyncProgress(cb: (p: ProgressView) => void): Promise<() => void>;
+  onDrivesChanged(cb: () => void): Promise<() => void>;
+  onFocus(cb: () => void): Promise<() => void>;
+  onDragDrop(cb: (e: DropEvent) => void): Promise<() => void>;
+  /** `cb` returns true to let the window close. */
+  onCloseRequested(cb: () => boolean): Promise<() => void>;
+  /** Opens "Choose a folder"; null when the user cancels. */
+  pickFolder(defaultPath: string | null): Promise<string | null>;
+  /** Title "FileSync". Silently skipped without permission. */
+  notify(body: string): Promise<void>;
+  showWindow(): Promise<void>;
+  /** Destroys the window, so the close handler does not run again. */
+  closeWindow(): Promise<void>;
+}
+
+type TauriDrop =
+  | { type: "enter" | "over"; position: { x: number; y: number }; paths?: string[] }
+  | { type: "drop"; position: { x: number; y: number }; paths: string[] }
+  | { type: "leave" };
+
+/** The webview reports physical pixels; the interface uses CSS pixels. */
+export function dropEventOf(e: TauriDrop, pixelRatio: number): DropEvent {
+  if (e.type === "leave") return { type: "leave" };
+  const x = e.position.x / pixelRatio;
+  const y = e.position.y / pixelRatio;
+  return e.type === "drop" ? { type: "drop", x, y, paths: e.paths } : { type: "over", x, y };
+}
+
+export const realApi: Api = {
+  appVersion: () => invoke("app_version"),
+  windowLook: () => invoke("window_look"),
+  listDevices: () => invoke("list_devices"),
+  inspectFolder: (path) => invoke("inspect_folder", { path }),
+  startCompare: (left, right, mode) => invoke("start_compare", { left, right, mode }),
+  cancelCompare: () => invoke("cancel_compare"),
+  folderRows: (parent) => invoke("folder_rows", { parent }),
+  setLeftOut: (key, leftOut, expanded) => invoke("set_left_out", { key, leftOut, expanded }),
+  setLooseFiles: (parent, included, expanded) =>
+    invoke("set_loose_files", { parent, included, expanded }),
+  setOptedIn: (key, optedIn, expanded) => invoke("set_opted_in", { key, optedIn, expanded }),
+  setResolution: (key, resolution, expanded) =>
+    invoke("set_resolution", { key, resolution, expanded }),
+  queryItems: (query) => invoke("query_items", { query }),
+  startSync: (confirmed) => invoke("start_sync", { confirmed }),
+  pauseSync: () => invoke("pause_sync"),
+  resumeSync: () => invoke("resume_sync"),
+  cancelSync: () => invoke("cancel_sync"),
+  retrySyncNow: () => invoke("retry_sync_now"),
+  openLog: () => invoke("open_log"),
+  openRestoreFolder: (side) => invoke("open_restore_folder", { side }),
+  recentList: () => invoke("recent_list"),
+  recentRemove: (id) => invoke("recent_remove", { id }),
+  settingsGet: () => invoke("settings_get"),
+  settingsAdd: (name) => invoke("settings_add", { name }),
+  settingsRemove: (name) => invoke("settings_remove", { name }),
+  onCompareProgress: (cb) => listen<ScanProgressView>("compare-progress", (e) => cb(e.payload)),
+  onSyncProgress: (cb) => listen<ProgressView>("sync-progress", (e) => cb(e.payload)),
+  onDrivesChanged: (cb) => listen("drives-changed", () => cb()),
+  onFocus: (cb) =>
+    getCurrentWindow().onFocusChanged(({ payload: focused }) => {
+      if (focused) cb();
+    }),
+  onDragDrop: (cb) =>
+    getCurrentWebview().onDragDropEvent((e) =>
+      cb(dropEventOf(e.payload as TauriDrop, window.devicePixelRatio || 1)),
+    ),
+  onCloseRequested: (cb) =>
+    getCurrentWindow().onCloseRequested((event) => {
+      if (!cb()) event.preventDefault();
+    }),
+  pickFolder: async (defaultPath) => {
+    const picked = await open({
+      directory: true,
+      multiple: false,
+      defaultPath: defaultPath ?? undefined,
+      title: "Choose a folder",
+    });
+    return typeof picked === "string" ? picked : null;
+  },
+  notify: async (body) => {
+    if (await isPermissionGranted()) sendNotification({ title: "FileSync", body });
+  },
+  showWindow: () => getCurrentWindow().show(),
+  closeWindow: () => getCurrentWindow().destroy(),
+};
+
+export const ApiContext = createContext<Api>(realApi);
+
+export function useApi(): Api {
+  return useContext(ApiContext);
+}

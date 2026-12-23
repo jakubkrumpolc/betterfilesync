@@ -1,0 +1,111 @@
+import { vi } from "vitest";
+import type { Api, DropEvent } from "../api";
+import type { ProgressView } from "../bindings/ProgressView";
+import type { ScanProgressView } from "../bindings/ScanProgressView";
+import {
+  fixtureCompare,
+  fixtureDevices,
+  fixtureLeftStatus,
+  fixtureLook,
+  fixtureRecent,
+  fixtureRows,
+  fixtureSettings,
+} from "../demo/fixtures";
+
+type Emitters = {
+  compareProgress(p: ScanProgressView): void;
+  syncProgress(p: ProgressView): void;
+  drivesChanged(): void;
+  focus(): void;
+  dragDrop(e: DropEvent): void;
+  /** Runs the close handlers; true when the window may close. */
+  closeRequested(): boolean;
+};
+
+/** A listener list behind one `onX` method. */
+function channel<T>() {
+  const listeners = new Set<(v: T) => void>();
+  return {
+    on: vi.fn(async (cb: (v: T) => void) => {
+      listeners.add(cb);
+      return () => void listeners.delete(cb);
+    }),
+    send: (v: T) => listeners.forEach((cb) => cb(v)),
+  };
+}
+
+const selection = { review: fixtureCompare.review, rows: [] };
+const report = {
+  end: { type: "completed" as const },
+  counts: { copied: 1148, replaced: 37, removed: 6, removedFolders: 0, renamed: 0, skipped: 0 },
+  problems: [],
+  bytesCopied: 31_600_000_000,
+  seconds: 754,
+  hasLog: true,
+  restoreSides: [],
+  stateError: null,
+};
+
+/** Every method is a `vi.fn` with a fixture-based default. */
+export function makeFakeApi(overrides: Partial<Api> = {}): Api & { emit: Emitters } {
+  const compareProgress = channel<ScanProgressView>();
+  const syncProgress = channel<ProgressView>();
+  const drivesChanged = channel<void>();
+  const focus = channel<void>();
+  const dragDrop = channel<DropEvent>();
+  const closeHandlers = new Set<() => boolean>();
+  const done = () => Promise.resolve();
+
+  const api: Api = {
+    appVersion: vi.fn(async () => "0.1.0"),
+    windowLook: vi.fn(async () => fixtureLook),
+    listDevices: vi.fn(async () => fixtureDevices),
+    inspectFolder: vi.fn(async () => fixtureLeftStatus),
+    startCompare: vi.fn(async () => ({ type: "compared" as const, view: fixtureCompare })),
+    cancelCompare: vi.fn(done),
+    folderRows: vi.fn(async () => fixtureRows),
+    setLeftOut: vi.fn(async () => selection),
+    setLooseFiles: vi.fn(async () => selection),
+    setOptedIn: vi.fn(async () => selection),
+    setResolution: vi.fn(async () => selection),
+    queryItems: vi.fn(async () => ({ rows: [], total: 0 })),
+    startSync: vi.fn(async () => ({ type: "done" as const, report })),
+    pauseSync: vi.fn(done),
+    resumeSync: vi.fn(done),
+    cancelSync: vi.fn(done),
+    retrySyncNow: vi.fn(done),
+    openLog: vi.fn(done),
+    openRestoreFolder: vi.fn(done),
+    recentList: vi.fn(async () => fixtureRecent),
+    recentRemove: vi.fn(async (id: string) => fixtureRecent.filter((r) => r.id !== id)),
+    settingsGet: vi.fn(async () => fixtureSettings),
+    settingsAdd: vi.fn(async () => ({ type: "saved" as const, settings: fixtureSettings })),
+    settingsRemove: vi.fn(async () => ({ type: "saved" as const, settings: fixtureSettings })),
+    onCompareProgress: compareProgress.on,
+    onSyncProgress: syncProgress.on,
+    onDrivesChanged: vi.fn((cb) => drivesChanged.on(() => cb())),
+    onFocus: vi.fn((cb) => focus.on(() => cb())),
+    onDragDrop: dragDrop.on,
+    onCloseRequested: vi.fn(async (cb) => {
+      closeHandlers.add(cb);
+      return () => void closeHandlers.delete(cb);
+    }),
+    pickFolder: vi.fn(async () => null),
+    notify: vi.fn(done),
+    showWindow: vi.fn(done),
+    closeWindow: vi.fn(done),
+  };
+  const emit: Emitters = {
+    compareProgress: compareProgress.send,
+    syncProgress: syncProgress.send,
+    drivesChanged: () => drivesChanged.send(undefined),
+    focus: () => focus.send(undefined),
+    dragDrop: dragDrop.send,
+    closeRequested: () => {
+      let allowed = true;
+      for (const cb of closeHandlers) allowed = cb() && allowed;
+      return allowed;
+    },
+  };
+  return Object.assign(api, overrides, { emit });
+}

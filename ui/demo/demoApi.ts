@@ -1,0 +1,89 @@
+// DEV only: main.tsx loads this by dynamic import behind import.meta.env.DEV,
+// so none of it (nor the fixtures) reaches the production bundle.
+import type { Api } from "../api";
+import type { AppState } from "../state";
+import { initialState } from "../state";
+import {
+  fixtureCompare,
+  fixtureDevices,
+  fixtureLeftStatus,
+  fixtureLook,
+  fixtureRecent,
+  fixtureRightStatus,
+  fixtureRows,
+  fixtureSettings,
+  homenas,
+  samsung,
+} from "./fixtures";
+
+const none = async () => () => {};
+const selection = { review: fixtureCompare.review, rows: [] };
+
+/** A fake Api that answers from the fixtures. Events never fire. */
+export const demoApi: Api = {
+  appVersion: async () => "0.1.0",
+  windowLook: async () => fixtureLook,
+  listDevices: async () => fixtureDevices,
+  inspectFolder: async (path) => (path.startsWith("\\\\") ? fixtureRightStatus : fixtureLeftStatus),
+  startCompare: async () => ({ type: "compared", view: fixtureCompare }),
+  cancelCompare: async () => {},
+  folderRows: async () => fixtureRows,
+  setLeftOut: async () => selection,
+  setLooseFiles: async () => selection,
+  setOptedIn: async () => selection,
+  setResolution: async () => selection,
+  queryItems: async () => ({ rows: [], total: 0 }),
+  startSync: async () => ({ type: "cancelledBeforeStart" }),
+  pauseSync: async () => {},
+  resumeSync: async () => {},
+  cancelSync: async () => {},
+  retrySyncNow: async () => {},
+  openLog: async () => {},
+  openRestoreFolder: async () => {},
+  recentList: async () => fixtureRecent,
+  recentRemove: async (id) => fixtureRecent.filter((r) => r.id !== id),
+  settingsGet: async () => fixtureSettings,
+  settingsAdd: async () => ({ type: "saved", settings: fixtureSettings }),
+  settingsRemove: async () => ({ type: "saved", settings: fixtureSettings }),
+  onCompareProgress: none,
+  onSyncProgress: none,
+  onDrivesChanged: none,
+  onFocus: none,
+  onDragDrop: none,
+  onCloseRequested: none,
+  pickFolder: async () => null,
+  notify: async () => {},
+  showWindow: async () => {},
+  closeWindow: async () => {},
+};
+
+/** The state a `?demo=<screen>` URL starts in. Screens not built yet show their placeholder. */
+export function demoState(screen: string): AppState {
+  const panels = {
+    left: { path: fixtureLeftStatus.path, status: fixtureLeftStatus, memo: samsung, recentId: null },
+    right: { path: fixtureRightStatus.path, status: fixtureRightStatus, memo: homenas, recentId: null },
+  };
+  switch (screen) {
+    case "comparing":
+      return { ...initialState, panels, view: { name: "comparing" }, scan: { left: 48210, right: 31995 } };
+    case "compare":
+      return {
+        ...initialState,
+        panels,
+        mode: fixtureCompare.mode,
+        view: { name: "compare" },
+        compare: fixtureCompare,
+        rowsByParent: { "": fixtureRows },
+      };
+    case "files":
+      return {
+        ...demoState("compare"),
+        view: { name: "files", categories: ["new"], title: "New files" },
+      };
+    case "syncing":
+    case "done":
+      return { ...demoState("compare"), view: { name: screen } };
+    default:
+      return initialState;
+  }
+}

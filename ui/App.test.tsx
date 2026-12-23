@@ -1,19 +1,86 @@
-import { render, screen, waitFor } from "@testing-library/react";
-import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import { afterEach, expect, test, vi } from "vitest";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "./App";
+import { makeFakeApi } from "./test/fakeApi";
 
-afterEach(() => clearMocks());
+beforeEach(() => {
+  document.documentElement.removeAttribute("data-theme");
+  document.documentElement.removeAttribute("style");
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query.includes("dark"),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }));
+});
+afterEach(() => vi.unstubAllGlobals());
 
-test("shows the version", async () => {
-  const shown = vi.fn();
-  mockWindows("main");
-  mockIPC((cmd) => {
-    if (cmd === "app_version") return "0.1.0";
-    if (cmd === "plugin:window|show") shown();
-    return null;
+test("starts on the Start view", () => {
+  render(<App api={makeFakeApi()} />);
+  expect(screen.getByRole("main")).toHaveAttribute("data-view", "start");
+});
+
+test("showWindow is called once after the first render, even in StrictMode", async () => {
+  const api = makeFakeApi();
+  render(
+    <StrictMode>
+      <App api={api} />
+    </StrictMode>,
+  );
+  await waitFor(() => expect(api.showWindow).toHaveBeenCalled());
+  await new Promise((r) => setTimeout(r, 50));
+  expect(api.showWindow).toHaveBeenCalledTimes(1);
+});
+
+test("windowLook is applied to <html>", async () => {
+  const api = makeFakeApi({
+    windowLook: vi.fn().mockResolvedValue({ mica: true, accentLight: "#112233", accentDark: "#445566" }),
   });
-  render(<App />);
-  expect(await screen.findByText("FileSync 0.1.0")).toBeInTheDocument();
-  await waitFor(() => expect(shown).toHaveBeenCalled());
+  render(<App api={api} />);
+  await waitFor(() =>
+    expect(document.documentElement.style.getPropertyValue("--accent")).toBe("#445566"),
+  );
+  expect(document.documentElement.dataset.theme).toBe("dark");
+  expect(document.documentElement.classList.contains("mica")).toBe(true);
+});
+
+test("the window is shown even when windowLook rejects", async () => {
+  const api = makeFakeApi({ windowLook: vi.fn().mockRejectedValue(new Error("no look")) });
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  render(<App api={api} />);
+  await waitFor(() => expect(api.showWindow).toHaveBeenCalledTimes(1));
+  expect(document.documentElement.dataset.theme).toBe("dark");
+  log.mockRestore();
+});
+
+test("the window is shown even when listening for focus rejects", async () => {
+  const api = makeFakeApi({ onFocus: vi.fn().mockRejectedValue(new Error("no events")) });
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  render(<App api={api} />);
+  await waitFor(() => expect(api.showWindow).toHaveBeenCalledTimes(1));
+  log.mockRestore();
+});
+
+test("subscriptions are removed on unmount, even if unmount comes first", async () => {
+  let resolve!: (un: () => void) => void;
+  const unlisten = vi.fn();
+  const api = makeFakeApi({
+    onFocus: vi.fn(() => new Promise<() => void>((r) => (resolve = r))),
+  });
+  const { unmount } = render(<App api={api} />);
+  unmount();
+  await act(async () => resolve(unlisten));
+  expect(unlisten).toHaveBeenCalledTimes(1);
+});
+
+test("the native behaviour is installed once and removed on unmount", () => {
+  const { unmount } = render(<App api={makeFakeApi()} />);
+  const blocked = () => {
+    const e = new KeyboardEvent("keydown", { key: "F5", cancelable: true });
+    window.dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+  expect(blocked()).toBe(true);
+  unmount();
+  expect(blocked()).toBe(false);
 });
