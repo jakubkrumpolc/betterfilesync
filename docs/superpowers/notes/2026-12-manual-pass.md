@@ -50,3 +50,27 @@ Status: local NTFS pre-checks done. The device runs wait for the owner.
 
 - Scan of 100,000 files: 2.1 s (limit 10 s).
 - Compare plus summarize of 1,000,000 files: 3.2 s plus 0.3 s, peak 582 MiB including the test's own inputs (limit 1 GiB).
+
+## App checks (pending owner)
+
+Run these in the app, with test folders only, as in Setup above.
+
+| # | Check | Result | Notes |
+|---|---|---|---|
+| A1 | Mica on Windows 11, and dark mode follows Windows. | pending (owner) | |
+| A2 | The accent colour follows a change in Windows Settings once the window regains focus. | pending (owner) | |
+| A3 | Plugging the SSD in or out updates its panel within 2 s. | pending (owner) | |
+| A4 | A NAS with sleeping disks shows "Waking HOMENAS…", then becomes ready. | pending (owner) | |
+| A5 | Dragging a folder from File Explorer onto each panel. | pending (owner) | |
+| A6 | A Recent pair after the SSD's drive letter changed. | pending (owner) | |
+| A7 | Pause, swap the SSD for another with the same letter, resume: the sync waits and writes nothing to the other SSD. | pending (owner) | |
+| A8 | The taskbar button shows progress, and turns yellow while paused or waiting. | pending (owner) | |
+| A9 | A notification appears when the window isn't focused at the end. | pending (owner) | |
+| A10 | The whole flow works with the keyboard only. | pending (owner) | |
+| A11 | Closing the window during a sync asks first. | pending (owner) | |
+| A12 | The installer installs per user, and the app starts from the Start menu. | pending (owner) | |
+| A13 | Open log and Open restore folder open the right place, including a restore folder on the NAS. | pending (owner) | |
+| A14 | Unplugging the drive mid-sync shows "Lost connection to …" and the sync carries on once it is back. | pending (owner) | |
+| A15 | A full destination stops with "Stopped: … is full." | pending (owner) | |
+| A16 | The folder picker opens at the chosen drive. | pending (owner) | |
+| A17 | On Windows 10 the window has a plain background, if a Windows 10 PC is at hand. | pending (owner) | |
