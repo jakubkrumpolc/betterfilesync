@@ -2,9 +2,10 @@ import { type Dispatch, useRef } from "react";
 import { useApi } from "../../api";
 import type { RecentView } from "../../bindings/RecentView";
 import type { Side } from "../../bindings/Side";
-import { Button, Segmented } from "../../components/controls";
+import { Banner, Button, Segmented } from "../../components/controls";
 import { Icon } from "../../components/Icon";
 import { modeLabel, modeSentence } from "../../lib/text";
+import { runCompare } from "../../runs";
 import type { Action, AppState, PanelState } from "../../state";
 import FolderChooser from "./FolderChooser";
 import FolderPanel from "./FolderPanel";
@@ -65,13 +66,11 @@ export default function StartScreen(p: { state: AppState; dispatch: Dispatch<Act
   const ready = left.status.type === "ready" && right.status.type === "ready";
   const compare = () => {
     if (left.status.type !== "ready" || right.status.type !== "ready") return;
-    dispatch({ type: "compareStarted" });
-    // Task 14 handles the outcome.
-    api.startCompare(left.status.path, right.status.path, state.mode).catch((error) => {
-      console.error("FileSync: could not compare", error);
-      dispatch({ type: "setBanner", text: "Couldn't start the comparison." });
-      dispatch({ type: "goTo", view: { name: "start" } });
-    });
+    const sides = {
+      left: { path: left.status.path, device: left.status.device },
+      right: { path: right.status.path, device: right.status.device },
+    };
+    runCompare(api, dispatch, sides, state.mode);
   };
 
   const folderPanel = (side: Side, caption: string) => (
@@ -101,17 +100,7 @@ export default function StartScreen(p: { state: AppState; dispatch: Dispatch<Act
       </header>
 
       {state.banner !== null && (
-        <div className="banner" role="alert">
-          <Icon name="warning" />
-          <span>{state.banner}</span>
-          <button
-            type="button"
-            aria-label="Close"
-            onClick={() => dispatch({ type: "setBanner", text: null })}
-          >
-            <Icon name="close" />
-          </button>
-        </div>
+        <Banner text={state.banner} onClose={() => dispatch({ type: "setBanner", text: null })} />
       )}
 
       <div className="panels">

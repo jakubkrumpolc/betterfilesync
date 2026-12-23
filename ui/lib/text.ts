@@ -1,7 +1,13 @@
+import type { Category } from "../bindings/Category";
+import type { CompareView } from "../bindings/CompareView";
+import type { GuardView } from "../bindings/GuardView";
 import type { Mode } from "../bindings/Mode";
+import type { ReviewView } from "../bindings/ReviewView";
+import type { Sides } from "../bindings/Sides";
 import type { SpaceView } from "../bindings/SpaceView";
-import type { PanelState } from "../state";
-import { fmtBytes } from "./format";
+import type { WarningView } from "../bindings/WarningView";
+import { type PanelState, sideNames } from "../state";
+import { fmtBytes, fmtCount, plural } from "./format";
 
 export function modeLabel(m: Mode): string {
   switch (m) {
@@ -71,4 +77,126 @@ export function panelStatusText(panel: PanelState): { title: string; hint: strin
     case "other":
       return plain(`Can't open this folder: ${status.reason.detail}`);
   }
+}
+
+/** The line under a side while it is being compared. */
+export function scanLine(name: string, entries: number | undefined, network: boolean): string {
+  if (entries !== undefined) return `Scanning ${name}… ${fmtCount(entries)} items`;
+  return network ? `Waking ${name}…` : "Starting…";
+}
+
+/** The labels of the totals tiles; `conflicts` is null where there is no tile. */
+export function totalsLabels(mode: Mode) {
+  const across = mode === "twoWay";
+  return {
+    new: across ? "New files to copy across" : "New files to copy",
+    changed: across ? "Changed files to copy across" : "Changed files to replace",
+    remove: "Files to remove",
+    same: "Already the same",
+    conflicts: across ? "Conflicts to choose" : null,
+  };
+}
+
+const files = (n: number) => plural(n, "file", "files");
+
+/** One entry of the warning box. */
+export function warningText(
+  w: WarningView,
+  names: Sides<string>,
+  mode: Mode,
+): { strong: string; rest: string; files: string } {
+  const more = w.count - w.first.length;
+  const list = w.first.join(", ") + (more > 0 ? ` and ${fmtCount(more)} more` : "");
+  switch (w.type) {
+    case "removes": {
+      const other = names[w.side === "left" ? "right" : "left"];
+      const why =
+        mode === "twoWay"
+          ? `they were removed from ${other} since the last sync`
+          : `they're no longer on ${other}`;
+      return {
+        strong: `${files(w.count)} will be removed from ${names[w.side]}`,
+        rest: ` because ${why}. You can restore them for 30 days.`,
+        files: list,
+      };
+    }
+    case "replacesNewer":
+      return {
+        strong: `${files(w.count)} on ${names.right} ${w.count === 1 ? "is" : "are"} newer`,
+        rest: " and will be replaced. You can restore the old versions for 30 days.",
+        files: list,
+      };
+    case "conflicts":
+      return {
+        strong: plural(w.count, "conflict", "conflicts"),
+        rest: ": changed on both sides. They're left alone unless you choose what to keep.",
+        files: list,
+      };
+  }
+}
+
+export type InfoLine = { text: string; categories: Category[]; title: string };
+
+/** What will not happen, and why. Not warnings. */
+export function infoLines(review: ReviewView, names: Sides<string>): InfoLine[] {
+  const lines: InfoLine[] = [];
+  if (review.deletedOnRight > 0) {
+    lines.push({
+      text: `${files(review.deletedOnRight)} deleted on ${names.right} since last time won't be copied again.`,
+      categories: ["deletedOnRight"],
+      title: `Deleted on ${names.right}`,
+    });
+  }
+  if (review.skipped.length > 0) {
+    lines.push({
+      text: `${plural(review.skipped.length, "item", "items")} can't be synced and will be skipped.`,
+      categories: ["skipped"],
+      title: "Skipped items",
+    });
+  }
+  return lines;
+}
+
+/** The sentence beside Sync, and whether Sync can be pressed. */
+export function bottomBarText(view: CompareView): { text: string; canSync: boolean } {
+  const { guards, totals, writeBytes, removeFiles, freeBytes } = view.review;
+  const names = sideNames(view);
+  const off = (text: string) => ({ text, canSync: false });
+  const on = (text: string) => ({ text, canSync: true });
+
+  if (guards.some((g) => g.type === "emptySourceMirror")) {
+    return off(
+      `${names.left}'s folder is empty, so mirroring it would remove every file from ${names.right}. Check you picked the right folder.`,
+    );
+  }
+  const short = guards.find((g) => g.type === "notEnoughSpace");
+  if (short) {
+    return off(
+      `Needs ${fmtBytes(short.need)} on ${names[short.side]}, which has only ${fmtBytes(short.free)} free. Free up space or leave some folders out.`,
+    );
+  }
+  const changes = totals.new.files + totals.changed.files + totals.remove.files + totals.conflicts;
+  if (changes === 0) return off("Everything is already the same.");
+  if (view.mode === "twoWay") {
+    return on(
+      `Will copy ${fmtBytes(writeBytes.left)} to ${names.left} and ${fmtBytes(writeBytes.right)} to ${names.right}.`,
+    );
+  }
+  // Empty files write no bytes, so "remove" needs something to remove.
+  if (writeBytes.right === 0 && removeFiles.right > 0) {
+    return on(`Will remove ${files(removeFiles.right)} from ${names.right}.`);
+  }
+  const free =
+    freeBytes.right === null ? "" : `, which has ${fmtBytes(freeBytes.right)} free`;
+  return on(`Will copy ${fmtBytes(writeBytes.right)} to ${names.right}${free}.`);
+}
+
+export type LargeRemoval = Extract<GuardView, { type: "largeRemoval" }>;
+
+/** The question asked before a large removal. */
+export function confirmText(g: LargeRemoval, names: Sides<string>) {
+  return {
+    title: `Remove ${files(g.count)} from ${names[g.side]}?`,
+    body: `That's ${Math.round((g.count / g.of) * 100)}% of the files there. They go to the restore folder and can be restored for 30 days.`,
+  };
 }

@@ -1,4 +1,5 @@
 import type { Category } from "./bindings/Category";
+import type { CompareOutcome } from "./bindings/CompareOutcome";
 import type { CompareView } from "./bindings/CompareView";
 import type { DeviceView } from "./bindings/DeviceView";
 import type { FolderRowView } from "./bindings/FolderRowView";
@@ -6,9 +7,12 @@ import type { FolderStatus } from "./bindings/FolderStatus";
 import type { Mode } from "./bindings/Mode";
 import type { ProgressView } from "./bindings/ProgressView";
 import type { RecentView } from "./bindings/RecentView";
+import type { ReviewView } from "./bindings/ReviewView";
 import type { ReportView } from "./bindings/ReportView";
 import type { Side } from "./bindings/Side";
 import type { Sides } from "./bindings/Sides";
+import type { SideView } from "./bindings/SideView";
+import type { SyncOutcome } from "./bindings/SyncOutcome";
 
 export type View =
   | { name: "start" }
@@ -32,6 +36,10 @@ export interface AppState {
   panels: Sides<PanelState>;
   mode: Mode;
   compare: CompareView | null;
+  /** The latest compare asked for; only its outcome counts. */
+  comparing: { run: number; sides: Sides<SideView> } | null;
+  /** The removal dialog is open, for the guards in `compare.review`. */
+  confirming: boolean;
   rowsByParent: Record<string, FolderRowView[]>;
   expanded: string[];
   progress: ProgressView | null;
@@ -60,7 +68,16 @@ export type Action =
   | { type: "swapPanels" }
   | { type: "setMode"; mode: Mode }
   | { type: "loadRecent"; recent: RecentView[] }
-  | { type: "compareStarted" };
+  | { type: "compareStarted"; run: number; sides: Sides<SideView> }
+  | { type: "scanProgress"; side: Side; entries: number }
+  | { type: "compared"; run: number; outcome: CompareOutcome }
+  | { type: "compareFailed"; run: number }
+  | { type: "reviewUpdated"; review: ReviewView }
+  | { type: "askConfirmation" }
+  | { type: "closeConfirmation" }
+  | { type: "syncStarted" }
+  | { type: "syncOutcome"; outcome: SyncOutcome }
+  | { type: "syncFailed" };
 // Later tasks add their own variants to this union.
 
 const emptyPanel: PanelState = {
@@ -76,6 +93,8 @@ export const initialState: AppState = {
   panels: { left: emptyPanel, right: emptyPanel },
   mode: "update",
   compare: null,
+  comparing: null,
+  confirming: false,
   rowsByParent: {},
   expanded: [""],
   progress: null,
@@ -91,7 +110,7 @@ export const initialState: AppState = {
 export function reducer(s: AppState, a: Action): AppState {
   switch (a.type) {
     case "goTo":
-      return { ...s, view: a.view };
+      return { ...s, view: a.view, confirming: false };
     case "setBanner":
       return { ...s, banner: a.text };
     case "openSettings":
@@ -129,7 +148,45 @@ export function reducer(s: AppState, a: Action): AppState {
     case "loadRecent":
       return { ...s, recent: a.recent };
     case "compareStarted":
-      return { ...s, view: { name: "comparing" }, banner: null, compare: null, scan: {} };
+      return {
+        ...s,
+        view: { name: "comparing" },
+        comparing: { run: a.run, sides: a.sides },
+        confirming: false,
+        banner: null,
+        compare: null,
+        scan: {},
+      };
+    case "scanProgress":
+      if (s.view.name !== "comparing") return s;
+      return { ...s, scan: { ...s.scan, [a.side]: a.entries } };
+    case "compared":
+      return applyCompared(s, a.run, a.outcome);
+    case "compareFailed":
+      if (!isAwaited(s, a.run)) return s;
+      return { ...s, view: { name: "start" }, banner: "Couldn't start the comparison." };
+    case "reviewUpdated":
+      if (s.compare === null) return s;
+      // New numbers: an open question was about the old ones.
+      return { ...s, compare: { ...s.compare, review: a.review }, confirming: false };
+    case "askConfirmation":
+      return { ...s, confirming: true };
+    case "closeConfirmation":
+      return { ...s, confirming: false };
+    case "syncStarted":
+      return {
+        ...s,
+        view: { name: "syncing" },
+        confirming: false,
+        banner: null,
+        progress: null,
+        report: null,
+      };
+    case "syncOutcome":
+      return applySyncOutcome(s, a.outcome);
+    case "syncFailed":
+      if (s.view.name !== "syncing") return s;
+      return backToCompare(s, "The sync didn't finish. Compare again to see where things stand.");
   }
 }
 
@@ -146,6 +203,101 @@ function applyFolderChecked(s: AppState, path: string, status: FolderStatus): Ap
   const right = fill(s.panels.right);
   if (left === s.panels.left && right === s.panels.right) return s;
   return { ...s, panels: { left, right } };
+}
+
+/** Whether compare number `run` is still the one on screen. */
+function isAwaited(s: AppState, run: number): boolean {
+  return s.view.name === "comparing" && s.comparing?.run === run;
+}
+
+function applyCompared(s: AppState, run: number, outcome: CompareOutcome): AppState {
+  if (!isAwaited(s, run)) {
+    // The backend keeps whichever compare finished last. An older one that
+    // finishes after a newer one was shown has taken its place, so Sync would
+    // not do what the screen says.
+    const replaced =
+      outcome.type === "compared" &&
+      s.compare !== null &&
+      s.comparing !== null &&
+      run < s.comparing.run &&
+      (s.view.name === "compare" || s.view.name === "files");
+    if (!replaced) return s;
+    return {
+      ...s,
+      view: { name: "start" },
+      compare: null,
+      confirming: false,
+      banner: "An earlier comparison finished late. Compare again.",
+    };
+  }
+  const toStart: AppState = { ...s, view: { name: "start" } };
+  switch (outcome.type) {
+    case "compared":
+      return {
+        ...s,
+        view: { name: "compare" },
+        compare: outcome.view,
+        rowsByParent: { "": outcome.view.rows },
+        expanded: [""],
+      };
+    case "cancelled":
+      return toStart;
+    case "overlap":
+      return {
+        ...toStart,
+        banner:
+          "These folders overlap: one is inside the other. Pick two separate folders.",
+      };
+    case "unreachable": {
+      const { side, detail } = outcome;
+      const path = s.comparing!.sides[side].path;
+      const panel: PanelState = {
+        ...s.panels[side],
+        path,
+        status: {
+          type: "unreachable",
+          path,
+          reason: { type: "other", detail },
+          server: null,
+        },
+      };
+      return { ...toStart, panels: { ...s.panels, [side]: panel } };
+    }
+  }
+}
+
+/** The sync locks the view, so its outcome belongs to the Syncing screen. */
+function applySyncOutcome(s: AppState, outcome: SyncOutcome): AppState {
+  if (s.view.name !== "syncing" || s.compare === null) return s;
+  const names = sideNames(s.compare);
+  switch (outcome.type) {
+    case "done":
+      return { ...s, view: { name: "done" }, report: outcome.report };
+    case "blocked":
+    case "needsConfirmation": {
+      const review = { ...s.compare.review, guards: outcome.guards };
+      return {
+        ...backToCompare(s, null),
+        compare: { ...s.compare, review },
+        confirming: outcome.type === "needsConfirmation",
+      };
+    }
+    case "folderGone":
+      return backToCompare(
+        s,
+        `${names[outcome.side]} can't be found any more. Reconnect it, then compare again.`,
+      );
+    case "folderChanged": {
+      const folder = outcome.side === "left" ? "From" : "To";
+      return backToCompare(s, `The ${folder} folder is now on a different drive. Compare again.`);
+    }
+    case "cancelledBeforeStart":
+      return backToCompare(s, null);
+  }
+}
+
+function backToCompare(s: AppState, banner: string | null): AppState {
+  return { ...s, view: { name: "compare" }, banner };
 }
 
 /** Device names, for every sentence that names a side. */

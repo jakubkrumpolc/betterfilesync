@@ -109,9 +109,10 @@ test("setPanel, setMode and loadRecent", () => {
 test("compareStarted switches to the comparing view and clears the old result", () => {
   const s = reducer(
     { ...initialState, banner: "old", compare: fixtureCompare, scan: { left: 5 } },
-    { type: "compareStarted" },
+    { type: "compareStarted", run: 1, sides: fixtureCompare.sides },
   );
   expect(s.view).toEqual({ name: "comparing" });
+  expect(s.comparing).toEqual({ run: 1, sides: fixtureCompare.sides });
   expect(s.banner).toBeNull();
   expect(s.compare).toBeNull();
   expect(s.scan).toEqual({});
@@ -125,4 +126,23 @@ test("an unreachable reply keeps the remembered device", () => {
     status: unreachable("E:\\x"),
   });
   expect(s.panels.left.memo?.name).toBe("Samsung T7");
+});
+
+test("a new review closes the removal question, which was about the old numbers", () => {
+  const review = { ...fixtureCompare.review, deletedOnRight: 1 };
+  const s = reducer(
+    { ...initialState, compare: fixtureCompare, confirming: true },
+    { type: "reviewUpdated", review },
+  );
+  expect(s.compare?.review).toBe(review);
+  expect(s.confirming).toBe(false);
+});
+
+test("a sync outcome only counts while syncing", () => {
+  const before = { ...initialState, compare: fixtureCompare };
+  const after = reducer(before, {
+    type: "syncOutcome",
+    outcome: { type: "folderGone", side: "left" },
+  });
+  expect(after).toBe(before);
 });

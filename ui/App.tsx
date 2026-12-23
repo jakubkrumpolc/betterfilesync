@@ -1,7 +1,10 @@
 import { useEffect, useReducer, useRef } from "react";
 import { type Api, ApiContext, realApi } from "./api";
 import { installNativeBehavior } from "./lib/native";
+import { subscription } from "./lib/subscribe";
 import { watchTheme } from "./lib/theme";
+import CompareScreen from "./screens/compare/CompareScreen";
+import Scanning from "./screens/compare/Scanning";
 import StartScreen from "./screens/start/StartScreen";
 import { type AppState, initialState, reducer } from "./state";
 
@@ -33,18 +36,44 @@ export default function App({ api = realApi, initial = initialState, theme }: Pr
     };
   }, [api, theme]);
 
-  return (
-    <ApiContext.Provider value={api}>
-      <main data-view={state.view.name}>
-        {state.view.name === "start" ? (
-          <StartScreen state={state} dispatch={dispatch} />
-        ) : (
-          // Placeholder: later tasks add the other screens.
+  // Here rather than on the Comparing screen, so no early event is missed.
+  useEffect(
+    () =>
+      subscription(
+        api.onCompareProgress(({ side, entries }) =>
+          dispatch({ type: "scanProgress", side, entries }),
+        ),
+      ),
+    [api],
+  );
+
+  const screen = () => {
+    switch (state.view.name) {
+      case "start":
+        return <StartScreen state={state} dispatch={dispatch} />;
+      case "comparing":
+        return <Scanning state={state} dispatch={dispatch} />;
+      case "compare":
+        return (
+          state.compare && (
+            <CompareScreen state={state} view={state.compare} dispatch={dispatch} />
+          )
+        );
+      default:
+        // Placeholder: later tasks add the other screens.
+        return (
           <>
             <h1>FileSync</h1>
             <p>{state.view.name} screen</p>
           </>
-        )}
+        );
+    }
+  };
+
+  return (
+    <ApiContext.Provider value={api}>
+      <main data-view={state.view.name}>
+        {screen()}
       </main>
     </ApiContext.Provider>
   );

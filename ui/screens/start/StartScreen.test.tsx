@@ -96,7 +96,7 @@ test("compare is disabled until both panels are ready", () => {
 });
 
 test("compare starts the comparison and shows the comparing view", async () => {
-  const api = makeFakeApi();
+  const api = makeFakeApi({ startCompare: vi.fn(() => new Promise<never>(() => {})) });
   start(api, { ...bothReady, mode: "mirror" });
   await userEvent.click(compareButton());
   expect(api.startCompare).toHaveBeenCalledWith(

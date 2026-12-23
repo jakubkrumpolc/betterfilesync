@@ -15,8 +15,7 @@
   font-weight: 600;
 }
 .start-gear,
-.recent-remove,
-.banner button {
+.recent-remove {
   display: grid;
   flex-shrink: 0;
   place-items: center;
@@ -30,25 +29,8 @@
   cursor: default;
 }
 .start-gear:hover,
-.recent-remove:hover,
-.banner button:hover {
+.recent-remove:hover {
   background: var(--track);
-}
-
-.banner {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 16px;
-  padding: 4px 4px 4px 12px;
-  color: var(--danger);
-  background: var(--card);
-  border: 1px solid var(--card-border);
-  border-radius: var(--r-card);
-}
-.banner span {
-  flex: 1;
-  min-width: 0;
 }
 
 /* Panels */

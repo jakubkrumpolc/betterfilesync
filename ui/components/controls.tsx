@@ -247,3 +247,16 @@ export function Menu(p: { label: string; items: { label: string; onSelect(): voi
     </div>
   );
 }
+
+/** Something that went wrong, until the user closes it. */
+export function Banner(p: { text: string; onClose(): void }) {
+  return (
+    <div className="banner" role="alert">
+      <Icon name="warning" />
+      <span>{p.text}</span>
+      <button type="button" aria-label="Close" onClick={p.onClose}>
+        <Icon name="close" />
+      </button>
+    </div>
+  );
+}

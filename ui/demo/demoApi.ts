@@ -71,7 +71,13 @@ export function demoState(screen: string): AppState {
     case "chooser":
       return { ...demoState("start"), chooser: "left" };
     case "comparing":
-      return { ...initialState, panels, view: { name: "comparing" }, scan: { left: 48210, right: 31995 } };
+      return {
+        ...initialState,
+        panels,
+        view: { name: "comparing" },
+        comparing: { run: 0, sides: fixtureCompare.sides },
+        scan: { left: 48210, right: 31995 },
+      };
     case "compare":
       return {
         ...initialState,

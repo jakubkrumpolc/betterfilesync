@@ -94,6 +94,39 @@ svg.ic {
   text-decoration: underline;
 }
 
+/* Banner */
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 4px 4px 4px 12px;
+  color: var(--danger);
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: var(--r-card);
+}
+.banner span {
+  flex: 1;
+  min-width: 0;
+}
+.banner button {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  color: var(--text-3);
+  background: none;
+  border: 0;
+  border-radius: var(--r-control);
+  cursor: default;
+}
+.banner button:hover {
+  background: var(--track);
+}
+
 /* Segmented */
 .segmented {
   display: inline-flex;

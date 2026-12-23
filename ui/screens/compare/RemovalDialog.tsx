@@ -1,0 +1,36 @@
+import type { Sides } from "../../bindings/Sides";
+import { Button, Dialog } from "../../components/controls";
+import { confirmText, type LargeRemoval } from "../../lib/text";
+
+/** Asks before a large removal; in Two-way both sides can have one. */
+export default function RemovalDialog(p: {
+  removals: LargeRemoval[];
+  names: Sides<string>;
+  onConfirm(): void;
+  onClose(): void;
+}) {
+  const texts = p.removals.map((g) => confirmText(g, p.names));
+  const one = texts.length === 1;
+  return (
+    <Dialog
+      title={one ? texts[0].title : "Remove files from both folders?"}
+      onClose={p.onClose}
+    >
+      {texts.map((t, i) => (
+        // Both folders can be on one drive, so the titles may be equal.
+        <div key={i}>
+          {!one && <p className="confirm-sub">{t.title}</p>}
+          <p>{t.body}</p>
+        </div>
+      ))}
+      <div className="confirm-actions">
+        <Button variant="primary" onClick={p.onConfirm}>
+          Remove and sync
+        </Button>
+        <Button variant="secondary" onClick={p.onClose}>
+          Cancel
+        </Button>
+      </div>
+    </Dialog>
+  );
+}
