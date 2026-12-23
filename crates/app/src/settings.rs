@@ -2,9 +2,11 @@
 
 use crate::views::{SettingsError, SettingsView};
 use filesync_engine::excludes::DEFAULT_EXCLUDES;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Writes `<path>.tmp`, then renames it over `path`.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -19,6 +21,69 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+/// How often a file is read before giving up on it, and the wait between
+/// tries: a virus scanner or a backup may hold it for a moment. Short, as the
+/// window opens after this.
+const READ_TRIES: u32 = 4;
+const READ_WAIT: Duration = Duration::from_millis(50);
+
+/// What [`load`] found.
+pub(crate) struct Loaded<T> {
+    /// `None` starts empty.
+    pub data: Option<T>,
+    /// Why the file must not be saved over: it is there, with contents that
+    /// could not be read or kept.
+    pub no_save: Option<String>,
+}
+
+/// Reads a JSON file. A missing file starts empty, and so does a damaged one
+/// once it is renamed to `<path>.bad`.
+pub(crate) fn load<T: DeserializeOwned>(path: &Path) -> Loaded<T> {
+    load_with(path, || std::fs::read(path))
+}
+
+fn load_with<T: DeserializeOwned>(
+    path: &Path,
+    read: impl Fn() -> io::Result<Vec<u8>>,
+) -> Loaded<T> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let empty = |no_save| Loaded {
+        data: None,
+        no_save,
+    };
+    let mut tries = 1;
+    let bytes = loop {
+        match read() {
+            Ok(bytes) => break bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return empty(None),
+            Err(_) if tries < READ_TRIES => {
+                tries += 1;
+                std::thread::sleep(READ_WAIT);
+            }
+            Err(e) => {
+                return empty(Some(format!(
+                    "{name} couldn't be read when FileSync started ({e})."
+                )));
+            }
+        }
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(data) => Loaded {
+            data: Some(data),
+            no_save: None,
+        },
+        Err(_) => {
+            let mut bad = path.as_os_str().to_owned();
+            bad.push(".bad");
+            empty(
+                std::fs::rename(path, &bad).err().map(|e| {
+                    format!("{name} is damaged and couldn't be renamed to {name}.bad ({e}).")
+                }),
+            )
+        }
+    }
 }
 
 /// Checks a name to leave out. Returns the trimmed name.
@@ -64,18 +129,20 @@ struct File {
 pub struct SettingsStore {
     path: PathBuf,
     names: Vec<String>,
+    no_save: Option<String>,
 }
 
 impl SettingsStore {
-    /// Reads `settings.json`. A missing or damaged file starts empty.
+    /// Reads `settings.json`. A missing or damaged file starts empty. So does
+    /// one that can't be read, but then nothing is saved over it.
     pub fn open(data_dir: &Path) -> SettingsStore {
         let path = data_dir.join("settings.json");
-        let names = std::fs::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<File>(&b).ok())
-            .map(|f| f.always_leave_out)
-            .unwrap_or_default();
-        SettingsStore { path, names }
+        let loaded = load::<File>(&path);
+        SettingsStore {
+            path,
+            names: loaded.data.map(|f| f.always_leave_out).unwrap_or_default(),
+            no_save: loaded.no_save,
+        }
     }
 
     pub fn names(&self) -> &[String] {
@@ -115,6 +182,11 @@ impl SettingsStore {
     }
 
     fn save(&self, names: &[String]) -> Result<(), SettingsError> {
+        if let Some(why) = &self.no_save {
+            return Err(SettingsError::CouldNotSave {
+                detail: why.clone(),
+            });
+        }
         let file = File {
             version: 1,
             always_leave_out: names.to_vec(),
@@ -193,6 +265,62 @@ mod tests {
         assert_eq!(s.names(), ["keep"]);
         assert!(matches!(s.remove("keep"), Err(E::CouldNotSave { .. })));
         assert_eq!(s.names(), ["keep"]);
+    }
+
+    /// Opens `path` so that nobody else can read or replace it.
+    #[cfg(windows)]
+    fn hold(path: &Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_could_not_be_read_is_never_saved_over() {
+        let dir = tempfile::tempdir().unwrap();
+        SettingsStore::open(dir.path()).add("keep").unwrap();
+        let file = dir.path().join("settings.json");
+        let before = std::fs::read(&file).unwrap();
+        let held = hold(&file);
+        let mut s = SettingsStore::open(dir.path());
+        drop(held);
+        assert!(s.names().is_empty());
+        assert!(matches!(s.add("new"), Err(E::CouldNotSave { .. })));
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        assert!(!dir.path().join("settings.json.bad").exists());
+        assert_eq!(SettingsStore::open(dir.path()).names(), ["keep"]);
+    }
+
+    #[test]
+    fn a_read_that_fails_at_first_is_tried_again() {
+        let tries = std::cell::Cell::new(0);
+        let read = || {
+            tries.set(tries.get() + 1);
+            if tries.get() < READ_TRIES {
+                Err(io::ErrorKind::PermissionDenied.into())
+            } else {
+                Ok(b"[1]".to_vec())
+            }
+        };
+        let got = load_with::<Vec<u8>>(Path::new("unused.json"), read);
+        assert_eq!((got.data, got.no_save), (Some(vec![1]), None));
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_as_bad() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, "{not json").unwrap();
+        let mut s = SettingsStore::open(dir.path());
+        assert!(s.names().is_empty() && !file.exists());
+        s.add("new").unwrap();
+        let bad = dir.path().join("settings.json.bad");
+        assert_eq!(std::fs::read(&bad).unwrap(), b"{not json");
+        assert_eq!(SettingsStore::open(dir.path()).names(), ["new"]);
     }
 
     #[test]

@@ -93,6 +93,10 @@ impl AppCore {
             &running.control,
             &sink,
         );
+        // Whatever the checks found, a cancel before the run comes first.
+        if result.is_err() && running.wait_cancel.load(Ordering::SeqCst) {
+            return Ok(SyncOutcome::CancelledBeforeStart);
+        }
         Ok(match result {
             Ok(report) => {
                 let view = report_view(&report);

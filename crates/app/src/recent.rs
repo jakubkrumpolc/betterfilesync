@@ -1,6 +1,6 @@
 //! Recently used folder pairs, saved as `recent.json`.
 
-use crate::settings::write_atomic;
+use crate::settings::{load, write_atomic};
 use crate::views::{RecentSideView, RecentView, device_view, display_path};
 use filesync_engine::{DeviceInfo, FolderRef, Location, Mode, Platform};
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,7 @@ struct File {
 pub struct RecentStore {
     path: PathBuf,
     entries: Vec<RecentEntry>,
+    no_save: Option<String>,
 }
 
 fn memo(folder: &FolderRef) -> SideMemo {
@@ -58,15 +59,16 @@ pub fn short_path(loc: &Location) -> String {
 }
 
 impl RecentStore {
-    /// Reads `recent.json`. A missing or damaged file starts empty.
+    /// Reads `recent.json`. A missing or damaged file starts empty. So does
+    /// one that can't be read, but then nothing is saved over it.
     pub fn open(data_dir: &Path) -> RecentStore {
         let path = data_dir.join("recent.json");
-        let entries = std::fs::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<File>(&b).ok())
-            .map(|f| f.entries)
-            .unwrap_or_default();
-        RecentStore { path, entries }
+        let loaded = load::<File>(&path);
+        RecentStore {
+            path,
+            entries: loaded.data.map(|f| f.entries).unwrap_or_default(),
+            no_save: loaded.no_save,
+        }
     }
 
     pub fn pair_id(left: &Location, right: &Location) -> String {
@@ -169,6 +171,9 @@ impl RecentStore {
 
     /// Saves `entries`, and only then replaces the in-memory list.
     fn commit(&mut self, entries: Vec<RecentEntry>) -> io::Result<()> {
+        if let Some(why) = &self.no_save {
+            return Err(io::Error::other(why.clone()));
+        }
         let file = File {
             version: 1,
             entries,
@@ -373,6 +378,28 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_could_not_be_read_is_never_saved_over() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (vol(1, "a", "A"), vol(2, "b", "B"));
+        let id = RecentStore::open(dir.path())
+            .upsert(&a, &b, Mode::Update, 1)
+            .unwrap();
+        let file = dir.path().join("recent.json");
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap();
+        let mut r = RecentStore::open(dir.path());
+        drop(held);
+        assert!(r.entries().is_empty());
+        assert!(r.upsert(&a, &a, Mode::Update, 2).is_err());
+        assert!(RecentStore::open(dir.path()).find(&id).is_some());
+    }
+
     #[test]
     fn corrupt_files_start_empty() {
         let dir = tempfile::tempdir().unwrap();
@@ -380,5 +407,9 @@ mod tests {
         std::fs::write(dir.path().join("settings.json"), "{not json").unwrap();
         assert!(RecentStore::open(dir.path()).entries().is_empty());
         assert!(SettingsStore::open(dir.path()).names().is_empty());
+        for name in ["recent.json", "settings.json"] {
+            let bad = dir.path().join(format!("{name}.bad"));
+            assert_eq!(std::fs::read(bad).unwrap(), b"{not json");
+        }
     }
 }

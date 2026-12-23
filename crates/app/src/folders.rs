@@ -4,7 +4,7 @@ use crate::views::{
     DeviceTile, FolderStatus, SpaceView, UnreachableReason, device_view, display_path,
 };
 use filesync_engine::paths::long_path;
-use filesync_engine::platform::parse_unc;
+use filesync_engine::platform::{self, parse_unc};
 use filesync_engine::{DeviceKind, Platform};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -31,6 +31,19 @@ pub fn reason_of(e: &io::Error) -> UnreachableReason {
 fn other(e: &io::Error) -> UnreachableReason {
     UnreachableReason::Other {
         detail: e.to_string(),
+    }
+}
+
+/// True for a path on a drive letter that isn't there now. Windows reports
+/// such a path the same way as a missing folder.
+fn drive_is_missing(path: &str) -> bool {
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    match path.as_bytes() {
+        [letter, b':', ..] if letter.is_ascii_alphabetic() => {
+            let bit = letter.to_ascii_uppercase() - b'A';
+            platform::drive_mask() & (1 << bit) == 0
+        }
+        _ => false,
     }
 }
 
@@ -67,10 +80,14 @@ pub fn inspect_folder(platform: &dyn Platform, path: &str, timeout: Duration) ->
     });
     match rx.recv_timeout(timeout) {
         Err(_) => return unreachable(UnreachableReason::TimedOut),
+        Ok(Err(_)) if drive_is_missing(path) => {
+            return unreachable(UnreachableReason::NotConnected);
+        }
         Ok(Err(reason)) => return unreachable(reason),
         Ok(Ok(())) => {}
     }
     match platform.resolve(&owned) {
+        Err(_) if drive_is_missing(path) => unreachable(UnreachableReason::NotConnected),
         Err(e) => unreachable(reason_of(&e)),
         Ok(folder) => FolderStatus::Ready {
             path: path.to_string(),
@@ -241,6 +258,33 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_path_on_a_missing_drive_is_not_connected() {
+        let mask = platform::drive_mask();
+        let free = (b'D'..=b'Z')
+            .find(|l| mask & (1 << (l - b'A')) == 0)
+            .expect("a drive letter that is not in use") as char;
+        let p = platform::current();
+        for path in [
+            format!(r"{free}:\"),
+            format!(r"{free}:\Backup\Photos"),
+            format!(r"\\?\{}:\Backup", free.to_ascii_lowercase()),
+        ] {
+            let s = inspect_folder(p.as_ref(), &path, T);
+            assert!(
+                matches!(
+                    s,
+                    FolderStatus::Unreachable {
+                        reason: UnreachableReason::NotConnected,
+                        server: None,
+                        ..
+                    }
+                ),
+                "{path}: {s:?}"
+            );
+        }
     }
 
     #[test]

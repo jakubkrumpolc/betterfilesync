@@ -74,8 +74,25 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Brings the open window to the front, for a second start of FileSync.
+#[cfg(desktop)]
+fn focus_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Must be the first plugin: a second start ends here, before it does
+    // anything else. Two copies would sync and save settings over each other.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        focus_main_window(app);
+    }));
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
@@ -113,6 +130,20 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without `connect-src`, WebView2 blocks the calls to the core and Tauri
+    /// falls back to a slower way, with an error for each start.
+    #[test]
+    fn the_csp_lets_the_interface_reach_the_core() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let csp = conf["app"]["security"]["csp"].as_str().unwrap();
+        assert!(
+            csp.split(';')
+                .any(|d| d.trim() == "connect-src ipc: http://ipc.localhost"),
+            "{csp}"
+        );
+    }
 
     #[test]
     fn data_dir_is_the_clis() {

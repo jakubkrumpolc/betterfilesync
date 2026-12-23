@@ -354,6 +354,7 @@ impl AppCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::views::SyncOutcome;
     use filesync_engine::fs::RealFs;
     use filesync_engine::platform::{
         self, AwakeGuard, Device, FolderRef, Location, Platform, Space,
@@ -619,5 +620,33 @@ mod tests {
         assert_eq!(out, Ok(CompareOutcome::Cancelled));
         assert_eq!(core.folder_rows("").err(), Some(AppError::NoSession));
         assert!(lock(&core.recent).views(core.engine.platform()).is_empty());
+    }
+
+    #[test]
+    fn a_cancel_during_the_engines_checks_wins_over_what_they_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let platform = Arc::new(HookedPlatform {
+            real: platform::current(),
+            on_space: Mutex::new(None),
+        });
+        let core = Arc::new(AppCore::new(
+            tmp.path().join("data"),
+            Arc::clone(&platform) as Arc<dyn Platform>,
+            Arc::new(RealFs),
+        ));
+        let (left, right) = pair(tmp.path(), "p");
+        for i in 0..5 {
+            std::fs::write(Path::new(&right).join(format!("{i}.txt")), b"1").unwrap();
+        }
+        core.compare(&left, &right, Mode::Mirror, &|_| {}).unwrap();
+        // Without a cancel this removal needs a confirmation.
+        let out = core.sync(false, Box::new(|_| {}));
+        assert!(matches!(out, Ok(SyncOutcome::NeedsConfirmation { .. })));
+
+        let cancel = Arc::clone(&core);
+        *lock(&platform.on_space) = Some(Box::new(move || cancel.cancel_sync()));
+        let out = core.sync(false, Box::new(|_| {}));
+        assert_eq!(out, Ok(SyncOutcome::CancelledBeforeStart));
+        assert!(!core.is_syncing());
     }
 }
