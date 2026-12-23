@@ -178,6 +178,10 @@ export function bottomBarText(view: CompareView): { text: string; canSync: boole
   const changes = totals.new.files + totals.changed.files + totals.remove.files + totals.conflicts;
   if (changes === 0) return off("Everything is already the same.");
   if (view.mode === "twoWay") {
+    const removals = removeFiles.left + removeFiles.right;
+    if (writeBytes.left === 0 && writeBytes.right === 0 && removals > 0) {
+      return on(`Will remove ${files(removals)}.`);
+    }
     return on(
       `Will copy ${fmtBytes(writeBytes.left)} to ${names.left} and ${fmtBytes(writeBytes.right)} to ${names.right}.`,
     );

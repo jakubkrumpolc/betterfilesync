@@ -240,6 +240,21 @@ test("bottomBarText: two-way copies both ways", () => {
   });
 });
 
+test("bottomBarText: a two-way run with nothing to copy only removes", () => {
+  const nothing = { left: 0, right: 0 };
+  expect(bar({ writeBytes: nothing, removeFiles: { left: 2, right: 1 } }, "twoWay")).toEqual({
+    text: "Will remove 3 files.",
+    canSync: true,
+  });
+  expect(bar({ writeBytes: nothing, removeFiles: { left: 0, right: 1 } }, "twoWay").text).toBe(
+    "Will remove 1 file.",
+  );
+  // Something to copy as well: the copy sentence.
+  expect(
+    bar({ writeBytes: { left: 5, right: 0 }, removeFiles: { left: 0, right: 1 } }, "twoWay").text,
+  ).toBe("Will copy 5 B to Samsung T7 and 0 B to HOMENAS.");
+});
+
 test("bottomBarText: one-way copy, with and without known free space", () => {
   expect(bar()).toEqual({
     text: "Will copy 18.3 GB to HOMENAS, which has 2.1 TB free.",

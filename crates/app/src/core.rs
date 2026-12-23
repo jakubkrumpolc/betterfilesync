@@ -105,7 +105,8 @@ impl AppCore {
     /// compare becomes the session: free space is read once here (ruling
     /// A3), the pair goes to the front of Recent, and the folders left out
     /// last time are left out again. A failed or cancelled compare keeps the
-    /// previous session.
+    /// previous session. A compare that a newer one has replaced counts as
+    /// cancelled, even if it finished its scan.
     pub fn compare(
         &self,
         left: &str,
@@ -137,6 +138,13 @@ impl AppCore {
             self.free_bytes(&compared.sides.right.path),
         );
         let mut slot = lock(&self.session);
+        // The engine looks at the flag only while it waits and scans, and a
+        // newer compare has its own flag. Checked under the session lock, so
+        // a newer compare can only store after this one. Lock order: session,
+        // then compare_cancel.
+        if cancel.load(Ordering::Relaxed) || !Arc::ptr_eq(&cancel, &lock(&self.compare_cancel)) {
+            return Ok(CompareOutcome::Cancelled);
+        }
         // A sync of the previous compare may have started meanwhile.
         if slot.as_ref().is_some_and(|s| s.syncing) {
             return Err(AppError::Busy);
@@ -347,7 +355,10 @@ impl AppCore {
 mod tests {
     use super::*;
     use filesync_engine::fs::RealFs;
-    use filesync_engine::platform;
+    use filesync_engine::platform::{
+        self, AwakeGuard, Device, FolderRef, Location, Platform, Space,
+    };
+    use std::io;
 
     fn bad(s: &str) -> Result<RelPath, AppError> {
         Err(AppError::BadPath { path: s.into() })
@@ -520,5 +531,93 @@ mod tests {
                 .left_out
                 .is_empty()
         );
+    }
+
+    /// The real platform, with something to run when free space is first
+    /// read: after a compare's last look at its cancel flag in the engine,
+    /// and before it is stored.
+    struct HookedPlatform {
+        real: Arc<dyn Platform>,
+        on_space: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
+
+    impl Platform for HookedPlatform {
+        fn resolve(&self, path: &Path) -> io::Result<FolderRef> {
+            self.real.resolve(path)
+        }
+        fn locate(&self, loc: &Location) -> Option<PathBuf> {
+            self.real.locate(loc)
+        }
+        fn space(&self, path: &Path) -> io::Result<Space> {
+            let hook = lock(&self.on_space).take();
+            if let Some(hook) = hook {
+                hook();
+            }
+            self.real.space(path)
+        }
+        fn devices(&self) -> Vec<Device> {
+            self.real.devices()
+        }
+        fn keep_awake(&self) -> io::Result<AwakeGuard> {
+            self.real.keep_awake()
+        }
+    }
+
+    /// `name`/l with one file, and an empty `name`/r.
+    fn pair(tmp: &Path, name: &str) -> (String, String) {
+        let (left, right) = (tmp.join(name).join("l"), tmp.join(name).join("r"));
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::create_dir_all(&right).unwrap();
+        std::fs::write(left.join(format!("{name}.txt")), b"1").unwrap();
+        let text = |p: PathBuf| p.to_str().unwrap().to_string();
+        (text(left), text(right))
+    }
+
+    #[test]
+    fn a_superseded_compare_never_replaces_the_newer_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let core = AppCore::for_os(tmp.path().join("data"));
+        let (old, new) = (pair(tmp.path(), "old"), pair(tmp.path(), "new"));
+        let started = AtomicBool::new(false);
+        // The newer compare runs from start to end inside the older one's scan.
+        let progress = |_: ScanProgress| {
+            if !started.swap(true, Ordering::SeqCst) {
+                let out = core.compare(&new.0, &new.1, Mode::Mirror, &|_| {});
+                assert!(matches!(out, Ok(CompareOutcome::Compared { .. })));
+            }
+        };
+        let out = core.compare(&old.0, &old.1, Mode::Mirror, &progress);
+        assert_eq!(out, Ok(CompareOutcome::Cancelled));
+
+        let page = core.query_items(&query()).unwrap();
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.rows[0].path, "new.txt");
+        let recent = lock(&core.recent).views(core.engine.platform());
+        assert_eq!(recent.len(), 1);
+        assert!(recent[0].left.short_path.ends_with("l"));
+        assert!(recent[0].left.path.as_deref().unwrap().contains("new"));
+    }
+
+    #[test]
+    fn a_compare_cancelled_after_its_scan_stores_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let platform = Arc::new(HookedPlatform {
+            real: platform::current(),
+            on_space: Mutex::new(None),
+        });
+        let core = Arc::new(AppCore::new(
+            tmp.path().join("data"),
+            Arc::clone(&platform) as Arc<dyn Platform>,
+            Arc::new(RealFs),
+        ));
+        let (left, right) = pair(tmp.path(), "p");
+        let cancel = Arc::clone(&core);
+        *lock(&platform.on_space) = Some(Box::new(move || cancel.cancel_compare()));
+
+        let out = core.compare(&left, &right, Mode::Mirror, &|_| {});
+
+        assert_eq!(out, Ok(CompareOutcome::Cancelled));
+        assert_eq!(core.folder_rows("").err(), Some(AppError::NoSession));
+        assert!(lock(&core.recent).views(core.engine.platform()).is_empty());
     }
 }
