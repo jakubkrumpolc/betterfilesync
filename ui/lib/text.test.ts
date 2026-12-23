@@ -23,6 +23,7 @@ const panel = (over: Partial<PanelState>): PanelState => ({
   status: { type: "empty" },
   memo: null,
   recentId: null,
+  recentSide: null,
   ...over,
 });
 const gone = (reason: object, path = "E:\\Projects", server: string | null = null) =>

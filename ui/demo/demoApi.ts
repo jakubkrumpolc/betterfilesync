@@ -61,8 +61,8 @@ export const demoApi: Api = {
 /** The state a `?demo=<screen>` URL starts in. Screens not built yet show their placeholder. */
 export function demoState(screen: string): AppState {
   const panels = {
-    left: { path: fixtureLeftStatus.path, status: fixtureLeftStatus, memo: samsung, recentId: null },
-    right: { path: fixtureRightStatus.path, status: fixtureRightStatus, memo: homenas, recentId: null },
+    left: { path: fixtureLeftStatus.path, status: fixtureLeftStatus, memo: samsung, recentId: null, recentSide: null },
+    right: { path: fixtureRightStatus.path, status: fixtureRightStatus, memo: homenas, recentId: null, recentSide: null },
   };
   switch (screen) {
     case "start":

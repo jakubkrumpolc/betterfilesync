@@ -34,6 +34,7 @@ const readyPanel = (status: FolderStatus): PanelState => ({
   status,
   memo: status.type === "ready" ? status.device : null,
   recentId: null,
+  recentSide: null,
 });
 const bothReady: AppState = {
   ...initialState,
@@ -44,9 +45,9 @@ function start(api: Api, initial: AppState = initialState) {
   return render(<App api={api} initial={initial} />);
 }
 /** The screen alone, with a spy for dispatch. */
-function renderScreen(state: AppState, dispatch: () => void | unknown) {
+function renderScreen(state: AppState, dispatch: () => void | unknown, api: Api = makeFakeApi()) {
   return render(
-    <ApiContext.Provider value={makeFakeApi()}>
+    <ApiContext.Provider value={api}>
       <StartScreen state={state} dispatch={dispatch as never} />
     </ApiContext.Provider>,
   );
@@ -270,7 +271,7 @@ test("waking text for a network check", async () => {
     ...initialState,
     panels: {
       ...initialState.panels,
-      right: { path: "\\\\HOMENAS\\Backup", status: { type: "checking" }, memo: null, recentId: null },
+      right: { path: "\\\\HOMENAS\\Backup", status: { type: "checking" }, memo: null, recentId: null, recentSide: null },
     },
   });
   expect(await screen.findByText("Waking HOMENAS…")).toBeInTheDocument();
@@ -280,7 +281,7 @@ test("a rejected inspectFolder does not leave the panel at Checking", async () =
   const api = makeFakeApi({ inspectFolder: vi.fn().mockRejectedValue(new Error("pipe closed")) });
   start(api, {
     ...initialState,
-    panels: { ...initialState.panels, left: { path: "E:\\x", status: { type: "checking" }, memo: null, recentId: null } },
+    panels: { ...initialState.panels, left: { path: "E:\\x", status: { type: "checking" }, memo: null, recentId: null, recentSide: null } },
   });
   expect(await screen.findByText("Can't open this folder: pipe closed")).toBeInTheDocument();
   expect(screen.queryByText("Checking…")).not.toBeInTheDocument();
@@ -297,7 +298,7 @@ test("a late reply for an old path does not overwrite the new one", async () => 
   });
   start(api, {
     ...initialState,
-    panels: { ...initialState.panels, left: { path: "E:\\old", status: { type: "checking" }, memo: null, recentId: null } },
+    panels: { ...initialState.panels, left: { path: "E:\\old", status: { type: "checking" }, memo: null, recentId: null, recentSide: null } },
   });
   await settle();
   // The panel is given a new folder while the first check is still running.
@@ -316,8 +317,8 @@ test("swapping while a check runs ends with the right status on the right side",
   start(api, {
     ...initialState,
     panels: {
-      left: { path: "E:\\Projects\\Website", status: { type: "checking" }, memo: null, recentId: null },
-      right: { path: "\\\\HOMENAS\\Backup\\Website", status: { type: "checking" }, memo: null, recentId: null },
+      left: { path: "E:\\Projects\\Website", status: { type: "checking" }, memo: null, recentId: null, recentSide: null },
+      right: { path: "\\\\HOMENAS\\Backup\\Website", status: { type: "checking" }, memo: null, recentId: null, recentSide: null },
     },
   });
   await settle();
@@ -350,18 +351,147 @@ test("dropping a folder sets that panel", async () => {
   expect(await screen.findByText("D:\\Dropped")).toBeInTheDocument();
 });
 
-test("a slow drop is ignored after a swap", async () => {
+/** An api whose inspections of `slow` stay open until answered. */
+function slowApi(slow: string, overrides: Partial<Api> = {}) {
   let reply!: (s: FolderStatus) => void;
   const api = makeFakeApi({
-    inspectFolder: vi.fn(() => new Promise<FolderStatus>((r) => (reply = r))),
+    inspectFolder: vi.fn((p: string) =>
+      p === slow
+        ? new Promise<FolderStatus>((r) => (reply = r))
+        : Promise.resolve(p.startsWith("\\\\") ? fixtureRightStatus : fixtureLeftStatus),
+    ),
+    ...overrides,
+  });
+  return { api, reply: (status: FolderStatus) => act(async () => reply(status)) };
+}
+const stale: FolderStatus = {
+  type: "ready",
+  path: "D:\\Slow",
+  device: { kind: "external", name: "STALE" },
+  space: null,
+};
+const recentOf = (leftPath: string | null): RecentView => ({
+  id: "w1",
+  left: { device: samsung, path: leftPath, shortPath: "Website" },
+  right: { device: homenas, path: "\\\\HOMENAS\\Backup\\Website", shortPath: "Website" },
+  mode: "mirror",
+  usedAtMs: Date.now(),
+});
+
+test("drop pending disables Compare", async () => {
+  const { api, reply } = slowApi("D:\\Slow");
+  start(api, bothReady);
+  await settle();
+  await dropOn(api, "left", ["D:\\Slow"]);
+  expect(panel("From").getByText("Checking…")).toBeInTheDocument();
+  expect(panel("From").getByText("D:\\Slow")).toBeInTheDocument();
+  expect(compareButton()).toBeDisabled();
+  await reply(stale);
+  expect(panel("From").getByText("STALE")).toBeInTheDocument();
+  expect(compareButton()).toBeEnabled();
+});
+
+test("a pending network drop says it is waking the server", async () => {
+  const { api } = slowApi("\\\\NAS\\share");
+  start(api, bothReady);
+  await settle();
+  await dropOn(api, "right", ["\\\\NAS\\share"]);
+  expect(panel("To").getByText("Waking NAS…")).toBeInTheDocument();
+});
+
+test("a pending drop that turns out to be a file restores the old folder", async () => {
+  const { api, reply } = slowApi("D:\\Slow");
+  start(api, bothReady);
+  await settle();
+  await dropOn(api, "left", ["D:\\Slow"]);
+  expect(compareButton()).toBeDisabled();
+  await reply({ type: "unreachable", path: "D:\\Slow", reason: { type: "notAFolder" }, server: null });
+  expect(panel("From").getByText("Samsung T7")).toBeInTheDocument();
+  expect(panel("From").getByText("E:\\Projects\\Website")).toBeInTheDocument();
+  expect(panel("From").getByText("412 GB free of 1 TB")).toBeInTheDocument();
+  expect(panel("From").getByText("Drop a folder, not a file.")).toBeInTheDocument();
+  expect(compareButton()).toBeEnabled();
+});
+
+test("drop, then leave Start, then reply changes nothing", async () => {
+  const { api, reply } = slowApi("D:\\Slow");
+  const dispatch = vi.fn();
+  const { unmount } = renderScreen(bothReady, dispatch, api);
+  await settle();
+  await dropOn(api, "left", ["D:\\Slow"]);
+  unmount();
+  dispatch.mockClear();
+  await reply(stale);
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+test("drop, then Recent click with the same path, then reply keeps the Recent entry", async () => {
+  const { api, reply } = slowApi("D:\\Slow", {
+    recentList: vi.fn(async () => [recentOf("E:\\Projects\\Website")]),
   });
   start(api, bothReady);
   await settle();
   await dropOn(api, "left", ["D:\\Slow"]);
+  await userEvent.click(screen.getByRole("button", { name: /Samsung T7.*Website.*HOMENAS/ }));
+  expect(compareButton()).toBeEnabled();
+  await reply(stale);
+  expect(panel("From").getByText("Samsung T7")).toBeInTheDocument();
+  expect(screen.queryByText("STALE")).not.toBeInTheDocument();
+});
+
+test("a later drop on the same side wins, even with the same path", async () => {
+  const replies: ((s: FolderStatus) => void)[] = [];
+  const api = makeFakeApi({
+    inspectFolder: vi.fn(() => new Promise<FolderStatus>((r) => replies.push(r))),
+  });
+  start(api, bothReady);
+  await settle();
+  await dropOn(api, "left", ["D:\\Slow"]);
+  await dropOn(api, "left", ["D:\\Slow"]);
+  await act(async () => replies[0](stale));
+  expect(screen.queryByText("STALE")).not.toBeInTheDocument();
+  expect(compareButton()).toBeDisabled();
+});
+
+test("drop, then swap, then reply: the drop is cancelled", async () => {
+  const { api, reply } = slowApi("D:\\Slow");
+  start(api, bothReady);
+  await settle();
+  await dropOn(api, "left", ["D:\\Slow"]);
   await userEvent.click(screen.getByRole("button", { name: "Swap From and To" }));
-  await act(async () => reply({ ...fixtureLeftStatus, path: "D:\\Slow" }));
   expect(screen.queryByText("D:\\Slow")).not.toBeInTheDocument();
+  expect(compareButton()).toBeEnabled();
+  await reply(stale);
+  expect(screen.queryByText("STALE")).not.toBeInTheDocument();
   expect(panel("From").getByText("HOMENAS")).toBeInTheDocument();
+  expect(panel("To").getByText("Samsung T7")).toBeInTheDocument();
+});
+
+/** A Recent click on an unplugged drive, swapped to the "To" side. */
+async function swappedUnplugged() {
+  const recentList = vi
+    .fn<Api["recentList"]>()
+    .mockResolvedValueOnce([recentOf(null)])
+    .mockResolvedValue([recentOf("F:\\Projects")]);
+  const api = makeFakeApi({ recentList });
+  start(api);
+  await userEvent.click(await screen.findByRole("button", { name: /Samsung T7.*Website.*HOMENAS/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Swap From and To" }));
+  expect(panel("To").getByText("Samsung T7 isn't connected.")).toBeInTheDocument();
+  vi.mocked(api.inspectFolder).mockClear();
+  return api;
+}
+
+test("swap, then plug in fills the path", async () => {
+  const api = await swappedUnplugged();
+  await act(async () => api.emit.drivesChanged());
+  expect(api.inspectFolder).toHaveBeenCalledWith("F:\\Projects");
+});
+
+test("Check again on a swapped unplugged panel locates it through Recent", async () => {
+  const api = await swappedUnplugged();
+  await userEvent.click(panel("To").getByRole("button", { name: "Check again" }));
+  expect(api.inspectFolder).toHaveBeenCalledWith("F:\\Projects");
 });
 
 test("dragging over a panel highlights it", async () => {

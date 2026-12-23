@@ -35,6 +35,7 @@ const checking = (path: string): PanelState => ({
   status: { type: "checking" },
   memo: null,
   recentId: null,
+  recentSide: null,
 });
 const withPanels = (left: PanelState, right: PanelState): AppState => ({
   ...initialState,
@@ -77,12 +78,23 @@ test("a reply that arrives after a swap lands on the side the path moved to", ()
   expect(s.panels.left.status).toEqual(fixtureRightStatus);
 });
 
-test("swapPanels exchanges the panels and forgets the recent entry", () => {
-  const a = { ...checking("A"), recentId: "r1" };
+test("swapPanels exchanges the panels, each keeping its link to Recent", () => {
+  const a: PanelState = { ...checking("A"), recentId: "r1", recentSide: "left" };
   const s = reducer(withPanels(a, checking("B")), { type: "swapPanels" });
   expect(s.panels.left.path).toBe("B");
-  expect(s.panels.right.path).toBe("A");
-  expect(s.panels.right.recentId).toBeNull();
+  expect(s.panels.right).toEqual(a);
+});
+
+test("a chosen folder and a swap count as picks; answers and relocation don't", () => {
+  let s = withPanels(checking("A"), checking("B"));
+  s = reducer(s, { type: "setPanel", side: "left", panel: checking("A") });
+  expect(s.picks).toEqual({ left: 1, right: 0 });
+  s = reducer(s, { type: "swapPanels" });
+  expect(s.picks).toEqual({ left: 2, right: 1 });
+  s = reducer(s, { type: "folderChecked", path: "A", status: unreachable("A") });
+  s = reducer(s, { type: "locatePanel", side: "left", path: "F:" });
+  expect(s.picks).toEqual({ left: 2, right: 1 });
+  expect(s.panels.left).toMatchObject({ path: "F:", status: { type: "checking" } });
 });
 
 test("setPanel, setMode and loadRecent", () => {

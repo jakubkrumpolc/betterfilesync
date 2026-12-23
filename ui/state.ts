@@ -23,6 +23,8 @@ export type PanelState = {
   status: { type: "empty" } | { type: "checking" } | FolderStatus;
   memo: DeviceView | null;
   recentId: string | null;
+  /** Which side of the Recent entry this panel came from; a swap takes it along. */
+  recentSide: Side | null;
 };
 
 export interface AppState {
@@ -39,6 +41,8 @@ export interface AppState {
   chooser: Side | null;
   scan: Partial<Record<Side, number>>;
   recent: RecentView[];
+  /** How often each side was given a folder or swapped; a pending drop watches it. */
+  picks: Sides<number>;
 }
 
 export type Action =
@@ -51,13 +55,21 @@ export type Action =
   | { type: "setPanel"; side: Side; panel: PanelState }
   /** The answer to `inspectFolder(path)`; `path` is the path that was asked about. */
   | { type: "folderChecked"; path: string; status: FolderStatus }
+  /** Recent found the drive a panel was waiting for. Not a pick. */
+  | { type: "locatePanel"; side: Side; path: string }
   | { type: "swapPanels" }
   | { type: "setMode"; mode: Mode }
   | { type: "loadRecent"; recent: RecentView[] }
   | { type: "compareStarted" };
 // Later tasks add their own variants to this union.
 
-const emptyPanel: PanelState = { path: null, status: { type: "empty" }, memo: null, recentId: null };
+const emptyPanel: PanelState = {
+  path: null,
+  status: { type: "empty" },
+  memo: null,
+  recentId: null,
+  recentSide: null,
+};
 
 export const initialState: AppState = {
   view: { name: "start" },
@@ -73,6 +85,7 @@ export const initialState: AppState = {
   chooser: null,
   scan: {},
   recent: [],
+  picks: { left: 0, right: 0 },
 };
 
 export function reducer(s: AppState, a: Action): AppState {
@@ -90,18 +103,27 @@ export function reducer(s: AppState, a: Action): AppState {
     case "closeChooser":
       return { ...s, chooser: null };
     case "setPanel":
-      return { ...s, panels: { ...s.panels, [a.side]: a.panel } };
+      return {
+        ...s,
+        panels: { ...s.panels, [a.side]: a.panel },
+        picks: { ...s.picks, [a.side]: s.picks[a.side] + 1 },
+      };
     case "folderChecked":
       return applyFolderChecked(s, a.path, a.status);
     case "swapPanels":
-      // A swapped panel no longer matches its Recent entry's sides.
       return {
         ...s,
-        panels: {
-          left: { ...s.panels.right, recentId: null },
-          right: { ...s.panels.left, recentId: null },
-        },
+        panels: { left: s.panels.right, right: s.panels.left },
+        picks: { left: s.picks.left + 1, right: s.picks.right + 1 },
       };
+    case "locatePanel": {
+      const panel: PanelState = {
+        ...s.panels[a.side],
+        path: a.path,
+        status: { type: "checking" },
+      };
+      return { ...s, panels: { ...s.panels, [a.side]: panel } };
+    }
     case "setMode":
       return { ...s, mode: a.mode };
     case "loadRecent":
