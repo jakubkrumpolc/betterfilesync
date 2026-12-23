@@ -128,14 +128,50 @@ test("an unreachable reply keeps the remembered device", () => {
   expect(s.panels.left.memo?.name).toBe("Samsung T7");
 });
 
+const onScreen = {
+  ...initialState,
+  view: { name: "compare" as const },
+  compare: fixtureCompare,
+  comparing: { run: 2, sides: fixtureCompare.sides },
+  rowsByParent: { "": fixtureCompare.rows },
+  expanded: ["", "assets"],
+};
+
 test("a new review closes the removal question, which was about the old numbers", () => {
   const review = { ...fixtureCompare.review, deletedOnRight: 1 };
   const s = reducer(
-    { ...initialState, compare: fixtureCompare, confirming: true },
-    { type: "reviewUpdated", review },
+    { ...onScreen, confirming: true },
+    { type: "reviewUpdated", run: 2, result: { review, rows: [] } },
   );
   expect(s.compare?.review).toBe(review);
   expect(s.confirming).toBe(false);
+});
+
+test("a new review replaces the rows of every folder it returns, if still expanded", () => {
+  const rows = [fixtureCompare.rows[0]];
+  const s = reducer(onScreen, {
+    type: "reviewUpdated",
+    run: 2,
+    result: {
+      review: fixtureCompare.review,
+      rows: [
+        { parent: "", rows },
+        { parent: "assets", rows },
+        { parent: "collapsed", rows },
+      ],
+    },
+  });
+  expect(s.rowsByParent).toEqual({ "": rows, assets: rows });
+});
+
+test("answers about an earlier compare are dropped", () => {
+  const result = { review: { ...fixtureCompare.review, deletedOnRight: 1 }, rows: [] };
+  expect(reducer(onScreen, { type: "reviewUpdated", run: 1, result })).toBe(onScreen);
+  expect(reducer(onScreen, { type: "rowsLoaded", run: 1, parent: "assets", rows: [] })).toBe(
+    onScreen,
+  );
+  expect(reducer(onScreen, { type: "rowsFailed", run: 1, parent: "assets" })).toBe(onScreen);
+  expect(reducer(onScreen, { type: "alwaysLeftOut", run: 1, key: "assets" })).toBe(onScreen);
 });
 
 test("a sync outcome only counts while syncing", () => {

@@ -245,3 +245,129 @@
   gap: 8px;
   margin-top: 16px;
 }
+
+/* Folders */
+.fhead {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  margin: 22px 0 8px;
+}
+.fhead h2 {
+  font-family: var(--font-text);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+}
+.fhead .hint {
+  flex: 1;
+  margin-left: -6px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.fhead .btn-link {
+  font-size: 13px;
+}
+.fhead .btn-link[aria-pressed="true"] {
+  font-weight: 600;
+}
+.flist {
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: var(--r-card);
+}
+.frow {
+  display: grid;
+  /* The name column gives up the indent, so the later columns stay in line. */
+  grid-template-columns:
+    18px 16px 22px max(60px, calc(160px - var(--indent)))
+    minmax(0, 1fr) 120px 70px;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px 10px calc(16px + var(--indent));
+}
+.frow + .frow {
+  border-top: 1px solid var(--divider);
+}
+.frow:focus-visible {
+  outline-offset: -2px;
+  border-radius: var(--r-control);
+}
+.frow .cb {
+  width: 18px;
+  height: 18px;
+}
+.frow .cb svg {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2.2;
+}
+.chev {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 20px;
+  padding: 0;
+  color: var(--text-3);
+  background: none;
+  border: 0;
+  border-radius: var(--r-control);
+  cursor: default;
+}
+.chev:hover {
+  background: var(--track);
+}
+.chev svg {
+  width: 14px;
+  height: 14px;
+}
+.fold {
+  display: flex;
+  justify-content: center;
+  color: var(--folder);
+}
+.fold svg {
+  fill: currentColor;
+  stroke: none;
+}
+.fname {
+  overflow: hidden;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  user-select: text;
+}
+.frow.loose .fname {
+  font-weight: 400;
+}
+.what,
+.size {
+  font-size: 13px;
+  color: var(--text-2);
+}
+.what .d {
+  color: var(--del);
+}
+.size {
+  text-align: right;
+}
+.frow.off .fname,
+.frow.off .what,
+.frow.off .size {
+  color: var(--text-off);
+}
+.frow.off .fold {
+  color: var(--text-off);
+  opacity: 0.6;
+}
+.always {
+  justify-self: start;
+}
+.always .btn-link {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.row-error {
+  display: block;
+  color: var(--danger);
+}

@@ -58,11 +58,17 @@ function row(path: string, counts: Partial<FolderRowView> = {}): FolderRowView {
 }
 
 export const fixtureRows: FolderRowView[] = [
-  row("assets", { new: 1102, changed: 12, remove: 2, transferBytes: 31 * GB, hasSubfolders: true }),
-  row("src", { new: 30, changed: 18, remove: 1, transferBytes: 40 * MB }),
-  row("docs", { new: 16, changed: 5, remove: 3, transferBytes: 120 * MB }),
-  row("node_modules", { leftOut: true, hasSubfolders: true }),
-  row("", { looseFiles: true, changed: 2, transferBytes: 2 * MB }),
+  row("assets", { new: 1102, changed: 12, remove: 2, transferBytes: 16.9 * GB, hasSubfolders: true }),
+  row("src", { new: 31, changed: 20, transferBytes: 1.2 * GB, hasSubfolders: true }),
+  row("docs", { new: 15, changed: 3, remove: 4, transferBytes: 210 * MB, hasSubfolders: true }),
+  row("node_modules", { leftOut: true, transferBytes: 2.3 * GB, hasSubfolders: true }),
+  row("", { looseFiles: true, changed: 2, transferBytes: 4 * MB }),
+];
+
+/** What "assets" holds, for the demo. */
+export const fixtureAssetRows: FolderRowView[] = [
+  row("assets\\video", { new: 640, changed: 3, transferBytes: 14.2 * GB }),
+  row("assets\\img", { new: 462, changed: 9, remove: 2, transferBytes: 2.7 * GB }),
 ];
 
 export const fixtureCompare: CompareView = {

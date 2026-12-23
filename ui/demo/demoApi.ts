@@ -4,6 +4,7 @@ import type { Api } from "../api";
 import type { AppState } from "../state";
 import { initialState } from "../state";
 import {
+  fixtureAssetRows,
   fixtureCompare,
   fixtureDevices,
   fixtureLeftStatus,
@@ -28,7 +29,7 @@ export const demoApi: Api = {
   inspectFolder: async (path) => (path.startsWith("\\\\") ? fixtureRightStatus : fixtureLeftStatus),
   startCompare: async () => ({ type: "compared", view: fixtureCompare }),
   cancelCompare: async () => {},
-  folderRows: async () => fixtureRows,
+  folderRows: async (parent) => (parent === "assets" ? fixtureAssetRows : []),
   setLeftOut: async () => selection,
   setLooseFiles: async () => selection,
   setOptedIn: async () => selection,

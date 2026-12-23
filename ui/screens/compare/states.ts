@@ -5,6 +5,7 @@ import type { ReviewView } from "../../bindings/ReviewView";
 import {
   fixtureCompare,
   fixtureLeftStatus,
+  fixtureRows,
   fixtureRightStatus,
   homenas,
   samsung,
@@ -33,6 +34,7 @@ export function compared(review: Partial<ReviewView> = {}, mode: Mode = "mirror"
     mode,
     view: { name: "compare" },
     compare: compareView(review, mode),
+    rowsByParent: { "": fixtureRows },
   };
 }
 

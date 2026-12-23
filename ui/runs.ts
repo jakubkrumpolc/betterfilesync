@@ -1,8 +1,10 @@
-// Starting a compare or a sync. Both outlive the screen that asked, so the
-// answers only dispatch; the reducer at the root decides what they still mean.
+// Starting a compare or a sync, and changing what a sync will do. All of them
+// outlive the screen that asked, so the answers only dispatch; the reducer at
+// the root decides what they still mean.
 import type { Dispatch } from "react";
 import type { Api } from "./api";
 import type { Mode } from "./bindings/Mode";
+import type { SelectionResult } from "./bindings/SelectionResult";
 import type { Sides } from "./bindings/Sides";
 import type { SideView } from "./bindings/SideView";
 import type { Action } from "./state";
@@ -13,6 +15,10 @@ const wanted = new WeakMap<Api, number>();
 /** How many compares have not answered yet. */
 const unanswered = new WeakMap<Api, number>();
 const syncing = new WeakSet<Api>();
+/** Selection changes not yet answered. */
+const changing = new WeakMap<Api, number>();
+/** The end of each Api's queue of selection changes and row loads. */
+const queues = new WeakMap<Api, Promise<void>>();
 
 export function runCompare(
   api: Api,
@@ -52,9 +58,61 @@ export function cancelCompare(api: Api, dispatch: Dispatch<Action>) {
   dispatch({ type: "goTo", view: { name: "start" } });
 }
 
-/** `confirmed` is true only from "Remove and sync". One sync at a time. */
+/**
+ * One call at a time, in the order asked: the backend may run two at once in
+ * either order. A call still waiting when another compare is asked for is
+ * never sent, as it would act on the new one.
+ */
+function inOrder(api: Api, call: () => Promise<void>) {
+  const asked = wanted.get(api);
+  const next = (queues.get(api) ?? Promise.resolve()).then(() =>
+    wanted.get(api) === asked ? call() : undefined,
+  );
+  queues.set(api, next);
+  return next;
+}
+
+/** Sends a change to the selection of compare `run`. Sync waits for it. */
+export function changeSelection(
+  api: Api,
+  dispatch: Dispatch<Action>,
+  run: number,
+  send: () => Promise<SelectionResult>,
+) {
+  changing.set(api, (changing.get(api) ?? 0) + 1);
+  dispatch({ type: "selectionStarted" });
+  let failed = false;
+  inOrder(api, async () => {
+    try {
+      dispatch({ type: "reviewUpdated", run, result: await send() });
+    } catch (error) {
+      failed = true;
+      console.error("FileSync: could not change the selection", error);
+    }
+  }).finally(() => {
+    changing.set(api, (changing.get(api) ?? 1) - 1);
+    dispatch({ type: "selectionSettled", run, failed });
+  });
+}
+
+/** Loads the rows of a folder, after any change that is on its way. */
+export function loadRows(api: Api, dispatch: Dispatch<Action>, run: number, parent: string) {
+  inOrder(api, async () => {
+    try {
+      dispatch({ type: "rowsLoaded", run, parent, rows: await api.folderRows(parent) });
+    } catch (error) {
+      console.error("FileSync: could not read a folder", error);
+      dispatch({ type: "rowsFailed", run, parent });
+    }
+  });
+}
+
+/**
+ * `confirmed` is true only from "Remove and sync". One sync at a time, and
+ * none while the selection is changing: the screen still shows the old numbers.
+ */
 export function runSync(api: Api, dispatch: Dispatch<Action>, confirmed: boolean) {
-  if (syncing.has(api)) return;
+  if (syncing.has(api) || changing.get(api)) return;
   syncing.add(api);
   dispatch({ type: "syncStarted" });
   api.startSync(confirmed).then(

@@ -8,6 +8,7 @@ import { modeLabel, type LargeRemoval } from "../../lib/text";
 import { runCompare, runSync } from "../../runs";
 import { type Action, type AppState, sideNames } from "../../state";
 import BottomBar from "./BottomBar";
+import FolderTree from "./FolderTree";
 import "./compare.css";
 import RemovalDialog from "./RemovalDialog";
 import Totals from "./Totals";
@@ -65,10 +66,12 @@ export default function CompareScreen(p: {
             dispatch({ type: "goTo", view: { name: "files", categories, title } })
           }
         />
+        <FolderTree state={state} dispatch={dispatch} />
       </div>
 
       <BottomBar
         view={view}
+        busy={state.changing > 0}
         onCompare={() => runCompare(api, dispatch, view.sides, view.mode)}
         onSync={sync}
       />
@@ -77,6 +80,7 @@ export default function CompareScreen(p: {
         <RemovalDialog
           removals={removals}
           names={names}
+          busy={state.changing > 0}
           onConfirm={() => runSync(api, dispatch, true)}
           onClose={() => dispatch({ type: "closeConfirmation" })}
         />

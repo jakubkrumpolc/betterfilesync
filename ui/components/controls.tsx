@@ -67,6 +67,7 @@ export function Checkbox(p: {
   disabled?: boolean;
   onChange(v: boolean): void;
   label: string;
+  tabIndex?: number;
 }) {
   return (
     <button
@@ -75,6 +76,7 @@ export function Checkbox(p: {
       aria-checked={p.checked}
       aria-label={p.label}
       disabled={p.disabled}
+      tabIndex={p.tabIndex}
       className={p.checked ? "cb on" : "cb"}
       onClick={() => {
         if (!p.disabled) p.onChange(!p.checked);

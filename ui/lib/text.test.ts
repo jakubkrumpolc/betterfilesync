@@ -12,7 +12,9 @@ import {
   modeLabel,
   modeSentence,
   panelStatusText,
+  rowDescription,
   scanLine,
+  settingsErrorText,
   totalsLabels,
   warningText,
 } from "./text";
@@ -287,4 +289,30 @@ test("scanLine", () => {
   expect(scanLine("Samsung T7", undefined, false)).toBe("Starting…");
   expect(scanLine("HOMENAS", 41200, true)).toBe("Scanning HOMENAS… 41,200 items");
   expect(scanLine("Samsung T7", 0, false)).toBe("Scanning Samsung T7… 0 items");
+});
+
+test("rowDescription", () => {
+  const row = (n: number, changed: number, remove: number, conflicts: number, leftOut = false) =>
+    rowDescription({ ...fixtureCompare.rows[0], new: n, changed, remove, conflicts, leftOut }, false);
+  expect(row(1102, 12, 2, 0)).toBe("1,102 new, 12 changed, 2 to remove");
+  expect(row(0, 0, 0, 0)).toBe("No changes");
+  expect(row(1, 0, 0, 0, true)).toBe("Left out this time");
+  expect(row(0, 0, 0, 1)).toBe("1 conflict");
+  expect(row(0, 0, 0, 1200)).toBe("1,200 conflicts");
+  expect(rowDescription({ ...fixtureCompare.rows[0], leftOut: true }, true)).toBe("Always left out");
+  expect(rowDescription({ ...fixtureCompare.rows[0], leftOut: false }, true)).not.toBe(
+    "Always left out",
+  );
+});
+
+test.each([
+  [{ type: "empty" }, "Type a name."],
+  [{ type: "isPath" }, "Use a name, not a path, such as node_modules."],
+  [{ type: "everythingWildcard" }, "That would leave out everything."],
+  [{ type: "badCharacter" }, 'Names can\'t contain < > : " | ?'],
+  [{ type: "tooLong" }, "That name is too long."],
+  [{ type: "duplicate" }, "That name is already in the list."],
+  [{ type: "couldNotSave", detail: "Disk full." }, "Couldn't save the setting: Disk full."],
+] as const)("settingsErrorText %j", (error, text) => {
+  expect(settingsErrorText(error)).toBe(text);
 });

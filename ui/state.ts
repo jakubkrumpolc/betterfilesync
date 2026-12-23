@@ -7,8 +7,8 @@ import type { FolderStatus } from "./bindings/FolderStatus";
 import type { Mode } from "./bindings/Mode";
 import type { ProgressView } from "./bindings/ProgressView";
 import type { RecentView } from "./bindings/RecentView";
-import type { ReviewView } from "./bindings/ReviewView";
 import type { ReportView } from "./bindings/ReportView";
+import type { SelectionResult } from "./bindings/SelectionResult";
 import type { Side } from "./bindings/Side";
 import type { Sides } from "./bindings/Sides";
 import type { SideView } from "./bindings/SideView";
@@ -41,7 +41,12 @@ export interface AppState {
   /** The removal dialog is open, for the guards in `compare.review`. */
   confirming: boolean;
   rowsByParent: Record<string, FolderRowView[]>;
+  /** Display paths of the open folders; "" is the top. */
   expanded: string[];
+  /** Selection changes the backend hasn't answered; Sync waits for them. */
+  changing: number;
+  /** Keys of rows whose name went into Settings during this compare. */
+  alwaysLeftOut: string[];
   progress: ProgressView | null;
   report: ReportView | null;
   banner: string | null;
@@ -72,7 +77,15 @@ export type Action =
   | { type: "scanProgress"; side: Side; entries: number }
   | { type: "compared"; run: number; outcome: CompareOutcome }
   | { type: "compareFailed"; run: number }
-  | { type: "reviewUpdated"; review: ReviewView }
+  // The answers below carry the compare they were asked about.
+  | { type: "reviewUpdated"; run: number; result: SelectionResult }
+  | { type: "rowsLoaded"; run: number; parent: string; rows: FolderRowView[] }
+  | { type: "rowsFailed"; run: number; parent: string }
+  | { type: "alwaysLeftOut"; run: number; key: string }
+  | { type: "selectionStarted" }
+  | { type: "selectionSettled"; run: number; failed: boolean }
+  | { type: "expandFolder"; path: string }
+  | { type: "collapseFolder"; path: string }
   | { type: "askConfirmation" }
   | { type: "closeConfirmation" }
   | { type: "syncStarted" }
@@ -97,6 +110,8 @@ export const initialState: AppState = {
   confirming: false,
   rowsByParent: {},
   expanded: [""],
+  changing: 0,
+  alwaysLeftOut: [],
   progress: null,
   report: null,
   banner: null,
@@ -156,6 +171,9 @@ export function reducer(s: AppState, a: Action): AppState {
         banner: null,
         compare: null,
         scan: {},
+        rowsByParent: {},
+        expanded: [""],
+        alwaysLeftOut: [],
       };
     case "scanProgress":
       if (s.view.name !== "comparing") return s;
@@ -166,9 +184,29 @@ export function reducer(s: AppState, a: Action): AppState {
       if (!isAwaited(s, a.run)) return s;
       return { ...s, view: { name: "start" }, banner: "Couldn't start the comparison." };
     case "reviewUpdated":
-      if (s.compare === null) return s;
-      // New numbers: an open question was about the old ones.
-      return { ...s, compare: { ...s.compare, review: a.review }, confirming: false };
+      return applySelection(s, a.run, a.result);
+    case "rowsLoaded":
+      // Closed again meanwhile: keeping the rows would only let them go stale.
+      if (a.run !== compareRun(s) || !s.expanded.includes(a.parent)) return s;
+      return { ...s, rowsByParent: { ...s.rowsByParent, [a.parent]: a.rows } };
+    case "rowsFailed":
+      if (a.run !== compareRun(s)) return s;
+      return { ...collapse(s, a.parent), banner: "Couldn't open that folder." };
+    case "alwaysLeftOut":
+      if (a.run !== compareRun(s)) return s;
+      return { ...s, alwaysLeftOut: [...s.alwaysLeftOut, a.key] };
+    case "selectionStarted":
+      return { ...s, changing: s.changing + 1 };
+    case "selectionSettled": {
+      const next = { ...s, changing: s.changing - 1 };
+      if (!a.failed || a.run !== compareRun(s)) return next;
+      return { ...next, banner: "Couldn't change the selection." };
+    }
+    case "expandFolder":
+      if (s.expanded.includes(a.path)) return s;
+      return { ...s, expanded: [...s.expanded, a.path] };
+    case "collapseFolder":
+      return collapse(s, a.path);
     case "askConfirmation":
       return { ...s, confirming: true };
     case "closeConfirmation":
@@ -203,6 +241,35 @@ function applyFolderChecked(s: AppState, path: string, status: FolderStatus): Ap
   const right = fill(s.panels.right);
   if (left === s.panels.left && right === s.panels.right) return s;
   return { ...s, panels: { left, right } };
+}
+
+/** Which compare the one on screen is; answers about an earlier one are dropped. */
+export function compareRun(s: AppState): number {
+  return s.comparing?.run ?? 0;
+}
+
+function applySelection(s: AppState, run: number, result: SelectionResult): AppState {
+  if (s.compare === null || run !== compareRun(s)) return s;
+  const rowsByParent = { ...s.rowsByParent };
+  for (const { parent, rows } of result.rows) {
+    if (s.expanded.includes(parent)) rowsByParent[parent] = rows;
+  }
+  // New numbers: an open question was about the old ones.
+  const compare = { ...s.compare, review: result.review };
+  return { ...s, compare, rowsByParent, confirming: false };
+}
+
+/**
+ * Closes a folder and everything under it, and forgets their rows: replies
+ * only refresh open folders, so kept rows would show old ticks.
+ */
+function collapse(s: AppState, path: string): AppState {
+  const under = (p: string) => p === path || p.startsWith(`${path}\\`);
+  return {
+    ...s,
+    expanded: s.expanded.filter((p) => !under(p)),
+    rowsByParent: Object.fromEntries(Object.entries(s.rowsByParent).filter(([p]) => !under(p))),
+  };
 }
 
 /** Whether compare number `run` is still the one on screen. */

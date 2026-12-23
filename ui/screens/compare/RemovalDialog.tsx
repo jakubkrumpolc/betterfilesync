@@ -6,6 +6,7 @@ import { confirmText, type LargeRemoval } from "../../lib/text";
 export default function RemovalDialog(p: {
   removals: LargeRemoval[];
   names: Sides<string>;
+  busy: boolean;
   onConfirm(): void;
   onClose(): void;
 }) {
@@ -24,7 +25,7 @@ export default function RemovalDialog(p: {
         </div>
       ))}
       <div className="confirm-actions">
-        <Button variant="primary" onClick={p.onConfirm}>
+        <Button variant="primary" disabled={p.busy} onClick={p.onConfirm}>
           Remove and sync
         </Button>
         <Button variant="secondary" onClick={p.onClose}>

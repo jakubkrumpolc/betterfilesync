@@ -1,8 +1,10 @@
 import type { Category } from "../bindings/Category";
 import type { CompareView } from "../bindings/CompareView";
+import type { FolderRowView } from "../bindings/FolderRowView";
 import type { GuardView } from "../bindings/GuardView";
 import type { Mode } from "../bindings/Mode";
 import type { ReviewView } from "../bindings/ReviewView";
+import type { SettingsError } from "../bindings/SettingsError";
 import type { Sides } from "../bindings/Sides";
 import type { SpaceView } from "../bindings/SpaceView";
 import type { WarningView } from "../bindings/WarningView";
@@ -193,6 +195,37 @@ export function bottomBarText(view: CompareView): { text: string; canSync: boole
   const free =
     freeBytes.right === null ? "" : `, which has ${fmtBytes(freeBytes.right)} free`;
   return on(`Will copy ${fmtBytes(writeBytes.right)} to ${names.right}${free}.`);
+}
+
+/** What the folder list says about a row. */
+export function rowDescription(row: FolderRowView, alwaysLeftOut: boolean): string {
+  if (row.leftOut) return alwaysLeftOut ? "Always left out" : "Left out this time";
+  const parts: string[] = [];
+  if (row.new > 0) parts.push(`${fmtCount(row.new)} new`);
+  if (row.changed > 0) parts.push(`${fmtCount(row.changed)} changed`);
+  if (row.remove > 0) parts.push(`${fmtCount(row.remove)} to remove`);
+  if (row.conflicts > 0) parts.push(plural(row.conflicts, "conflict", "conflicts"));
+  return parts.join(", ") || "No changes";
+}
+
+/** Why a name couldn't be added to the "Always leave out" list. */
+export function settingsErrorText(e: SettingsError): string {
+  switch (e.type) {
+    case "empty":
+      return "Type a name.";
+    case "isPath":
+      return "Use a name, not a path, such as node_modules.";
+    case "everythingWildcard":
+      return "That would leave out everything.";
+    case "badCharacter":
+      return "Names can't contain < > : \" | ?";
+    case "tooLong":
+      return "That name is too long.";
+    case "duplicate":
+      return "That name is already in the list.";
+    case "couldNotSave":
+      return `Couldn't save the setting: ${e.detail}`;
+  }
 }
 
 export type LargeRemoval = Extract<GuardView, { type: "largeRemoval" }>;
