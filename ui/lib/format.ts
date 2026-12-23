@@ -89,6 +89,14 @@ export function middleTruncate(path: string, max: number): string {
   return path.slice(0, front) + "…" + path.slice(path.length - (keep - front));
 }
 
+/** Making a formatter costs far more than using one, and lists use many. */
+const timeFormats = new Map<string | undefined, Intl.DateTimeFormat>();
+
 export function fmtTime(ms: number, locale?: string): string {
-  return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(ms);
+  let format = timeFormats.get(locale);
+  if (!format) {
+    format = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
+    timeFormats.set(locale, format);
+  }
+  return format.format(ms);
 }

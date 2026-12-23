@@ -5,6 +5,7 @@ import { subscription } from "./lib/subscribe";
 import { watchTheme } from "./lib/theme";
 import CompareScreen from "./screens/compare/CompareScreen";
 import Scanning from "./screens/compare/Scanning";
+import FileList from "./screens/files/FileList";
 import StartScreen from "./screens/start/StartScreen";
 import { type AppState, initialState, reducer } from "./state";
 
@@ -57,6 +58,12 @@ export default function App({ api = realApi, initial = initialState, theme }: Pr
         return (
           state.compare && (
             <CompareScreen state={state} view={state.compare} dispatch={dispatch} />
+          )
+        );
+      case "files":
+        return (
+          state.compare && (
+            <FileList state={state} view={state.compare} preset={state.view} dispatch={dispatch} />
           )
         );
       default:

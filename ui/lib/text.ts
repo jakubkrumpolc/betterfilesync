@@ -2,6 +2,7 @@ import type { Category } from "../bindings/Category";
 import type { CompareView } from "../bindings/CompareView";
 import type { FolderRowView } from "../bindings/FolderRowView";
 import type { GuardView } from "../bindings/GuardView";
+import type { ItemRowView } from "../bindings/ItemRowView";
 import type { Mode } from "../bindings/Mode";
 import type { ReviewView } from "../bindings/ReviewView";
 import type { SettingsError } from "../bindings/SettingsError";
@@ -236,4 +237,42 @@ export function confirmText(g: LargeRemoval, names: Sides<string>) {
     title: `Remove ${files(g.count)} from ${names[g.side]}?`,
     body: `That's ${Math.round((g.count / g.of) * 100)}% of the files there. They go to the restore folder and can be restored for 30 days.`,
   };
+}
+
+/** What the file list says will happen to an item. */
+export function actionLabel(row: ItemRowView, names: Sides<string>): string {
+  const { action, category, note, resolution } = row;
+  if (!row.included && category !== "deletedOnRight") return "Left out";
+  switch (action.type) {
+    case "copy":
+      return `Copy to ${names[action.to]}`;
+    case "replace":
+      return `Replace on ${names[action.on]}`;
+    case "remove":
+      return `Remove from ${names[action.from]}`;
+    case "renameCase":
+      return `Rename on ${names[action.on]}`;
+    case "keepBoth":
+      return "Keep both";
+    case "nothing":
+      break;
+  }
+  if (category === "conflict") {
+    if (resolution === "keepLeft") return `Conflict, keep ${names.left}'s`;
+    if (resolution === "keepRight") return `Conflict, keep ${names.right}'s`;
+    return "Conflict";
+  }
+  if (note?.type === "newerOnRight") return `Newer on ${names.right}`;
+  if (category === "deletedOnRight") return `Deleted on ${names.right}`;
+  if (note?.type === "blocked") {
+    switch (note.reason.type) {
+      case "link":
+        return "Skipped: link";
+      case "nameClash":
+        return "Skipped: name differs only in case";
+      case "unreadable":
+        return "Skipped: can't be read";
+    }
+  }
+  return category === "same" ? "Same" : "Left alone";
 }

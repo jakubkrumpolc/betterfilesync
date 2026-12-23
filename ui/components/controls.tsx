@@ -62,9 +62,16 @@ export function Segmented<T extends string>(p: {
   );
 }
 
+/** A held Enter must not press a button again and again. */
+function ignoreHeldEnter(e: KeyboardEvent) {
+  if (e.key === "Enter" && e.repeat) e.preventDefault();
+}
+
 export function Checkbox(p: {
   checked: boolean;
   disabled?: boolean;
+  /** Why it can't be changed here. Unlike `disabled`, it keeps the focus. */
+  unavailable?: string;
   onChange(v: boolean): void;
   label: string;
   tabIndex?: number;
@@ -76,10 +83,13 @@ export function Checkbox(p: {
       aria-checked={p.checked}
       aria-label={p.label}
       disabled={p.disabled}
+      aria-disabled={p.unavailable !== undefined || undefined}
+      title={p.unavailable}
       tabIndex={p.tabIndex}
       className={p.checked ? "cb on" : "cb"}
+      onKeyDown={ignoreHeldEnter}
       onClick={() => {
-        if (!p.disabled) p.onChange(!p.checked);
+        if (!p.disabled && p.unavailable === undefined) p.onChange(!p.checked);
       }}
     >
       {p.checked && <Icon name="check" />}
@@ -167,7 +177,13 @@ export function Dialog(p: { title: string; onClose(): void; children: ReactNode 
   );
 }
 
-export function Menu(p: { label: string; items: { label: string; onSelect(): void }[] }) {
+export function Menu(p: {
+  label: string;
+  items: { label: string; onSelect(): void }[];
+  tabIndex?: number;
+  /** Opens above the button, for one near the bottom of a scrolling box. */
+  up?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -206,13 +222,14 @@ export function Menu(p: { label: string; items: { label: string; onSelect(): voi
   };
 
   return (
-    <div className="menu" ref={root}>
+    <div className={p.up ? "menu up" : "menu"} ref={root} onKeyDown={ignoreHeldEnter}>
       <button
         ref={button}
         type="button"
         className="btn btn-secondary"
         aria-haspopup="menu"
         aria-expanded={open}
+        tabIndex={p.tabIndex}
         onClick={() => setOpen((o) => !o)}
         onKeyDown={(e) => {
           if (e.key === "ArrowDown" && !open) {

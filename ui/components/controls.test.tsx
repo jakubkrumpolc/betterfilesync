@@ -168,3 +168,34 @@ test("Icon renders an 18px svg", () => {
   expect(svg).toHaveAttribute("width", "18");
   expect(svg).toHaveAttribute("stroke-width", "1.5");
 });
+
+test("holding Enter changes a Checkbox once", async () => {
+  const user = userEvent.setup();
+  const onChange = vi.fn();
+  render(<Checkbox checked={false} onChange={onChange} label="Keep" />);
+  screen.getByRole("checkbox").focus();
+  await user.keyboard("[Enter>3/]");
+  expect(onChange).toHaveBeenCalledTimes(1);
+});
+
+test("holding Enter on a Menu opens it without choosing anything", async () => {
+  const user = userEvent.setup();
+  const onSelect = vi.fn();
+  render(<Menu label="Choose" items={[{ label: "Keep left's", onSelect }]} />);
+  screen.getByRole("button", { name: "Choose" }).focus();
+  await user.keyboard("[Enter>3/]");
+  expect(screen.getByRole("menu")).toBeInTheDocument();
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
+test("an unavailable Checkbox takes the focus but not clicks", async () => {
+  const user = userEvent.setup();
+  const onChange = vi.fn();
+  render(<Checkbox checked={false} unavailable="Why not." onChange={onChange} label="Keep" />);
+  const box = screen.getByRole("checkbox");
+  await user.tab();
+  expect(box).toHaveFocus();
+  await user.click(box);
+  expect(onChange).not.toHaveBeenCalled();
+  expect(box).toHaveAccessibleDescription("Why not.");
+});

@@ -47,6 +47,11 @@ export interface AppState {
   changing: number;
   /** Keys of rows whose name went into Settings during this compare. */
   alwaysLeftOut: string[];
+  /**
+   * Keys of the deleted folders ticked to be copied back during this compare.
+   * Whatever is under one is copied with it.
+   */
+  optedInFolders: string[];
   progress: ProgressView | null;
   report: ReportView | null;
   banner: string | null;
@@ -82,6 +87,7 @@ export type Action =
   | { type: "rowsLoaded"; run: number; parent: string; rows: FolderRowView[] }
   | { type: "rowsFailed"; run: number; parent: string }
   | { type: "alwaysLeftOut"; run: number; key: string }
+  | { type: "folderOptedIn"; run: number; key: string; optedIn: boolean }
   | { type: "selectionStarted" }
   | { type: "selectionSettled"; run: number; failed: boolean }
   | { type: "expandFolder"; path: string }
@@ -112,6 +118,7 @@ export const initialState: AppState = {
   expanded: [""],
   changing: 0,
   alwaysLeftOut: [],
+  optedInFolders: [],
   progress: null,
   report: null,
   banner: null,
@@ -174,6 +181,7 @@ export function reducer(s: AppState, a: Action): AppState {
         rowsByParent: {},
         expanded: [""],
         alwaysLeftOut: [],
+        optedInFolders: [],
       };
     case "scanProgress":
       if (s.view.name !== "comparing") return s;
@@ -195,6 +203,11 @@ export function reducer(s: AppState, a: Action): AppState {
     case "alwaysLeftOut":
       if (a.run !== compareRun(s)) return s;
       return { ...s, alwaysLeftOut: [...s.alwaysLeftOut, a.key] };
+    case "folderOptedIn": {
+      if (a.run !== compareRun(s)) return s;
+      const others = s.optedInFolders.filter((key) => key !== a.key);
+      return { ...s, optedInFolders: a.optedIn ? [...others, a.key] : others };
+    }
     case "selectionStarted":
       return { ...s, changing: s.changing + 1 };
     case "selectionSettled": {

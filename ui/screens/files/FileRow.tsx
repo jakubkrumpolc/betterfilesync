@@ -1,0 +1,160 @@
+import type { CSSProperties, KeyboardEvent } from "react";
+import type { ItemRowView } from "../../bindings/ItemRowView";
+import type { Resolution } from "../../bindings/Resolution";
+import type { Sides } from "../../bindings/Sides";
+import { Checkbox, Menu } from "../../components/controls";
+import { Icon, type IconName } from "../../components/Icon";
+import { fmtBytes, fmtTime } from "../../lib/format";
+import { actionLabel } from "../../lib/text";
+
+export const ROW_HEIGHT = 36;
+
+/** The icon beside an action, and the class that colours it. */
+function actionIcon(row: ItemRowView): [IconName, string] {
+  if (row.category === "skipped") return ["info", "quiet"];
+  if (!row.included) return ["close", "quiet"];
+  switch (row.action.type) {
+    case "copy":
+      return ["plus", "new"];
+    case "replace":
+    case "renameCase":
+      return ["pencil", "changed"];
+    case "remove":
+      return ["minus", "remove"];
+    case "keepBoth":
+      return ["arrowBoth", "changed"];
+    case "nothing":
+      if (row.category === "conflict") return ["warning", "remove"];
+      return row.category === "same" ? ["equals", "quiet"] : ["info", "quiet"];
+  }
+}
+
+/** The size on the side the action takes the file from. */
+function size(row: ItemRowView): string {
+  if (row.kind === "dir") return "";
+  const { action } = row;
+  const fromRight =
+    (action.type === "copy" && action.to === "left") ||
+    (action.type === "replace" && action.on === "left");
+  const meta = fromRight ? row.right : (row.left ?? row.right);
+  return meta ? fmtBytes(meta.size) : "";
+}
+
+const WHY_UNAVAILABLE = {
+  yes: "Its folder is left out. Tick the folder to include it.",
+  checking: "Checking its folder…",
+  no: undefined,
+};
+
+export default function FileRow(p: {
+  index: number;
+  top: number;
+  /** Undefined while its page is on the way, or after it failed. */
+  row: ItemRowView | undefined;
+  failed: boolean;
+  names: Sides<string>;
+  twoWay: boolean;
+  covered: "yes" | "no" | "checking";
+  /** 0 for the one row (and its controls) that Tab reaches. */
+  tabIndex: number;
+  /** Near the bottom, so its menu opens upwards. */
+  low: boolean;
+  register(el: HTMLDivElement | null): void;
+  onFocus(): void;
+  onKeyDown(e: KeyboardEvent<HTMLDivElement>): void;
+  onTick(checked: boolean): void;
+  onResolve(resolution: Resolution | null): void;
+}) {
+  const { row, names, tabIndex } = p;
+  const props = {
+    ref: p.register,
+    role: "row",
+    "aria-rowindex": p.index + 2,
+    tabIndex,
+    style: { top: p.top, height: ROW_HEIGHT } as CSSProperties,
+    onFocus: p.onFocus,
+    onKeyDown: p.onKeyDown,
+  };
+  if (row === undefined) {
+    return (
+      <div {...props} className="file-row file-cols off">
+        <span role="gridcell" />
+        <span role="gridcell">{p.failed ? "" : "Loading…"}</span>
+      </div>
+    );
+  }
+
+  const cut = row.path.lastIndexOf("\\");
+  const name = row.path.slice(cut + 1);
+  const folder = row.path.slice(0, Math.max(cut, 0));
+  const note = row.note?.type === "conflict" ? row.note.conflict.type : null;
+  // A choice for a left-out item would change nothing.
+  const choose = p.twoWay && note !== null && note !== "kindMismatch" && row.included;
+  const label =
+    note === "kindMismatch" && row.included
+      ? "File on one side, folder on the other"
+      : actionLabel(row, names);
+  const [icon, tone] = actionIcon(row);
+  const time = (ms: number | undefined) => (ms === undefined ? "—" : fmtTime(ms));
+  const keep = (label: string, resolution: Resolution | null) => ({
+    label,
+    onSelect: () => p.onResolve(resolution),
+  });
+
+  return (
+    <div {...props} className={row.included ? "file-row file-cols" : "file-row file-cols off"}>
+      <span role="gridcell">
+        {row.category !== "skipped" && (
+          <Checkbox
+            checked={row.included}
+            label={name}
+            tabIndex={tabIndex}
+            unavailable={WHY_UNAVAILABLE[p.covered]}
+            onChange={p.onTick}
+          />
+        )}
+      </span>
+      <span role="gridcell" className="file-name">
+        <Icon name={row.kind === "dir" ? "folder" : "file"} />
+        <span className="cut path" title={name}>
+          {name}
+        </span>
+      </span>
+      <span role="gridcell" className="cut path quiet" title={folder}>
+        {folder}
+      </span>
+      <span role="gridcell" className="file-action">
+        <span className={`tone ${tone}`}>
+          <Icon name={icon} />
+        </span>
+        <span className="two-lines" title={label}>
+          {label}
+        </span>
+        {choose && (
+          // Keyed by item: an open menu must not move on to another file.
+          <Menu
+            key={row.key}
+            label="Choose"
+            tabIndex={tabIndex}
+            up={p.low}
+            items={[
+              keep(`Keep ${names.left}'s`, "keepLeft"),
+              keep(`Keep ${names.right}'s`, "keepRight"),
+              keep("Keep both", "keepBoth"),
+              keep("Leave alone", null),
+            ]}
+          />
+        )}
+      </span>
+      <span role="gridcell" className="file-size">
+        {size(row)}
+      </span>
+      <span role="gridcell" className="file-time two-lines">
+        {time(row.left?.modifiedMs)}
+      </span>
+      <span role="gridcell" className="file-time two-lines">
+        {time(row.right?.modifiedMs)}
+      </span>
+    </div>
+  );
+}

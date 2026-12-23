@@ -1,10 +1,12 @@
 import { expect, test } from "vitest";
+import type { ItemRowView } from "../bindings/ItemRowView";
 import type { Mode } from "../bindings/Mode";
 import type { ReviewView } from "../bindings/ReviewView";
 import type { WarningView } from "../bindings/WarningView";
 import { fixtureCompare } from "../demo/fixtures";
 import type { PanelState } from "../state";
 import {
+  actionLabel,
   bottomBarText,
   confirmText,
   infoLines,
@@ -315,4 +317,42 @@ test.each([
   [{ type: "couldNotSave", detail: "Disk full." }, "Couldn't save the setting: Disk full."],
 ] as const)("settingsErrorText %j", (error, text) => {
   expect(settingsErrorText(error)).toBe(text);
+});
+
+const sides = { left: "Samsung T7", right: "HOMENAS" };
+const item = (more: Partial<ItemRowView> = {}): ItemRowView => ({
+  path: "a.txt",
+  key: "a.txt",
+  kind: "file",
+  category: "same",
+  action: { type: "nothing" },
+  note: null,
+  resolution: null,
+  included: true,
+  left: null,
+  right: null,
+  ...more,
+});
+
+test.each([
+  ["left out", item({ included: false, action: { type: "copy", to: "right" }, category: "new" }), "Left out"],
+  ["copy", item({ action: { type: "copy", to: "right" }, category: "new" }), "Copy to HOMENAS"],
+  ["replace", item({ action: { type: "replace", on: "left" }, category: "changed" }), "Replace on Samsung T7"],
+  ["remove", item({ action: { type: "remove", from: "right" }, category: "remove" }), "Remove from HOMENAS"],
+  ["rename", item({ action: { type: "renameCase", on: "right" }, category: "changed" }), "Rename on HOMENAS"],
+  ["keep both", item({ action: { type: "keepBoth" }, category: "conflict" }), "Keep both"],
+  ["resolved to the left", item({ category: "conflict", resolution: "keepLeft" }), "Conflict, keep Samsung T7's"],
+  ["resolved to the right", item({ category: "conflict", resolution: "keepRight" }), "Conflict, keep HOMENAS's"],
+  ["conflict", item({ category: "conflict" }), "Conflict"],
+  // Keeping both of a changed-and-deleted conflict does nothing.
+  ["keep both of one file", item({ category: "conflict", resolution: "keepBoth" }), "Conflict"],
+  ["newer on right", item({ category: "leftAlone", note: { type: "newerOnRight" } }), "Newer on HOMENAS"],
+  ["deleted on right", item({ included: false, category: "deletedOnRight", note: { type: "deletedOnRight" } }), "Deleted on HOMENAS"],
+  ["link", item({ category: "skipped", note: { type: "blocked", reason: { type: "link" } } }), "Skipped: link"],
+  ["name clash", item({ category: "skipped", note: { type: "blocked", reason: { type: "nameClash" } } }), "Skipped: name differs only in case"],
+  ["unreadable", item({ category: "skipped", note: { type: "blocked", reason: { type: "unreadable", detail: "x" } } }), "Skipped: can't be read"],
+  ["same", item(), "Same"],
+  ["anything else", item({ category: "leftAlone" }), "Left alone"],
+])("actionLabel: %s", (_, row, label) => {
+  expect(actionLabel(row, sides)).toBe(label);
 });

@@ -276,7 +276,7 @@ test("Show all files opens the list", async () => {
   await show(makeFakeApi());
   await userEvent.click(button("Show all files"));
   expect(screen.getByRole("main")).toHaveAttribute("data-view", "files");
-  expect(screen.getByRole("main")).toHaveTextContent("files screen");
+  expect(screen.getByRole("heading", { name: "All files" })).toBeInTheDocument();
 });
 
 test("space toggles and arrows expand", async () => {

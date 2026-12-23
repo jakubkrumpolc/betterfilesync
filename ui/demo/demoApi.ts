@@ -3,6 +3,7 @@
 import type { Api } from "../api";
 import type { AppState } from "../state";
 import { initialState } from "../state";
+import { demoItems } from "./demoItems";
 import {
   fixtureAssetRows,
   fixtureCompare,
@@ -19,6 +20,8 @@ import {
 
 const none = async () => () => {};
 const selection = { review: fixtureCompare.review, rows: [] };
+/** So that ticks in the demo's file list are seen to work. */
+const leftOut = new Set<string>();
 
 /** A fake Api that answers from the fixtures. Events never fire. */
 export const demoApi: Api = {
@@ -30,11 +33,15 @@ export const demoApi: Api = {
   startCompare: async () => ({ type: "compared", view: fixtureCompare }),
   cancelCompare: async () => {},
   folderRows: async (parent) => (parent === "assets" ? fixtureAssetRows : []),
-  setLeftOut: async () => selection,
+  setLeftOut: async (key, out) => {
+    if (out) leftOut.add(key);
+    else leftOut.delete(key);
+    return selection;
+  },
   setLooseFiles: async () => selection,
   setOptedIn: async () => selection,
   setResolution: async () => selection,
-  queryItems: async () => ({ rows: [], total: 0 }),
+  queryItems: async (query) => demoItems(query, leftOut),
   startSync: async () => ({ type: "cancelledBeforeStart" }),
   pauseSync: async () => {},
   resumeSync: async () => {},
