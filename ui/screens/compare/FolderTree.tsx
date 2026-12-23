@@ -241,8 +241,9 @@ export default function FolderTree(p: { state: AppState; dispatch: Dispatch<Acti
             focus(up);
           }
         } else if (e.key === " " && e.target === e.currentTarget) {
-          // On a control inside the row, Space presses that control.
-          if (!off) tick(row, row.leftOut);
+          // On a control inside the row, Space presses that control. A held
+          // key must not flip the folder back and forth.
+          if (!off && !e.repeat) tick(row, row.leftOut);
         } else return;
         e.preventDefault();
       },
@@ -256,6 +257,9 @@ export default function FolderTree(p: { state: AppState; dispatch: Dispatch<Acti
           .then(
             (result) => {
               if (result.type === "saved") {
+                // The link is about to go; if it has the focus, the row takes it.
+                const el = elements.current.get(id);
+                if (el?.querySelector(".always")?.contains(document.activeElement)) el.focus();
                 dispatch({ type: "alwaysLeftOut", run, key: row.key });
               } else {
                 const text = settingsErrorText(result.error);

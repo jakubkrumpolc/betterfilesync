@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -6,7 +6,8 @@ import App from "../../App";
 import type { Api } from "../../api";
 import type { FolderRowView } from "../../bindings/FolderRowView";
 import type { SelectionResult } from "../../bindings/SelectionResult";
-import { fixtureCompare, fixtureRows } from "../../demo/fixtures";
+import type { SettingsResult } from "../../bindings/SettingsResult";
+import { fixtureCompare, fixtureRows, fixtureSettings } from "../../demo/fixtures";
 import { changeSelection, runSync } from "../../runs";
 import type { AppState } from "../../state";
 import { makeFakeApi } from "../../test/fakeApi";
@@ -172,11 +173,33 @@ test("children of a left-out folder are disabled", async () => {
 });
 
 test("ticking a folder again keeps the subfolder the user left out", async () => {
+  const under = (assets: boolean, img: boolean, raw: boolean): SelectionResult => ({
+    review: fixtureCompare.review,
+    rows: [
+      { parent: "", rows: withRow("assets", { leftOut: assets }) },
+      {
+        parent: "assets",
+        rows: [row("assets\\Img", { leftOut: img }), row("assets\\Raw", { leftOut: raw })],
+      },
+    ],
+  });
+  const setLeftOut = vi
+    .fn<Api["setLeftOut"]>()
+    .mockResolvedValueOnce(under(true, true, true))
+    .mockResolvedValueOnce(under(false, true, false));
   const api = makeFakeApi({
+    setLeftOut,
     folderRows: vi.fn(async () => [row("assets\\Img", { leftOut: true }), row("assets\\Raw")]),
   });
   await show(api);
   await userEvent.click(within(item("assets")).getByRole("button", { name: "Expand assets" }));
+  await userEvent.click(box("assets"));
+  expect(box("Img")).toBeDisabled();
+  expect(box("Raw")).toBeDisabled();
+  expect(box("Raw")).not.toBeChecked();
+  await userEvent.click(box("assets"));
+  expect(setLeftOut).toHaveBeenLastCalledWith("assets", false, ["", "assets"]);
+  expect(box("Img")).toBeEnabled();
   expect(box("Img")).not.toBeChecked();
   expect(box("Raw")).toBeChecked();
 });
@@ -189,6 +212,24 @@ test("always leave out adds the name and relabels", async () => {
   expect(item("node_modules")).toHaveTextContent("Always left out");
   expect(screen.queryByRole("button", { name: "Always leave out" })).not.toBeInTheDocument();
   expect(box("node_modules")).not.toBeChecked();
+});
+
+test("the row takes the focus when its Always leave out link goes away", async () => {
+  await show(makeFakeApi());
+  button("Always leave out").focus();
+  await press("{Enter}");
+  expect(screen.queryByRole("button", { name: "Always leave out" })).not.toBeInTheDocument();
+  expect(item("node_modules")).toHaveFocus();
+});
+
+test("a late save doesn't take the focus from where the user went", async () => {
+  const answer = deferred<SettingsResult>();
+  await show(makeFakeApi({ settingsAdd: vi.fn(() => answer.promise) }));
+  button("Always leave out").focus();
+  await press("{Enter}");
+  item("src").focus();
+  await act(async () => answer.resolve({ type: "saved", settings: fixtureSettings }));
+  expect(item("src")).toHaveFocus();
 });
 
 test("a new compare forgets what was always left out", async () => {
@@ -256,6 +297,43 @@ test("space toggles and arrows expand", async () => {
   expect(item("assets")).toHaveAttribute("aria-expanded", "false");
   await press("{ArrowDown}");
   expect(item("src")).toHaveFocus();
+});
+
+test("holding Space changes the folder once", async () => {
+  const api = makeFakeApi();
+  await show(api);
+  const assets = item("assets");
+  assets.focus();
+  fireEvent.keyDown(assets, { key: " " });
+  // False: still prevented, so the list doesn't scroll.
+  expect(fireEvent.keyDown(assets, { key: " ", repeat: true })).toBe(false);
+  fireEvent.keyDown(assets, { key: " ", repeat: true });
+  await act(async () => {});
+  expect(api.setLeftOut).toHaveBeenCalledTimes(1);
+});
+
+test("holding Space on the checkbox changes the folder once", async () => {
+  const api = makeFakeApi();
+  await show(api);
+  box("assets").focus();
+  await press("[Space>3/]");
+  expect(api.setLeftOut).toHaveBeenCalledTimes(1);
+});
+
+test("holding Right or Left doesn't load a folder twice", async () => {
+  const api = makeFakeApi({ folderRows: vi.fn(async () => kids) });
+  await show(api);
+  item("assets").focus();
+  fireEvent.keyDown(item("assets"), { key: "ArrowRight" });
+  fireEvent.keyDown(item("assets"), { key: "ArrowRight", repeat: true });
+  await act(async () => {});
+  expect(api.folderRows).toHaveBeenCalledTimes(1);
+  item("assets").focus();
+  fireEvent.keyDown(item("assets"), { key: "ArrowLeft" });
+  fireEvent.keyDown(item("assets"), { key: "ArrowLeft", repeat: true });
+  await act(async () => {});
+  expect(item("assets")).toHaveAttribute("aria-expanded", "false");
+  expect(api.folderRows).toHaveBeenCalledTimes(1);
 });
 
 test("only one row is in the tab order", async () => {
