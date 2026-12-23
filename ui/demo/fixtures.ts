@@ -8,8 +8,11 @@ import type { RecentView } from "../bindings/RecentView";
 import type { SettingsView } from "../bindings/SettingsView";
 import type { WindowLook } from "../bindings/WindowLook";
 
-const GB = 1024 ** 3;
-const TB = 1024 ** 4;
+// Decimal, like fmtBytes, so the screens show the mockups' numbers.
+const MB = 1e6;
+const GB = 1e9;
+const TB = 1e12;
+const DAY_MS = 86_400_000;
 
 export const fixtureLook: WindowLook = { mica: true, accentLight: "#005fb8", accentDark: "#60cdff" };
 
@@ -56,10 +59,10 @@ function row(path: string, counts: Partial<FolderRowView> = {}): FolderRowView {
 
 export const fixtureRows: FolderRowView[] = [
   row("assets", { new: 1102, changed: 12, remove: 2, transferBytes: 31 * GB, hasSubfolders: true }),
-  row("src", { new: 30, changed: 18, remove: 1, transferBytes: 40 * 1024 ** 2 }),
-  row("docs", { new: 16, changed: 5, remove: 3, transferBytes: 120 * 1024 ** 2 }),
+  row("src", { new: 30, changed: 18, remove: 1, transferBytes: 40 * MB }),
+  row("docs", { new: 16, changed: 5, remove: 3, transferBytes: 120 * MB }),
   row("node_modules", { leftOut: true, hasSubfolders: true }),
-  row("", { looseFiles: true, changed: 2, transferBytes: 2 * 1024 ** 2 }),
+  row("", { looseFiles: true, changed: 2, transferBytes: 2 * MB }),
 ];
 
 export const fixtureCompare: CompareView = {
@@ -71,8 +74,8 @@ export const fixtureCompare: CompareView = {
   review: {
     totals: {
       new: { files: 1148, bytes: 31.2 * GB },
-      changed: { files: 37, bytes: 410 * 1024 ** 2 },
-      remove: { files: 6, bytes: 85 * 1024 ** 2 },
+      changed: { files: 37, bytes: 410 * MB },
+      remove: { files: 6, bytes: 85 * MB },
       same: { files: 8912, bytes: 96 * GB },
       conflicts: 0,
     },
@@ -90,24 +93,24 @@ export const fixtureCompare: CompareView = {
 export const fixtureRecent: RecentView[] = [
   {
     id: "r1",
-    left: { device: samsung, path: "E:\\Projects", shortPath: "Projects" },
-    right: { device: thisPc, path: "D:\\Projects", shortPath: "Projects" },
-    mode: "twoWay",
-    usedAtMs: Date.UTC(2026, 11, 8, 10, 0),
+    left: { device: thisPc, path: "D:\\Photos\\2026", shortPath: "D:\\Photos\\2026" },
+    right: { device: homenas, path: "\\\\HOMENAS\\Media\\Photos", shortPath: "Media\\Photos" },
+    mode: "mirror",
+    usedAtMs: Date.now() - 2 * DAY_MS,
   },
   {
     id: "r2",
-    left: { device: studioLaptop, path: "C:\\Exports", shortPath: "Exports" },
-    right: { device: samsung, path: "E:\\Exports", shortPath: "Exports" },
-    mode: "update",
-    usedAtMs: Date.UTC(2026, 11, 9, 10, 0),
+    left: { device: samsung, path: "E:\\Projects", shortPath: "Projects" },
+    right: { device: thisPc, path: "C:\\Users\\jan\\Projects", shortPath: "C:\\Users\\\u2026\\Projects" },
+    mode: "twoWay",
+    usedAtMs: Date.now() - 9 * DAY_MS,
   },
   {
     id: "r3",
-    left: { device: samsung, path: "E:\\Projects\\Website", shortPath: "Website" },
-    right: { device: homenas, path: "\\\\HOMENAS\\Backup\\Website", shortPath: "Website" },
-    mode: "mirror",
-    usedAtMs: Date.UTC(2026, 11, 2, 10, 0),
+    left: { device: studioLaptop, path: "C:\\Exports", shortPath: "Exports" },
+    right: { device: samsung, path: "E:\\Exports", shortPath: "Exports" },
+    mode: "update",
+    usedAtMs: Date.now() - 14 * DAY_MS,
   },
 ];
 

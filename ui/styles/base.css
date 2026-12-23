@@ -23,6 +23,12 @@ body {
   min-height: 0;
 }
 
+main {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
 h1,
 h2,
 h3 {

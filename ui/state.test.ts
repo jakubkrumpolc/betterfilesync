@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
-import { fixtureCompare } from "./demo/fixtures";
-import { initialState, reducer, sideNames } from "./state";
+import { fixtureCompare, fixtureLeftStatus, fixtureRecent, fixtureRightStatus } from "./demo/fixtures";
+import { type AppState, type PanelState, initialState, reducer, sideNames } from "./state";
 
 test("goTo switches the view", () => {
   expect(initialState.view).toEqual({ name: "start" });
@@ -28,4 +28,89 @@ test("settings open and close", () => {
 
 test("sideNames are the device names", () => {
   expect(sideNames(fixtureCompare)).toEqual({ left: "Samsung T7", right: "HOMENAS" });
+});
+
+const checking = (path: string): PanelState => ({
+  path,
+  status: { type: "checking" },
+  memo: null,
+  recentId: null,
+});
+const withPanels = (left: PanelState, right: PanelState): AppState => ({
+  ...initialState,
+  panels: { left, right },
+});
+const unreachable = (path: string) => ({
+  type: "unreachable" as const,
+  path,
+  reason: { type: "timedOut" as const },
+  server: null,
+});
+
+test("folderChecked fills the panel that still has that path, and remembers the device", () => {
+  const s = reducer(withPanels(checking("E:\\Projects\\Website"), checking("D:\\x")), {
+    type: "folderChecked",
+    path: "E:\\Projects\\Website",
+    status: fixtureLeftStatus,
+  });
+  expect(s.panels.left.status).toEqual(fixtureLeftStatus);
+  expect(s.panels.left.memo).toEqual({ kind: "external", name: "Samsung T7" });
+  expect(s.panels.right.status).toEqual({ type: "checking" });
+});
+
+test("a late reply for an old path does not overwrite the new one", () => {
+  const before = withPanels(checking("D:\\new"), checking("D:\\x"));
+  const after = reducer(before, {
+    type: "folderChecked",
+    path: "E:\\old",
+    status: fixtureLeftStatus,
+  });
+  expect(after).toBe(before);
+});
+
+test("a reply that arrives after a swap lands on the side the path moved to", () => {
+  let s = withPanels(checking("E:\\a"), checking("\\\\HOMENAS\\b"));
+  s = reducer(s, { type: "swapPanels" });
+  s = reducer(s, { type: "folderChecked", path: "E:\\a", status: fixtureLeftStatus });
+  s = reducer(s, { type: "folderChecked", path: "\\\\HOMENAS\\b", status: fixtureRightStatus });
+  expect(s.panels.right.status).toEqual(fixtureLeftStatus);
+  expect(s.panels.left.status).toEqual(fixtureRightStatus);
+});
+
+test("swapPanels exchanges the panels and forgets the recent entry", () => {
+  const a = { ...checking("A"), recentId: "r1" };
+  const s = reducer(withPanels(a, checking("B")), { type: "swapPanels" });
+  expect(s.panels.left.path).toBe("B");
+  expect(s.panels.right.path).toBe("A");
+  expect(s.panels.right.recentId).toBeNull();
+});
+
+test("setPanel, setMode and loadRecent", () => {
+  let s = reducer(initialState, { type: "setPanel", side: "right", panel: checking("Z:\\") });
+  expect(s.panels.right.path).toBe("Z:\\");
+  s = reducer(s, { type: "setMode", mode: "twoWay" });
+  expect(s.mode).toBe("twoWay");
+  s = reducer(s, { type: "loadRecent", recent: fixtureRecent });
+  expect(s.recent).toBe(fixtureRecent);
+});
+
+test("compareStarted switches to the comparing view and clears the old result", () => {
+  const s = reducer(
+    { ...initialState, banner: "old", compare: fixtureCompare, scan: { left: 5 } },
+    { type: "compareStarted" },
+  );
+  expect(s.view).toEqual({ name: "comparing" });
+  expect(s.banner).toBeNull();
+  expect(s.compare).toBeNull();
+  expect(s.scan).toEqual({});
+});
+
+test("an unreachable reply keeps the remembered device", () => {
+  const left = { ...checking("E:\\x"), memo: fixtureLeftStatus.type === "ready" ? fixtureLeftStatus.device : null };
+  const s = reducer(withPanels(left, checking("D:")), {
+    type: "folderChecked",
+    path: "E:\\x",
+    status: unreachable("E:\\x"),
+  });
+  expect(s.panels.left.memo?.name).toBe("Samsung T7");
 });

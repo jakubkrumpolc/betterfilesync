@@ -2,6 +2,7 @@ import { useEffect, useReducer, useRef } from "react";
 import { type Api, ApiContext, realApi } from "./api";
 import { installNativeBehavior } from "./lib/native";
 import { watchTheme } from "./lib/theme";
+import StartScreen from "./screens/start/StartScreen";
 import { type AppState, initialState, reducer } from "./state";
 
 type Props = {
@@ -13,7 +14,7 @@ type Props = {
 };
 
 export default function App({ api = realApi, initial = initialState, theme }: Props) {
-  const [state] = useReducer(reducer, initial);
+  const [state, dispatch] = useReducer(reducer, initial);
   const shown = useRef(false);
 
   useEffect(() => {
@@ -34,10 +35,16 @@ export default function App({ api = realApi, initial = initialState, theme }: Pr
 
   return (
     <ApiContext.Provider value={api}>
-      {/* Placeholder: the screens replace it in later tasks. */}
       <main data-view={state.view.name}>
-        <h1>FileSync</h1>
-        <p>{state.view.name} screen</p>
+        {state.view.name === "start" ? (
+          <StartScreen state={state} dispatch={dispatch} />
+        ) : (
+          // Placeholder: later tasks add the other screens.
+          <>
+            <h1>FileSync</h1>
+            <p>{state.view.name} screen</p>
+          </>
+        )}
       </main>
     </ApiContext.Provider>
   );

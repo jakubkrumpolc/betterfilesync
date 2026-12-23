@@ -22,7 +22,8 @@ const selection = { review: fixtureCompare.review, rows: [] };
 /** A fake Api that answers from the fixtures. Events never fire. */
 export const demoApi: Api = {
   appVersion: async () => "0.1.0",
-  windowLook: async () => fixtureLook,
+  // A browser has no Mica, so screenshots need the opaque background.
+  windowLook: async () => ({ ...fixtureLook, mica: false }),
   listDevices: async () => fixtureDevices,
   inspectFolder: async (path) => (path.startsWith("\\\\") ? fixtureRightStatus : fixtureLeftStatus),
   startCompare: async () => ({ type: "compared", view: fixtureCompare }),
@@ -64,6 +65,9 @@ export function demoState(screen: string): AppState {
     right: { path: fixtureRightStatus.path, status: fixtureRightStatus, memo: homenas, recentId: null },
   };
   switch (screen) {
+    case "start":
+      // Mockup A.
+      return { ...initialState, panels, mode: "mirror" };
     case "comparing":
       return { ...initialState, panels, view: { name: "comparing" }, scan: { left: 48210, right: 31995 } };
     case "compare":
