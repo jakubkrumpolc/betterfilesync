@@ -7,6 +7,8 @@ import CompareScreen from "./screens/compare/CompareScreen";
 import Scanning from "./screens/compare/Scanning";
 import FileList from "./screens/files/FileList";
 import StartScreen from "./screens/start/StartScreen";
+import DoneScreen from "./screens/sync/DoneScreen";
+import SyncScreen from "./screens/sync/SyncScreen";
 import { type AppState, initialState, reducer } from "./state";
 
 type Props = {
@@ -48,7 +50,46 @@ export default function App({ api = realApi, initial = initialState, theme }: Pr
     [api],
   );
 
+  // The first events can come before the Syncing screen is up.
+  useEffect(
+    () =>
+      subscription(
+        api.onSyncProgress((progress) => dispatch({ type: "syncProgress", progress })),
+      ),
+    [api],
+  );
+
+  const latest = useRef(state);
+  latest.current = state;
+  useEffect(
+    () =>
+      subscription(
+        api.onCloseRequested(() => {
+          const { view, closeAfterSync } = latest.current;
+          if (view.name !== "syncing") return true;
+          if (!closeAfterSync) dispatch({ type: "askClose" });
+          return false;
+        }),
+      ),
+    [api],
+  );
+
+  /** "Stop and close", once the sync has ended however it ended. */
+  const closing = state.closeAfterSync && state.view.name !== "syncing";
+  const closed = useRef(false);
+  useEffect(() => {
+    if (!closing || closed.current) return;
+    closed.current = true;
+    api.closeWindow().catch((error) => {
+      console.error("FileSync: could not close the window", error);
+      closed.current = false;
+      dispatch({ type: "closeFailed" });
+    });
+  }, [api, closing]);
+
   const screen = () => {
+    // The window is on its way out; the next screen would only flash.
+    if (closing) return null;
     switch (state.view.name) {
       case "start":
         return <StartScreen state={state} dispatch={dispatch} />;
@@ -66,13 +107,18 @@ export default function App({ api = realApi, initial = initialState, theme }: Pr
             <FileList state={state} view={state.compare} preset={state.view} dispatch={dispatch} />
           )
         );
-      default:
-        // Placeholder: later tasks add the other screens.
+      case "syncing":
         return (
-          <>
-            <h1>FileSync</h1>
-            <p>{state.view.name} screen</p>
-          </>
+          state.compare && (
+            <SyncScreen state={state} view={state.compare} dispatch={dispatch} />
+          )
+        );
+      case "done":
+        return (
+          state.compare &&
+          state.report && (
+            <DoneScreen view={state.compare} report={state.report} dispatch={dispatch} />
+          )
         );
     }
   };

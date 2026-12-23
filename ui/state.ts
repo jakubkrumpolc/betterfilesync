@@ -52,7 +52,14 @@ export interface AppState {
    * Whatever is under one is copied with it.
    */
   optedInFolders: string[];
+  /** The running sync's latest progress. */
   progress: ProgressView | null;
+  /** A cancel is on its way; the sync hasn't ended yet. */
+  stopping: boolean;
+  /** The window was asked to close during a sync, and the question is open. */
+  closeAsk: boolean;
+  /** "Stop and close": the window closes as soon as the sync has ended. */
+  closeAfterSync: boolean;
   report: ReportView | null;
   banner: string | null;
   settingsOpen: boolean;
@@ -95,6 +102,14 @@ export type Action =
   | { type: "askConfirmation" }
   | { type: "closeConfirmation" }
   | { type: "syncStarted" }
+  | { type: "syncProgress"; progress: ProgressView }
+  | { type: "stopSync" }
+  | { type: "stopFailed" }
+  | { type: "askClose" }
+  | { type: "keepSyncing" }
+  | { type: "stopAndClose" }
+  | { type: "closeFailed" }
+  | { type: "newTransfer" }
   | { type: "syncOutcome"; outcome: SyncOutcome }
   | { type: "syncFailed" };
 // Later tasks add their own variants to this union.
@@ -120,6 +135,9 @@ export const initialState: AppState = {
   alwaysLeftOut: [],
   optedInFolders: [],
   progress: null,
+  stopping: false,
+  closeAsk: false,
+  closeAfterSync: false,
   report: null,
   banner: null,
   settingsOpen: false,
@@ -231,14 +249,56 @@ export function reducer(s: AppState, a: Action): AppState {
         confirming: false,
         banner: null,
         progress: null,
+        stopping: false,
+        closeAsk: false,
+        closeAfterSync: false,
         report: null,
+      };
+    case "syncProgress":
+      // A late event of a sync that has ended is not this screen's.
+      if (s.view.name !== "syncing") return s;
+      return { ...s, progress: a.progress };
+    case "stopSync":
+      return { ...s, stopping: true };
+    case "stopFailed":
+      // The sync goes on, so the window stays too.
+      return { ...s, stopping: false, closeAfterSync: false };
+    case "askClose":
+      return { ...s, closeAsk: true };
+    case "keepSyncing":
+      return { ...s, closeAsk: false };
+    case "stopAndClose":
+      return { ...s, closeAsk: false, closeAfterSync: true };
+    case "closeFailed":
+      return { ...s, closeAfterSync: false };
+    case "newTransfer":
+      return {
+        ...s,
+        view: { name: "start" },
+        compare: null,
+        report: null,
+        banner: null,
+        panels: { left: toCheck(s.panels.left), right: toCheck(s.panels.right) },
       };
     case "syncOutcome":
       return applySyncOutcome(s, a.outcome);
     case "syncFailed":
       if (s.view.name !== "syncing") return s;
-      return backToCompare(s, "The sync didn't finish. Compare again to see where things stand.");
+      return backToCompare(
+        endSync(s),
+        "The sync didn't finish. Compare again to see where things stand.",
+      );
   }
+}
+
+/** The question about closing is over once the sync is. */
+function endSync(s: AppState): AppState {
+  return { ...s, stopping: false, closeAsk: false };
+}
+
+/** A panel to look at again: what was in its folder may have changed. */
+function toCheck(p: PanelState): PanelState {
+  return p.path === null ? p : { ...p, status: { type: "checking" } };
 }
 
 /**
@@ -349,16 +409,18 @@ function applyCompared(s: AppState, run: number, outcome: CompareOutcome): AppSt
 /** The sync locks the view, so its outcome belongs to the Syncing screen. */
 function applySyncOutcome(s: AppState, outcome: SyncOutcome): AppState {
   if (s.view.name !== "syncing" || s.compare === null) return s;
-  const names = sideNames(s.compare);
+  s = endSync(s);
+  const compare = s.compare!;
+  const names = sideNames(compare);
   switch (outcome.type) {
     case "done":
       return { ...s, view: { name: "done" }, report: outcome.report };
     case "blocked":
     case "needsConfirmation": {
-      const review = { ...s.compare.review, guards: outcome.guards };
+      const review = { ...compare.review, guards: outcome.guards };
       return {
         ...backToCompare(s, null),
-        compare: { ...s.compare, review },
+        compare: { ...compare, review },
         confirming: outcome.type === "needsConfirmation",
       };
     }

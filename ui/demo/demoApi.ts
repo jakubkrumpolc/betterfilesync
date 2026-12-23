@@ -10,7 +10,9 @@ import {
   fixtureDevices,
   fixtureLeftStatus,
   fixtureLook,
+  fixtureProgress,
   fixtureRecent,
+  fixtureReport,
   fixtureRightStatus,
   fixtureRows,
   fixtureSettings,
@@ -55,7 +57,16 @@ export const demoApi: Api = {
   settingsAdd: async () => ({ type: "saved", settings: fixtureSettings }),
   settingsRemove: async () => ({ type: "saved", settings: fixtureSettings }),
   onCompareProgress: none,
-  onSyncProgress: none,
+  onSyncProgress: async (cb) => {
+    // Three seconds of copying at 112 MB/s, up to the mockup's 8.8 GB.
+    let step = 30;
+    const timer = setInterval(() => {
+      step -= 1;
+      cb({ ...fixtureProgress, bytesDone: fixtureProgress.bytesDone - step * 11.2e6 });
+      if (step === 0) clearInterval(timer);
+    }, 100);
+    return () => clearInterval(timer);
+  },
   onDrivesChanged: none,
   onFocus: none,
   onDragDrop: none,
@@ -66,7 +77,7 @@ export const demoApi: Api = {
   closeWindow: async () => {},
 };
 
-/** The state a `?demo=<screen>` URL starts in. Screens not built yet show their placeholder. */
+/** The state a `?demo=<screen>` URL starts in. */
 export function demoState(screen: string): AppState {
   const panels = {
     left: { path: fixtureLeftStatus.path, status: fixtureLeftStatus, memo: samsung, recentId: null, recentSide: null },
@@ -101,8 +112,20 @@ export function demoState(screen: string): AppState {
         view: { name: "files", categories: ["new"], title: "New files" },
       };
     case "syncing":
+      return { ...demoState("compare"), view: { name: "syncing" } };
     case "done":
-      return { ...demoState("compare"), view: { name: screen } };
+      return {
+        ...demoState("compare"),
+        view: { name: "done" },
+        report: {
+          ...fixtureReport,
+          problems: Array.from({ length: 7 }, (_, i) => ({
+            path: `assets\\video\\take-${i + 1}.mp4`,
+            kind: "inUse" as const,
+            detail: "The process cannot access the file.",
+          })),
+        },
+      };
     default:
       return initialState;
   }

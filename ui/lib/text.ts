@@ -4,7 +4,11 @@ import type { FolderRowView } from "../bindings/FolderRowView";
 import type { GuardView } from "../bindings/GuardView";
 import type { ItemRowView } from "../bindings/ItemRowView";
 import type { Mode } from "../bindings/Mode";
+import type { ProblemKind } from "../bindings/ProblemKind";
+import type { ProblemView } from "../bindings/ProblemView";
+import type { ReportView } from "../bindings/ReportView";
 import type { ReviewView } from "../bindings/ReviewView";
+import type { RunStateView } from "../bindings/RunStateView";
 import type { SettingsError } from "../bindings/SettingsError";
 import type { Sides } from "../bindings/Sides";
 import type { SpaceView } from "../bindings/SpaceView";
@@ -275,4 +279,107 @@ export function actionLabel(row: ItemRowView, names: Sides<string>): string {
     }
   }
   return category === "same" ? "Same" : "Left alone";
+}
+
+/** The heading of the Syncing screen. */
+export function syncHeading(mode: Mode, state: RunStateView, names: Sides<string>): string {
+  switch (state.type) {
+    case "connecting":
+      return mode === "twoWay" ? "Connecting…" : `Connecting to ${names.right}…`;
+    case "running":
+      return mode === "twoWay"
+        ? `Syncing ${names.left} and ${names.right}`
+        : `Copying to ${names.right}`;
+    case "paused":
+      return "Paused";
+    case "waiting":
+      return `Lost connection to ${names[state.side]}`;
+    case "finished":
+      return "Finishing…";
+  }
+}
+
+export const lostConnectionText = (name: string) =>
+  `Lost connection to ${name}. Waiting for it to come back…`;
+
+export const CLOSE_WHILE_SYNCING = {
+  title: "Stop the sync and close?",
+  body: "Files already copied stay. The file being copied now is left as it was.",
+};
+
+export const STATE_ERROR =
+  "FileSync couldn't save what was synced, so the next compare may show some of these changes again.";
+
+/** What a sync did, in one line. */
+export function doneLine(report: ReportView, names: Sides<string>): string {
+  const { copied, replaced, renamed, removed, removedFolders } = report.counts;
+  const parts: string[] = [];
+  /** The first part says what is counted; the rest are bare numbers. */
+  const count = (n: number) => (parts.length === 0 ? files(n) : fmtCount(n));
+  if (copied > 0) parts.push(`${count(copied)} copied`);
+  if (replaced > 0) {
+    const restorable = removed === 0 ? " (old versions restorable for 30 days)" : "";
+    parts.push(`${count(replaced)} replaced${restorable}`);
+  }
+  if (renamed > 0) parts.push(`${count(renamed)} renamed`);
+  if (removed > 0) parts.push(`${count(removed)} removed (restorable for 30 days)`);
+  if (removedFolders > 0) {
+    parts.push(`${plural(removedFolders, "empty folder", "empty folders")} removed`);
+  }
+  const list = parts.join(", ");
+
+  switch (report.end.type) {
+    case "completed":
+      if (list) return `Done. ${list}.`;
+      // "Nothing needed copying" would be untrue if files were skipped.
+      return report.problems.length > 0
+        ? "Done. Nothing was copied."
+        : "Done. Nothing needed copying.";
+    case "cancelled":
+      return list ? `Cancelled. ${list} before you stopped.` : "Cancelled before anything was copied.";
+    case "diskFull": {
+      const full = `Stopped: ${names[report.end.side]} is full.`;
+      return list ? `${full} ${list}.` : full;
+    }
+  }
+}
+
+function problemText(kind: ProblemKind, n: number): string {
+  const one = n === 1;
+  const skipped = `${files(n)} ${one ? "was" : "were"} skipped because`;
+  switch (kind) {
+    case "inUse":
+      return `${skipped} another program is using ${one ? "it" : "them"}`;
+    case "accessDenied":
+      return `${skipped} access was denied`;
+    case "sourceChanged":
+      return `${skipped} ${one ? "it" : "they"} changed during the sync. Compare again to copy ${one ? "it" : "them"}.`;
+    case "verifyFailed":
+      return `${skipped} the copy didn't match the original`;
+    case "notEmpty":
+      return `${plural(n, "folder wasn't", "folders weren't")} removed because ${one ? "it still holds" : "they still hold"} files`;
+    case "inTheWay":
+      return `${plural(n, "item was", "items were")} skipped because something with the same name is in the way`;
+    case "diskFull":
+      return `${skipped} the disk is full`;
+    case "other":
+      return `${skipped} of an error`;
+  }
+}
+
+/** The skipped files, grouped by kind, in the order the plan met them. */
+export function problemLines(
+  problems: ProblemView[],
+): { text: string; paths: string[]; details: string[] }[] {
+  const groups = new Map<ProblemKind, ProblemView[]>();
+  for (const problem of problems) {
+    const group = groups.get(problem.kind);
+    if (group) group.push(problem);
+    else groups.set(problem.kind, [problem]);
+  }
+  return [...groups].map(([kind, group]) => ({
+    text: problemText(kind, group.length),
+    paths: group.map((p) => p.path.replaceAll("/", "\\")),
+    details: group.map((p) => p.detail),
+  }));
 }

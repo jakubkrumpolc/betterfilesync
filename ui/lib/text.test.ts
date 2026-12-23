@@ -1,6 +1,10 @@
 import { expect, test } from "vitest";
 import type { ItemRowView } from "../bindings/ItemRowView";
 import type { Mode } from "../bindings/Mode";
+import type { ProblemKind } from "../bindings/ProblemKind";
+import type { ProblemView } from "../bindings/ProblemView";
+import type { ReportView } from "../bindings/ReportView";
+import type { RunStateView } from "../bindings/RunStateView";
 import type { ReviewView } from "../bindings/ReviewView";
 import type { WarningView } from "../bindings/WarningView";
 import { fixtureCompare } from "../demo/fixtures";
@@ -9,14 +13,17 @@ import {
   actionLabel,
   bottomBarText,
   confirmText,
+  doneLine,
   infoLines,
   isUncPath,
   modeLabel,
   modeSentence,
   panelStatusText,
+  problemLines,
   rowDescription,
   scanLine,
   settingsErrorText,
+  syncHeading,
   totalsLabels,
   warningText,
 } from "./text";
@@ -355,4 +362,146 @@ test.each([
   ["anything else", item({ category: "leftAlone" }), "Left alone"],
 ])("actionLabel: %s", (_, row, label) => {
   expect(actionLabel(row, sides)).toBe(label);
+});
+
+const names = { left: "Samsung T7", right: "HOMENAS" };
+
+const report = (
+  counts: Partial<ReportView["counts"]> = {},
+  end: ReportView["end"] = { type: "completed" },
+  problems: ProblemView[] = [],
+): ReportView => ({
+  end,
+  counts: {
+    copied: 0,
+    replaced: 0,
+    removed: 0,
+    removedFolders: 0,
+    renamed: 0,
+    skipped: 0,
+    ...counts,
+  },
+  problems,
+  bytesCopied: 0,
+  seconds: 1,
+  hasLog: true,
+  restoreSides: [],
+  stateError: null,
+});
+
+test("syncHeading for every state", () => {
+  const heading = (state: RunStateView, mode: Mode = "mirror") => syncHeading(mode, state, names);
+  expect(heading({ type: "connecting" })).toBe("Connecting to HOMENAS…");
+  expect(heading({ type: "connecting" }, "twoWay")).toBe("Connecting…");
+  expect(heading({ type: "running" })).toBe("Copying to HOMENAS");
+  expect(heading({ type: "running" }, "update")).toBe("Copying to HOMENAS");
+  expect(heading({ type: "running" }, "twoWay")).toBe("Syncing Samsung T7 and HOMENAS");
+  expect(heading({ type: "paused" })).toBe("Paused");
+  expect(heading({ type: "waiting", side: "left" })).toBe("Lost connection to Samsung T7");
+  expect(heading({ type: "waiting", side: "right" }, "twoWay")).toBe("Lost connection to HOMENAS");
+  expect(heading({ type: "finished" })).toBe("Finishing…");
+});
+
+test("doneLine", () => {
+  const line = (...args: Parameters<typeof report>) => doneLine(report(...args), names);
+  expect(line({ copied: 1185, removed: 6 })).toBe(
+    "Done. 1,185 files copied, 6 removed (restorable for 30 days).",
+  );
+  expect(line({ copied: 2, replaced: 1 })).toBe(
+    "Done. 2 files copied, 1 replaced (old versions restorable for 30 days).",
+  );
+  expect(line()).toBe("Done. Nothing needed copying.");
+  expect(line({ copied: 410 }, { type: "cancelled" })).toBe(
+    "Cancelled. 410 files copied before you stopped.",
+  );
+  expect(line({}, { type: "cancelled" })).toBe("Cancelled before anything was copied.");
+  expect(line({ copied: 410 }, { type: "diskFull", side: "right" })).toBe(
+    "Stopped: HOMENAS is full. 410 files copied.",
+  );
+  expect(line({}, { type: "diskFull", side: "left" })).toBe("Stopped: Samsung T7 is full.");
+  expect(line({ copied: 1 })).toBe("Done. 1 file copied.");
+});
+
+test("doneLine: the first part carries the noun", () => {
+  const line = (counts: Partial<ReportView["counts"]>) => doneLine(report(counts), names);
+  expect(line({ removed: 6, removedFolders: 1 })).toBe(
+    "Done. 6 files removed (restorable for 30 days), 1 empty folder removed.",
+  );
+  expect(line({ replaced: 1, renamed: 2 })).toBe(
+    "Done. 1 file replaced (old versions restorable for 30 days), 2 renamed.",
+  );
+  expect(line({ copied: 3, replaced: 2, renamed: 1, removed: 1 })).toBe(
+    "Done. 3 files copied, 2 replaced, 1 renamed, 1 removed (restorable for 30 days).",
+  );
+  expect(line({ removedFolders: 2 })).toBe("Done. 2 empty folders removed.");
+});
+
+test("doneLine does not say nothing needed copying when files were skipped", () => {
+  const skipped = [{ path: "a.txt", kind: "inUse" as const, detail: "in use" }];
+  expect(doneLine(report({ skipped: 1 }, { type: "completed" }, skipped), names)).toBe(
+    "Done. Nothing was copied.",
+  );
+});
+
+test("problemLines groups by kind, in plan order", () => {
+  const problem = (path: string, kind: ProblemKind): ProblemView => ({
+    path,
+    kind,
+    detail: `${path}: ${kind}`,
+  });
+  const inUse = [problem("a", "inUse"), problem("sub\\b", "inUse"), problem("c", "inUse")];
+  expect(problemLines(inUse)).toEqual([
+    {
+      text: "3 files were skipped because another program is using them",
+      paths: ["a", "sub\\b", "c"],
+      details: ["a: inUse", "sub\\b: inUse", "c: inUse"],
+    },
+  ]);
+  expect(problemLines([problem("x/y", "inUse")])[0]).toMatchObject({
+    text: "1 file was skipped because another program is using it",
+    paths: ["x\\y"],
+  });
+  const mixed = [problem("a", "notEmpty"), problem("b", "other"), problem("c", "notEmpty")];
+  expect(problemLines(mixed).map((l) => l.paths)).toEqual([["a", "c"], ["b"]]);
+});
+
+test("problemLines has a sentence for every kind", () => {
+  const texts = (n: number) =>
+    (
+      [
+        "inUse",
+        "accessDenied",
+        "sourceChanged",
+        "verifyFailed",
+        "notEmpty",
+        "inTheWay",
+        "diskFull",
+        "other",
+      ] as ProblemKind[]
+    ).map(
+      (kind) =>
+        problemLines(
+          Array.from({ length: n }, (_, i) => ({ path: `${i}`, kind, detail: "" })),
+        )[0].text,
+    );
+  expect(texts(2)).toEqual([
+    "2 files were skipped because another program is using them",
+    "2 files were skipped because access was denied",
+    "2 files were skipped because they changed during the sync. Compare again to copy them.",
+    "2 files were skipped because the copy didn't match the original",
+    "2 folders weren't removed because they still hold files",
+    "2 items were skipped because something with the same name is in the way",
+    "2 files were skipped because the disk is full",
+    "2 files were skipped because of an error",
+  ]);
+  expect(texts(1)).toEqual([
+    "1 file was skipped because another program is using it",
+    "1 file was skipped because access was denied",
+    "1 file was skipped because it changed during the sync. Compare again to copy it.",
+    "1 file was skipped because the copy didn't match the original",
+    "1 folder wasn't removed because it still holds files",
+    "1 item was skipped because something with the same name is in the way",
+    "1 file was skipped because the disk is full",
+    "1 file was skipped because of an error",
+  ]);
 });

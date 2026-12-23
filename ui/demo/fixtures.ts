@@ -4,7 +4,9 @@ import type { DeviceTile } from "../bindings/DeviceTile";
 import type { DeviceView } from "../bindings/DeviceView";
 import type { FolderRowView } from "../bindings/FolderRowView";
 import type { FolderStatus } from "../bindings/FolderStatus";
+import type { ProgressView } from "../bindings/ProgressView";
 import type { RecentView } from "../bindings/RecentView";
+import type { ReportView } from "../bindings/ReportView";
 import type { SettingsView } from "../bindings/SettingsView";
 import type { WindowLook } from "../bindings/WindowLook";
 
@@ -130,4 +132,26 @@ export const fixtureRecent: RecentView[] = [
 export const fixtureSettings: SettingsView = {
   alwaysLeaveOut: ["node_modules"],
   builtIn: ["Thumbs.db", "desktop.ini", "$RECYCLE.BIN"],
+};
+
+/** The mockup's sync, under way. */
+export const fixtureProgress: ProgressView = {
+  state: { type: "running" },
+  bytesDone: 8.8 * GB,
+  bytesTotal: 18.3 * GB,
+  opsDone: 574,
+  opsTotal: 1191,
+  current: "assets\\video\\intro-4k.mp4",
+};
+
+/** The end of the mockup's sync, with a few files that could not be copied. */
+export const fixtureReport: ReportView = {
+  end: { type: "completed" },
+  counts: { copied: 1185, replaced: 0, removed: 6, removedFolders: 0, renamed: 0, skipped: 0 },
+  problems: [],
+  bytesCopied: 18.3 * GB,
+  seconds: 164,
+  hasLog: true,
+  restoreSides: ["right"],
+  stateError: null,
 };
