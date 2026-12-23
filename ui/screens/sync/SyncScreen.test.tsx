@@ -163,8 +163,33 @@ test("lost connection shows retry", async () => {
   ).toBeInTheDocument();
   expect(queryButton("Pause")).not.toBeInTheDocument();
   expect(button("Cancel")).toBeEnabled();
+  now += 500;
   await userEvent.click(button("Retry"));
   expect(api.retrySyncNow).toHaveBeenCalledTimes(1);
+});
+
+test("a press meant for Retry or Pause doesn't reach the button that replaced it", async () => {
+  const { api } = await start();
+  await emit(api, progress());
+  const pause = button("Pause");
+  pause.focus();
+  await emit(api, progress({ state: { type: "waiting", side: "right" } }));
+  const retry = button("Retry");
+  expect(retry).not.toBe(pause);
+  expect(retry).toHaveFocus();
+  now += 300;
+  await userEvent.click(retry);
+  expect(api.retrySyncNow).not.toHaveBeenCalled();
+
+  now += 1000;
+  await emit(api, progress());
+  now += 300;
+  await userEvent.click(button("Pause"));
+  expect(api.pauseSync).not.toHaveBeenCalled();
+  expect(button("Pause")).toBeEnabled();
+  now += 101;
+  await userEvent.click(button("Pause"));
+  expect(api.pauseSync).toHaveBeenCalledTimes(1);
 });
 
 test("cancel shows stopping", async () => {

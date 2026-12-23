@@ -70,7 +70,10 @@ export function panelStatusText(panel: PanelState): { title: string; hint: strin
   const uncHint = isUncPath(status.path) ? PASSWORD_HINT : null;
   switch (status.reason.type) {
     case "notConnected":
-      return plain(`${panel.memo?.name ?? "This drive"} isn't connected.`);
+      // The drive of an internal device is missing, not the PC.
+      return plain(
+        `${panel.memo && panel.memo.kind !== "internal" ? panel.memo.name : "This drive"} isn't connected.`,
+      );
     case "notFound":
       return plain("This folder can't be found.");
     case "notAFolder":
@@ -105,6 +108,16 @@ export function totalsLabels(mode: Mode) {
 }
 
 const files = (n: number) => plural(n, "file", "files");
+const folders = (n: number) => plural(n, "folder", "folders");
+const emptyFolders = (n: number) => plural(n, "empty folder", "empty folders");
+
+/** `a`, `a and b`, `a, b and c`. */
+const joined = (parts: string[]) =>
+  parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+
+/** `3 files`, `2 empty folders`, or both. */
+const removals = (n: number, dirs: number) =>
+  joined([...(n > 0 ? [files(n)] : []), ...(dirs > 0 ? [emptyFolders(dirs)] : [])]);
 
 /** One entry of the warning box. */
 export function warningText(
@@ -112,7 +125,7 @@ export function warningText(
   names: Sides<string>,
   mode: Mode,
 ): { strong: string; rest: string; files: string } {
-  const more = w.count - w.first.length;
+  const more = w.count + (w.type === "removes" ? w.folders : 0) - w.first.length;
   const list = w.first.join(", ") + (more > 0 ? ` and ${fmtCount(more)} more` : "");
   switch (w.type) {
     case "removes": {
@@ -121,9 +134,14 @@ export function warningText(
         mode === "twoWay"
           ? `they were removed from ${other} since the last sync`
           : `they're no longer on ${other}`;
+      // Empty folders are not kept in the restore folder.
+      const restore =
+        w.count === 0
+          ? ""
+          : ` You can restore ${w.folders === 0 ? "them" : "the files"} for 30 days.`;
       return {
-        strong: `${files(w.count)} will be removed from ${names[w.side]}`,
-        rest: ` because ${why}. You can restore them for 30 days.`,
+        strong: `${removals(w.count, w.folders)} will be removed from ${names[w.side]}`,
+        rest: ` because ${why}.${restore}`,
         files: list,
       };
     }
@@ -164,13 +182,62 @@ export function infoLines(review: ReviewView, names: Sides<string>): InfoLine[] 
   return lines;
 }
 
-/** The sentence beside Sync, and whether Sync can be pressed. */
-export function bottomBarText(view: CompareView): { text: string; canSync: boolean } {
-  const { guards, totals, writeBytes, removeFiles, freeBytes } = view.review;
+/** What a sync will do, as "copy 2 GB to HOMENAS", "add 1 folder" and so on. */
+function plannedWork(view: CompareView): string[] {
+  const { review } = view;
+  const { writeBytes, writeFiles, freeBytes } = review;
+  const names = sideNames(view);
+  const sides = ["left", "right"] as const;
+
+  const withBytes = sides.filter((side) => writeBytes[side] > 0);
+  if (withBytes.length > 0) {
+    // The rest is small beside this; the totals and the warnings have it.
+    const free =
+      view.mode === "twoWay" || freeBytes.right === null
+        ? ""
+        : `, which has ${fmtBytes(freeBytes.right)} free`;
+    const to = withBytes.map((side) => `${fmtBytes(writeBytes[side])} to ${names[side]}`);
+    return [`copy ${joined(to)}${free}`];
+  }
+
+  const work: string[] = [];
+  // Empty files write no bytes.
+  const withFiles = sides.filter((side) => writeFiles[side] > 0);
+  if (withFiles.length > 0) {
+    work.push(
+      `copy ${joined(withFiles.map((side) => `${files(writeFiles[side])} to ${names[side]}`))}`,
+    );
+  }
+  const both = (n: Sides<number>) => n.left + n.right;
+  const added = both(review.newFolders);
+  if (added > 0) work.push(`add ${folders(added)}`);
+  const renamed = [
+    ...(review.renameFiles > 0 ? [files(review.renameFiles)] : []),
+    ...(review.renameFolders > 0 ? [folders(review.renameFolders)] : []),
+  ];
+  if (renamed.length > 0) work.push(`rename ${joined(renamed)}`);
+  const removed = both(review.removeFiles);
+  const removedFolders = both(review.removeFolders);
+  if (removed + removedFolders > 0) {
+    const from = removed > 0 && view.mode !== "twoWay" ? ` from ${names.right}` : "";
+    work.push(`remove ${removals(removed, removedFolders)}${from}`);
+  }
+  return work;
+}
+
+/**
+ * The sentence beside Sync, and whether Sync can be pressed. After a sync
+ * that broke off, `outOfDate` says the numbers no longer hold.
+ */
+export function bottomBarText(
+  view: CompareView,
+  outOfDate = false,
+): { text: string; canSync: boolean } {
+  const { guards, differs } = view.review;
   const names = sideNames(view);
   const off = (text: string) => ({ text, canSync: false });
-  const on = (text: string) => ({ text, canSync: true });
 
+  if (outOfDate) return off("Compare again to see what is left to sync.");
   if (guards.some((g) => g.type === "emptySourceMirror")) {
     return off(
       `${names.left}'s folder is empty, so mirroring it would remove every file from ${names.right}. Check you picked the right folder.`,
@@ -182,24 +249,9 @@ export function bottomBarText(view: CompareView): { text: string; canSync: boole
       `Needs ${fmtBytes(short.need)} on ${names[short.side]}, which has only ${fmtBytes(short.free)} free. Free up space or leave some folders out.`,
     );
   }
-  const changes = totals.new.files + totals.changed.files + totals.remove.files + totals.conflicts;
-  if (changes === 0) return off("Everything is already the same.");
-  if (view.mode === "twoWay") {
-    const removals = removeFiles.left + removeFiles.right;
-    if (writeBytes.left === 0 && writeBytes.right === 0 && removals > 0) {
-      return on(`Will remove ${files(removals)}.`);
-    }
-    return on(
-      `Will copy ${fmtBytes(writeBytes.left)} to ${names.left} and ${fmtBytes(writeBytes.right)} to ${names.right}.`,
-    );
-  }
-  // Empty files write no bytes, so "remove" needs something to remove.
-  if (writeBytes.right === 0 && removeFiles.right > 0) {
-    return on(`Will remove ${files(removeFiles.right)} from ${names.right}.`);
-  }
-  const free =
-    freeBytes.right === null ? "" : `, which has ${fmtBytes(freeBytes.right)} free`;
-  return on(`Will copy ${fmtBytes(writeBytes.right)} to ${names.right}${free}.`);
+  const work = plannedWork(view);
+  if (work.length > 0) return { text: `Will ${joined(work)}.`, canSync: true };
+  return off(differs ? "Nothing to sync." : "Everything is already the same.");
 }
 
 /** What the folder list says about a row. */
@@ -210,6 +262,12 @@ export function rowDescription(row: FolderRowView, alwaysLeftOut: boolean): stri
   if (row.changed > 0) parts.push(`${fmtCount(row.changed)} changed`);
   if (row.remove > 0) parts.push(`${fmtCount(row.remove)} to remove`);
   if (row.conflicts > 0) parts.push(plural(row.conflicts, "conflict", "conflicts"));
+  if (parts.length === 0) {
+    // Folders only matter where no file says what will happen.
+    if (row.newFolders > 0) parts.push(plural(row.newFolders, "new folder", "new folders"));
+    if (row.removeFolders > 0) parts.push(`${emptyFolders(row.removeFolders)} to remove`);
+  }
+  if (row.partlyLeftOut) parts.push(parts.length === 0 ? "Some left out" : "some left out");
   return parts.join(", ") || "No changes";
 }
 

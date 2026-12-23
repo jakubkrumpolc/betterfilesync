@@ -1,4 +1,4 @@
-import { type Dispatch, useEffect, useRef, useState } from "react";
+import { type Dispatch, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useApi } from "../../api";
 import type { CompareView } from "../../bindings/CompareView";
 import type { ProgressView } from "../../bindings/ProgressView";
@@ -8,6 +8,9 @@ import { RateMeter } from "../../lib/rate";
 import { CLOSE_WHILE_SYNCING, lostConnectionText, syncHeading } from "../../lib/text";
 import { type Action, type AppState, sideNames } from "../../state";
 import "./sync.css";
+
+/** How long a button that just took another's place ignores presses. */
+const SWAP_GUARD_MS = 400;
 
 /** By bytes, or by ops when there are no bytes to copy. */
 function fractionDone(p: ProgressView | null): number {
@@ -56,7 +59,33 @@ export default function SyncScreen(p: {
     console.error(`FileSync: ${text}`, reason);
     setError(text);
   };
+  const waiting = run.type === "waiting";
+  /** Retry and Pause take each other's place; a press may be meant for the other. */
+  const actions = useRef<HTMLDivElement>(null);
+  const swap = useRef({ waiting, at: -Infinity, focused: false });
+  useLayoutEffect(() => {
+    const last = swap.current;
+    if (last.waiting === waiting) return;
+    last.waiting = waiting;
+    last.at = performance.now();
+    // The focus went away with the old button.
+    if (last.focused && document.activeElement === document.body) {
+      actions.current?.querySelector("button")?.focus();
+    }
+  }, [waiting]);
+  const justSwapped = () => performance.now() - swap.current.at < SWAP_GUARD_MS;
+  const swapProps = {
+    onFocus: () => {
+      swap.current.focused = true;
+    },
+    onBlur: () => {
+      // While another window has the focus, the button still has it in this one.
+      if (document.hasFocus()) swap.current.focused = false;
+    },
+  };
+
   const togglePause = () => {
+    if (justSwapped()) return;
     setError(null);
     setAsked(run.type);
     const sent = run.type === "paused" ? api.resumeSync() : api.pauseSync();
@@ -66,6 +95,7 @@ export default function SyncScreen(p: {
     });
   };
   const retry = () => {
+    if (justSwapped()) return;
     setError(null);
     api.retrySyncNow().catch(failed("Couldn't retry."));
   };
@@ -96,7 +126,6 @@ export default function SyncScreen(p: {
 
   const total = progress?.bytesTotal ?? 0;
   const paused = run.type === "paused";
-  const waiting = run.type === "waiting";
 
   return (
     <div className="sync">
@@ -131,14 +160,22 @@ export default function SyncScreen(p: {
           {error}
         </p>
       )}
-      <div className="sync-actions">
+      <div className="sync-actions" ref={actions}>
         {waiting ? (
-          <Button variant="secondary" disabled={stopping} onClick={retry}>
+          <Button
+            key="retry"
+            variant="secondary"
+            disabled={stopping}
+            onClick={retry}
+            {...swapProps}
+          >
             Retry
           </Button>
         ) : (
           <Button
+            key="pause"
             variant="secondary"
+            {...swapProps}
             disabled={
               stopping || asked !== null || run.type === "connecting" || run.type === "finished"
             }

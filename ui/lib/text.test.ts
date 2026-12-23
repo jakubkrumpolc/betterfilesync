@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import type { FolderRowView } from "../bindings/FolderRowView";
 import type { ItemRowView } from "../bindings/ItemRowView";
 import type { Mode } from "../bindings/Mode";
 import type { ProblemKind } from "../bindings/ProblemKind";
@@ -78,6 +79,11 @@ test.each<[string, PanelState, { title: string; hint: string | null }]>([
     panel({ status: gone({ type: "notConnected" }) }),
     { title: "This drive isn't connected.", hint: null },
   ],
+  [
+    "not connected, a drive of this PC",
+    panel({ status: gone({ type: "notConnected" }), memo: { kind: "internal", name: "This PC" } }),
+    { title: "This drive isn't connected.", hint: null },
+  ],
   ["not found", panel({ status: gone({ type: "notFound" }) }), { title: "This folder can't be found.", hint: null }],
   ["not a folder", panel({ status: gone({ type: "notAFolder" }) }), { title: "That's a file, not a folder.", hint: null }],
   [
@@ -146,7 +152,7 @@ test("totalsLabels: one-way and two-way", () => {
 });
 
 test("warningText: removes in Mirror and Update names the source", () => {
-  const w: WarningView = { type: "removes", side: "right", count: 6, first: FIRST };
+  const w: WarningView = { type: "removes", side: "right", count: 6, folders: 0, first: FIRST };
   const expected = {
     strong: "6 files will be removed from HOMENAS",
     rest: " because they're no longer on Samsung T7. You can restore them for 30 days.",
@@ -157,12 +163,29 @@ test("warningText: removes in Mirror and Update names the source", () => {
 });
 
 test("warningText: removes in Two-way, on either side", () => {
-  const w: WarningView = { type: "removes", side: "left", count: 1, first: ["a.txt"] };
+  const w: WarningView = { type: "removes", side: "left", count: 1, folders: 0, first: ["a.txt"] };
   expect(warningText(w, NAMES, "twoWay")).toEqual({
     strong: "1 file will be removed from Samsung T7",
     rest: " because they were removed from HOMENAS since the last sync. You can restore them for 30 days.",
     files: "a.txt",
   });
+});
+
+test("warningText: folder removals are named, and only files can be restored", () => {
+  const w: WarningView = { type: "removes", side: "right", count: 6, folders: 2, first: FIRST };
+  expect(warningText(w, NAMES, "mirror")).toEqual({
+    strong: "6 files and 2 empty folders will be removed from HOMENAS",
+    rest: " because they're no longer on Samsung T7. You can restore the files for 30 days.",
+    files: "docs\\old-brief.pdf, docs\\draft-v1.docx, assets\\logo-old.svg and 5 more",
+  });
+  expect(warningText({ ...w, count: 0, first: ["a", "a\\b"] }, NAMES, "mirror")).toEqual({
+    strong: "2 empty folders will be removed from HOMENAS",
+    rest: " because they're no longer on Samsung T7.",
+    files: "a, a\\b",
+  });
+  expect(warningText({ ...w, count: 0, folders: 1, first: ["a"] }, NAMES, "mirror").strong).toBe(
+    "1 empty folder will be removed from HOMENAS",
+  );
 });
 
 test("warningText: newer files and conflicts", () => {
@@ -213,6 +236,17 @@ const bar = (review: Partial<ReviewView> = {}, mode: Mode = "mirror") =>
     review: { ...fixtureCompare.review, ...review },
   });
 const count = (files: number) => ({ files, bytes: 0 });
+const none = { left: 0, right: 0 };
+/** A review of two folders where nothing will run. */
+const IDLE: Partial<ReviewView> = {
+  writeBytes: none,
+  writeFiles: none,
+  removeFiles: none,
+  newFolders: none,
+  removeFolders: none,
+  renameFiles: 0,
+  renameFolders: 0,
+};
 const NOTHING = { new: count(0), changed: count(0), remove: count(0), same: count(10), conflicts: 0 };
 const EMPTY = "Samsung T7's folder is empty, so mirroring it would remove every file from HOMENAS. Check you picked the right folder.";
 
@@ -239,9 +273,69 @@ test("bottomBarText: not enough space", () => {
 
 test("bottomBarText: nothing to do", () => {
   const same = { text: "Everything is already the same.", canSync: false };
-  expect(bar({ totals: NOTHING, writeBytes: { left: 0, right: 0 } })).toEqual(same);
-  expect(bar({ totals: NOTHING }, "twoWay")).toEqual(same);
-  expect(bar({ totals: { ...NOTHING, conflicts: 1 } }, "twoWay").canSync).toBe(true);
+  expect(bar({ ...IDLE, totals: NOTHING, differs: false })).toEqual(same);
+  expect(bar({ ...IDLE, totals: NOTHING, differs: false }, "twoWay")).toEqual(same);
+});
+
+test("bottomBarText: differences that won't run", () => {
+  const nothing = { text: "Nothing to sync.", canSync: false };
+  expect(bar({ ...IDLE, totals: NOTHING })).toEqual(nothing);
+  expect(bar({ ...IDLE, totals: NOTHING, deletedOnRight: 2 }, "update")).toEqual(nothing);
+  expect(bar({ ...IDLE, totals: { ...NOTHING, conflicts: 1 } }, "twoWay")).toEqual(nothing);
+});
+
+test("bottomBarText: folder-only changes", () => {
+  const folders = (add: number, remove: number, mode?: Mode) =>
+    bar(
+      {
+        ...IDLE,
+        totals: NOTHING,
+        newFolders: { left: 0, right: add },
+        removeFolders: { left: 0, right: remove },
+      },
+      mode,
+    );
+  expect(folders(1, 1)).toEqual({
+    text: "Will add 1 folder and remove 1 empty folder.",
+    canSync: true,
+  });
+  expect(folders(2, 0).text).toBe("Will add 2 folders.");
+  expect(folders(0, 3).text).toBe("Will remove 3 empty folders.");
+  expect(folders(1, 2, "twoWay").text).toBe("Will add 1 folder and remove 2 empty folders.");
+  expect(
+    bar({ ...IDLE, newFolders: { left: 1, right: 2 }, removeFolders: { left: 1, right: 0 } }, "twoWay")
+      .text,
+  ).toBe("Will add 3 folders and remove 1 empty folder.");
+});
+
+test("bottomBarText: case-only renames", () => {
+  expect(bar({ ...IDLE, renameFiles: 2 })).toEqual({ text: "Will rename 2 files.", canSync: true });
+  expect(bar({ ...IDLE, renameFiles: 1, renameFolders: 1 }).text).toBe(
+    "Will rename 1 file and 1 folder.",
+  );
+  expect(bar({ ...IDLE, renameFolders: 1 }, "twoWay").text).toBe("Will rename 1 folder.");
+});
+
+test("bottomBarText: several small things in one sentence", () => {
+  expect(
+    bar({
+      ...IDLE,
+      writeFiles: { left: 0, right: 1 },
+      newFolders: { left: 0, right: 1 },
+      renameFiles: 1,
+      removeFiles: { left: 0, right: 3 },
+      removeFolders: { left: 0, right: 1 },
+    }).text,
+  ).toBe(
+    "Will copy 1 file to HOMENAS, add 1 folder, rename 1 file and remove 3 files and 1 empty folder from HOMENAS.",
+  );
+});
+
+test("bottomBarText: Compare again comes first when the numbers are out of date", () => {
+  expect(bottomBarText(fixtureCompare, true)).toEqual({
+    text: "Compare again to see what is left to sync.",
+    canSync: false,
+  });
 });
 
 test("bottomBarText: two-way copies both ways", () => {
@@ -252,18 +346,18 @@ test("bottomBarText: two-way copies both ways", () => {
 });
 
 test("bottomBarText: a two-way run with nothing to copy only removes", () => {
-  const nothing = { left: 0, right: 0 };
-  expect(bar({ writeBytes: nothing, removeFiles: { left: 2, right: 1 } }, "twoWay")).toEqual({
+  expect(bar({ ...IDLE, removeFiles: { left: 2, right: 1 } }, "twoWay")).toEqual({
     text: "Will remove 3 files.",
     canSync: true,
   });
-  expect(bar({ writeBytes: nothing, removeFiles: { left: 0, right: 1 } }, "twoWay").text).toBe(
+  expect(bar({ ...IDLE, removeFiles: { left: 0, right: 1 } }, "twoWay").text).toBe(
     "Will remove 1 file.",
   );
   // Something to copy as well: the copy sentence.
   expect(
     bar({ writeBytes: { left: 5, right: 0 }, removeFiles: { left: 0, right: 1 } }, "twoWay").text,
-  ).toBe("Will copy 5 B to Samsung T7 and 0 B to HOMENAS.");
+  ).toBe("Will copy 5 B to Samsung T7.");
+  expect(bar({ writeBytes: { left: 0, right: 5 } }, "twoWay").text).toBe("Will copy 5 B to HOMENAS.");
 });
 
 test("bottomBarText: one-way copy, with and without known free space", () => {
@@ -275,15 +369,23 @@ test("bottomBarText: one-way copy, with and without known free space", () => {
 });
 
 test("bottomBarText: removals only", () => {
-  expect(
-    bar({ writeBytes: { left: 0, right: 0 }, removeFiles: { left: 0, right: 1 } }),
-  ).toEqual({ text: "Will remove 1 file from HOMENAS.", canSync: true });
+  expect(bar({ ...IDLE, removeFiles: { left: 0, right: 1 } })).toEqual({
+    text: "Will remove 1 file from HOMENAS.",
+    canSync: true,
+  });
 });
 
-test("bottomBarText: empty files to copy are not called a removal", () => {
-  expect(
-    bar({ writeBytes: { left: 0, right: 0 }, removeFiles: { left: 0, right: 0 } }).text,
-  ).toBe("Will copy 0 B to HOMENAS, which has 2.1 TB free.");
+test("bottomBarText: empty files are counted, never as 0 B", () => {
+  expect(bar({ ...IDLE, writeFiles: { left: 0, right: 3 } })).toEqual({
+    text: "Will copy 3 files to HOMENAS.",
+    canSync: true,
+  });
+  expect(bar({ ...IDLE, writeFiles: { left: 1, right: 0 } }, "twoWay").text).toBe(
+    "Will copy 1 file to Samsung T7.",
+  );
+  expect(bar({ ...IDLE, writeFiles: { left: 1, right: 2 } }, "twoWay").text).toBe(
+    "Will copy 1 file to Samsung T7 and 2 files to HOMENAS.",
+  );
 });
 
 test("confirmText", () => {
@@ -312,6 +414,17 @@ test("rowDescription", () => {
   expect(rowDescription({ ...fixtureCompare.rows[0], leftOut: false }, true)).not.toBe(
     "Always left out",
   );
+});
+
+test("rowDescription: partly left out, and folders when no files change", () => {
+  const none = { new: 0, changed: 0, remove: 0, conflicts: 0 };
+  const row = (more: Partial<FolderRowView>) =>
+    rowDescription({ ...fixtureCompare.rows[0], ...none, ...more }, false);
+  expect(row({ new: 3, partlyLeftOut: true })).toBe("3 new, some left out");
+  expect(row({ partlyLeftOut: true })).toBe("Some left out");
+  expect(row({ newFolders: 1 })).toBe("1 new folder");
+  expect(row({ newFolders: 2, removeFolders: 1 })).toBe("2 new folders, 1 empty folder to remove");
+  expect(row({ changed: 1, newFolders: 2, removeFolders: 1 })).toBe("1 changed");
 });
 
 test.each([

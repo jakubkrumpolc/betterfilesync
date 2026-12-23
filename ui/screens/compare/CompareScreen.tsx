@@ -72,6 +72,7 @@ export default function CompareScreen(p: {
       <BottomBar
         view={view}
         busy={state.changing > 0}
+        outOfDate={state.outOfDate}
         onCompare={() => runCompare(api, dispatch, view.sides, view.mode)}
         onSync={sync}
       />

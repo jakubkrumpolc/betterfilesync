@@ -367,7 +367,13 @@
   font-size: 12px;
   white-space: nowrap;
 }
-.row-error {
+.row-error,
+.row-note {
   display: block;
+}
+.row-error {
   color: var(--danger);
+}
+.frow .row-note {
+  color: var(--text-2);
 }

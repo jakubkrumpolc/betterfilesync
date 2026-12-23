@@ -38,6 +38,11 @@ export interface AppState {
   compare: CompareView | null;
   /** The latest compare asked for; only its outcome counts. */
   comparing: { run: number; sides: Sides<SideView> } | null;
+  /**
+   * A sync broke off, or found another drive, so `compare` no longer says
+   * what is on the drives. Sync stays off until the next compare.
+   */
+  outOfDate: boolean;
   /** The removal dialog is open, for the guards in `compare.review`. */
   confirming: boolean;
   rowsByParent: Record<string, FolderRowView[]>;
@@ -128,6 +133,7 @@ export const initialState: AppState = {
   mode: "update",
   compare: null,
   comparing: null,
+  outOfDate: false,
   confirming: false,
   rowsByParent: {},
   expanded: [""],
@@ -192,6 +198,7 @@ export function reducer(s: AppState, a: Action): AppState {
         ...s,
         view: { name: "comparing" },
         comparing: { run: a.run, sides: a.sides },
+        outOfDate: false,
         confirming: false,
         banner: null,
         compare: null,
@@ -284,10 +291,13 @@ export function reducer(s: AppState, a: Action): AppState {
       return applySyncOutcome(s, a.outcome);
     case "syncFailed":
       if (s.view.name !== "syncing") return s;
-      return backToCompare(
-        endSync(s),
-        "The sync didn't finish. Compare again to see where things stand.",
-      );
+      return {
+        ...backToCompare(
+          endSync(s),
+          "The sync didn't finish. Compare again to see where things stand.",
+        ),
+        outOfDate: true,
+      };
   }
 }
 
@@ -389,17 +399,15 @@ function applyCompared(s: AppState, run: number, outcome: CompareOutcome): AppSt
           "These folders overlap: one is inside the other. Pick two separate folders.",
       };
     case "unreachable": {
-      const { side, detail } = outcome;
-      const path = s.comparing!.sides[side].path;
+      // The start screen looks at the folder again, and has the plain words
+      // for what is wrong. `detail` is the system's.
+      const { side } = outcome;
+      const { path, device } = s.comparing!.sides[side];
       const panel: PanelState = {
         ...s.panels[side],
         path,
-        status: {
-          type: "unreachable",
-          path,
-          reason: { type: "other", detail },
-          server: null,
-        },
+        memo: s.panels[side].memo ?? device,
+        status: { type: "checking" },
       };
       return { ...toStart, panels: { ...s.panels, [side]: panel } };
     }
@@ -431,7 +439,13 @@ function applySyncOutcome(s: AppState, outcome: SyncOutcome): AppState {
       );
     case "folderChanged": {
       const folder = outcome.side === "left" ? "From" : "To";
-      return backToCompare(s, `The ${folder} folder is now on a different drive. Compare again.`);
+      return {
+        ...backToCompare(
+          s,
+          `The ${folder} folder is now on a different drive. Reconnect the right drive, or go back and choose the folder again.`,
+        ),
+        outOfDate: true,
+      };
     }
     case "cancelledBeforeStart":
       return backToCompare(s, null);

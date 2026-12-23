@@ -36,7 +36,9 @@ const idOf = (row: FolderRowView) => `${row.looseFiles ? "files" : "folder"}:${r
 const nameOf = (row: FolderRowView) =>
   row.looseFiles ? "Loose files" : row.path.slice(row.path.lastIndexOf("\\") + 1);
 const unchanged = (row: FolderRowView) =>
-  !row.leftOut && row.new + row.changed + row.remove + row.conflicts === 0;
+  !row.leftOut &&
+  !row.partlyLeftOut &&
+  row.new + row.changed + row.remove + row.conflicts + row.newFolders + row.removeFolders === 0;
 
 /** The open part of the tree, in screen order. */
 function lines(
@@ -95,7 +97,7 @@ const Row = memo(function Row(
       aria-describedby={descriptionId}
       aria-level={level}
       aria-expanded={open ?? undefined}
-      aria-checked={!out}
+      aria-checked={out ? false : row.partlyLeftOut ? "mixed" : true}
       aria-disabled={off || undefined}
       tabIndex={tab}
       onFocus={() => actions.focused(id)}
@@ -103,6 +105,7 @@ const Row = memo(function Row(
     >
       <Checkbox
         checked={!out}
+        mixed={row.partlyLeftOut}
         disabled={off}
         label={name}
         tabIndex={-1}
@@ -132,6 +135,11 @@ const Row = memo(function Row(
             <span className={part.endsWith(" to remove") ? "d" : undefined}>{part}</span>
           </span>
         ))}
+        {p.always && row.leftOut && (
+          // Saved after this compare, so folders of that name elsewhere are
+          // still in it.
+          <span className="row-note">Compare again to leave it out everywhere.</span>
+        )}
         {p.error !== undefined && (
           <span className="row-error" role="alert">
             {p.error}

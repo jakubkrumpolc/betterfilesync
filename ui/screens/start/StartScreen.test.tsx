@@ -265,6 +265,80 @@ test("drives-changed locates a remembered drive that is now plugged in", async (
   await waitFor(() => expect(api.inspectFolder).toHaveBeenCalledWith("F:\\Projects"));
 });
 
+/** A Recent entry on E:, and the same drive plugged in again as F:. */
+const onDrive = (letter: string): RecentView => ({
+  id: "u1",
+  left: { device: samsung, path: `${letter}:\\Projects`, shortPath: "Projects" },
+  right: { device: thisPc, path: "D:\\Projects", shortPath: "Projects" },
+  mode: "update",
+  usedAtMs: Date.now(),
+});
+const goneFrom = (path: string) => ({
+  type: "unreachable" as const,
+  path,
+  reason: { type: "notConnected" as const },
+  server: null,
+});
+
+test("an unplugged Recent drive is named, and followed to its new letter", async () => {
+  let letter = "E";
+  const api = makeFakeApi({
+    recentList: vi.fn(async () => [onDrive(letter)]),
+    inspectFolder: vi.fn(async (path: string) =>
+      path === `${letter}:\\Projects` || path.startsWith("D:")
+        ? { ...fixtureLeftStatus, path }
+        : goneFrom(path),
+    ),
+  });
+  start(api);
+  await userEvent.click(await screen.findByRole("button", { name: /Samsung T7.*Projects/ }));
+  await waitFor(() => expect(compareButton()).toBeEnabled());
+
+  letter = "?";
+  act(() => api.emit.drivesChanged());
+  expect(await screen.findByText("Samsung T7 isn't connected.")).toBeInTheDocument();
+
+  letter = "F";
+  act(() => api.emit.drivesChanged());
+  await waitFor(() => expect(api.inspectFolder).toHaveBeenCalledWith("F:\\Projects"));
+  await waitFor(() => expect(compareButton()).toBeEnabled());
+});
+
+test("a letter that changed at once is followed when the old one turns out gone", async () => {
+  let letter = "E";
+  const api = makeFakeApi({
+    recentList: vi.fn(async () => [onDrive(letter)]),
+    inspectFolder: vi.fn(async (path: string) => {
+      // Recent answers first, while the panel still looks fine.
+      await new Promise((r) => setTimeout(r, 20));
+      return path === `${letter}:\\Projects` || path.startsWith("D:")
+        ? { ...fixtureLeftStatus, path }
+        : goneFrom(path);
+    }),
+  });
+  start(api);
+  await userEvent.click(await screen.findByRole("button", { name: /Samsung T7.*Projects/ }));
+  await waitFor(() => expect(compareButton()).toBeEnabled());
+  letter = "F";
+  act(() => api.emit.drivesChanged());
+  await waitFor(() => expect(api.inspectFolder).toHaveBeenCalledWith("F:\\Projects"));
+  await waitFor(() => expect(compareButton()).toBeEnabled());
+});
+
+test("a Recent folder that stays gone is not asked about over and over", async () => {
+  const api = makeFakeApi({
+    recentList: vi.fn(async () => [onDrive("E")]),
+    inspectFolder: vi.fn(async (path: string) => goneFrom(path)),
+  });
+  start(api);
+  await userEvent.click(await screen.findByRole("button", { name: /Samsung T7.*Projects/ }));
+  await screen.findByText("Samsung T7 isn't connected.");
+  await settle();
+  await settle();
+  expect(api.inspectFolder).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(api.recentList).mock.calls.length).toBeLessThan(5);
+});
+
 test("waking text for a network check", async () => {
   const api = makeFakeApi({ inspectFolder: vi.fn(() => new Promise<FolderStatus>(() => {})) });
   start(api, {

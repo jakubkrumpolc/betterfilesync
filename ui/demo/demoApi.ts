@@ -10,6 +10,8 @@ import {
   fixtureDevices,
   fixtureLeftStatus,
   fixtureLook,
+  fixtureMixedAssetRows,
+  fixtureMixedRows,
   fixtureProgress,
   fixtureRecent,
   fixtureReport,
@@ -107,6 +109,14 @@ export function demoState(screen: string): AppState {
         view: { name: "compare" },
         compare: fixtureCompare,
         rowsByParent: { "": fixtureRows },
+      };
+    case "mixed":
+      // The compare with a subfolder unticked, and a name saved in Settings.
+      return {
+        ...demoState("compare"),
+        rowsByParent: { "": fixtureMixedRows, assets: fixtureMixedAssetRows },
+        expanded: ["", "assets"],
+        alwaysLeftOut: ["node_modules"],
       };
     case "files":
       return {

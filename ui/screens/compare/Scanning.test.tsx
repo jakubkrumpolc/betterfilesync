@@ -136,8 +136,14 @@ test("overlap returns to Start with a banner", async () => {
   );
 });
 
-test("unreachable marks that panel", async () => {
+test("unreachable has that panel checked again, for a plain reason", async () => {
   const api = makeFakeApi({
+    inspectFolder: vi.fn(async (path: string) => ({
+      type: "unreachable" as const,
+      path,
+      reason: { type: "notConnected" as const },
+      server: null,
+    })),
     startCompare: vi.fn(async () => ({
       type: "unreachable" as const,
       side: "right" as const,
@@ -146,9 +152,11 @@ test("unreachable marks that panel", async () => {
   });
   await startComparing(api);
   expect(view()).toBe("start");
-  expect(screen.getByRole("group", { name: "To" })).toHaveTextContent(
-    "Can't open this folder: gone away",
-  );
+  expect(api.inspectFolder).toHaveBeenCalledTimes(1);
+  expect(api.inspectFolder).toHaveBeenCalledWith("\\\\HOMENAS\\Backup\\Website");
+  const to = screen.getByRole("group", { name: "To" });
+  await waitFor(() => expect(to).toHaveTextContent("HOMENAS isn't connected."));
+  expect(to).not.toHaveTextContent("gone away");
   expect(button("Compare")).toBeDisabled();
 });
 

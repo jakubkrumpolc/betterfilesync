@@ -50,7 +50,10 @@ function row(path: string, more: Partial<FolderRowView> = {}): FolderRowView {
     conflicts: 0,
     transferBytes: 1000,
     hasSubfolders: false,
+    newFolders: 0,
+    removeFolders: 0,
     leftOut: false,
+    partlyLeftOut: false,
     ...more,
   };
 }
@@ -114,6 +117,59 @@ test("loose files row calls setLooseFiles", async () => {
   await userEvent.click(box("Loose files"));
   expect(api.setLooseFiles).toHaveBeenCalledWith("", false, [""]);
   expect(api.setLeftOut).not.toHaveBeenCalled();
+});
+
+test("a folder with something left out inside has a mixed tick, which unticks it", async () => {
+  const api = makeFakeApi();
+  const state = compared();
+  state.rowsByParent = { "": [row("assets", { partlyLeftOut: true }), row("src")] };
+  await show(api, state);
+  expect(item("assets")).toHaveAttribute("aria-checked", "mixed");
+  expect(box("assets")).toHaveAttribute("aria-checked", "mixed");
+  expect(item("assets")).toHaveTextContent("1 new, some left out");
+  expect(item("src")).toHaveAttribute("aria-checked", "true");
+  await userEvent.click(box("assets"));
+  expect(api.setLeftOut).toHaveBeenLastCalledWith("assets", true, [""]);
+  item("assets").focus();
+  await press(" ");
+  expect(api.setLeftOut).toHaveBeenLastCalledWith("assets", true, [""]);
+  expect(api.setLeftOut).toHaveBeenCalledTimes(2);
+});
+
+test("a partly left out loose-files row unticks too", async () => {
+  const api = makeFakeApi();
+  const state = compared();
+  state.rowsByParent = { "": [row("", { looseFiles: true, partlyLeftOut: true })] };
+  await show(api, state);
+  expect(box("Loose files")).toHaveAttribute("aria-checked", "mixed");
+  await userEvent.click(box("Loose files"));
+  expect(api.setLooseFiles).toHaveBeenCalledWith("", false, [""]);
+});
+
+test("a row that is out is never mixed", async () => {
+  const state = compared();
+  state.rowsByParent = {
+    "": [row("deps", { leftOut: true, hasSubfolders: true })],
+    deps: [row("deps\\a", { partlyLeftOut: true })],
+  };
+  state.expanded = ["", "deps"];
+  await show(makeFakeApi(), state);
+  expect(box("a")).toHaveAttribute("aria-checked", "false");
+});
+
+test("rows with folder changes or something left out are not hidden as unchanged", async () => {
+  const state = compared();
+  state.rowsByParent = {
+    "": [
+      row("mixed", { new: 0, partlyLeftOut: true }),
+      row("added", { new: 0, newFolders: 1 }),
+      row("emptied", { new: 0, removeFolders: 1 }),
+      row("same", { new: 0 }),
+    ],
+  };
+  await show(makeFakeApi(), state);
+  expect(names()).toEqual(["mixed", "added", "emptied"]);
+  expect(item("mixed")).toHaveTextContent("Some left out");
 });
 
 test("the reply sets the ticks and the totals", async () => {
@@ -210,6 +266,8 @@ test("always leave out adds the name and relabels", async () => {
   await userEvent.click(button("Always leave out"));
   expect(api.settingsAdd).toHaveBeenCalledWith("node_modules");
   expect(item("node_modules")).toHaveTextContent("Always left out");
+  expect(item("node_modules")).toHaveTextContent("Compare again to leave it out everywhere.");
+  expect(item("src")).not.toHaveTextContent("Compare again");
   expect(screen.queryByRole("button", { name: "Always leave out" })).not.toBeInTheDocument();
   expect(box("node_modules")).not.toBeChecked();
 });

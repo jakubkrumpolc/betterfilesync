@@ -6,10 +6,12 @@ export default function BottomBar(p: {
   view: CompareView;
   /** The selection is changing, so the numbers are about to be replaced. */
   busy?: boolean;
+  /** Only a new compare can tell what is left to sync. */
+  outOfDate?: boolean;
   onCompare(): void;
   onSync(): void;
 }) {
-  const { text, canSync } = bottomBarText(p.view);
+  const { text, canSync } = bottomBarText(p.view, p.outOfDate);
   return (
     <footer className="foot">
       <p>{text}</p>

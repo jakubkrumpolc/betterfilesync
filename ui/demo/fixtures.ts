@@ -52,9 +52,12 @@ function row(path: string, counts: Partial<FolderRowView> = {}): FolderRowView {
     changed: 0,
     remove: 0,
     conflicts: 0,
+    newFolders: 0,
+    removeFolders: 0,
     transferBytes: 0,
     hasSubfolders: false,
     leftOut: false,
+    partlyLeftOut: false,
     ...counts,
   };
 }
@@ -73,6 +76,22 @@ export const fixtureAssetRows: FolderRowView[] = [
   row("assets\\img", { new: 462, changed: 9, remove: 2, transferBytes: 2.7 * GB }),
 ];
 
+/** The same folder with "img" unticked, and the row it leaves behind. */
+export const fixtureMixedAssetRows: FolderRowView[] = [
+  fixtureAssetRows[0],
+  { ...fixtureAssetRows[1], leftOut: true },
+];
+export const fixtureMixedRows: FolderRowView[] = [
+  row("assets", {
+    new: 640,
+    changed: 3,
+    transferBytes: 14.2 * GB,
+    hasSubfolders: true,
+    partlyLeftOut: true,
+  }),
+  ...fixtureRows.slice(1),
+];
+
 export const fixtureCompare: CompareView = {
   mode: "mirror",
   sides: {
@@ -88,13 +107,20 @@ export const fixtureCompare: CompareView = {
       conflicts: 0,
     },
     writeBytes: { left: 0, right: 18.3 * GB },
+    writeFiles: { left: 0, right: 1185 },
     removeFiles: { left: 0, right: 6 },
+    newFolders: { left: 0, right: 0 },
+    removeFolders: { left: 0, right: 0 },
+    renameFiles: 0,
+    renameFolders: 0,
+    differs: true,
     freeBytes: { left: 412 * GB, right: 2.1 * TB },
     warnings: [
       {
         type: "removes",
         side: "right",
         count: 6,
+        folders: 0,
         first: ["docs\\old-brief.pdf", "docs\\draft-v1.docx", "assets\\logo-old.svg"],
       },
     ],

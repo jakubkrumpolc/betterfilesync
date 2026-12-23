@@ -42,6 +42,7 @@ const removes = {
   type: "removes" as const,
   side: "right" as const,
   count: 6,
+  folders: 0,
   first: ["docs\\old-brief.pdf", "docs\\draft-v1.docx", "assets\\logo-old.svg"],
 };
 
@@ -177,6 +178,10 @@ test("nothing to do disables sync", async () => {
     makeFakeApi(),
     compared({
       totals: { new: zero, changed: zero, remove: zero, same: { files: 9, bytes: 1 }, conflicts: 0 },
+      writeBytes: { left: 0, right: 0 },
+      writeFiles: { left: 0, right: 0 },
+      removeFiles: { left: 0, right: 0 },
+      differs: false,
     }),
   );
   expect(syncButton()).toBeDisabled();
@@ -215,8 +220,12 @@ test.each([
   await show(makeFakeApi({ startSync }));
   await userEvent.click(syncButton());
   expect(screen.getByRole("alert")).toHaveTextContent(
-    `The ${name} folder is now on a different drive. Compare again.`,
+    `The ${name} folder is now on a different drive. Reconnect the right drive, or go back and choose the folder again.`,
   );
+  // The numbers are about the other drive.
+  expect(syncButton()).toBeDisabled();
+  await userEvent.click(button("Close"));
+  expect(syncButton()).toBeDisabled();
 });
 
 test("cancelled before start returns to compare", async () => {
@@ -227,8 +236,11 @@ test("cancelled before start returns to compare", async () => {
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
-test("a rejected sync returns to compare with a banner, and Sync works again", async () => {
-  const startSync = vi.fn<Api["startSync"]>().mockRejectedValue({ type: "busy" });
+test("a rejected sync returns to compare, where only a new compare turns Sync on", async () => {
+  const startSync = vi
+    .fn<Api["startSync"]>()
+    .mockRejectedValueOnce({ type: "busy" })
+    .mockReturnValue(new Promise(() => {}));
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   await show(makeFakeApi({ startSync }));
   await userEvent.click(syncButton());
@@ -236,6 +248,10 @@ test("a rejected sync returns to compare with a banner, and Sync works again", a
   expect(screen.getByRole("alert")).toHaveTextContent(
     "The sync didn't finish. Compare again to see where things stand.",
   );
+  expect(syncButton()).toBeDisabled();
+  expect(screen.getByText("Compare again to see what is left to sync.")).toBeInTheDocument();
+  await userEvent.click(button("Compare again"));
+  await waitFor(() => expect(syncButton()).toBeEnabled());
   await userEvent.click(syncButton());
   expect(startSync).toHaveBeenCalledTimes(2);
   log.mockRestore();

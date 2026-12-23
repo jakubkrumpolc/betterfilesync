@@ -18,6 +18,10 @@ export function inspect(api: Api, path: string): Promise<FolderStatus> {
   }));
 }
 
+/** Whether the panel's drive is not there under the letter it had. */
+const isUnplugged = ({ path, status }: PanelState): boolean =>
+  path === null || (status.type === "unreachable" && status.reason.type === "notConnected");
+
 function isNetwork(panel: PanelState): boolean {
   const device = panel.status.type === "ready" ? panel.status.device : panel.memo;
   return isUncPath(panel.path) || device?.kind === "network";
@@ -60,10 +64,11 @@ export function useFolderChecks(state: AppState, dispatch: Dispatch<Action>) {
       (recent) => {
         dispatch({ type: "loadRecent", recent });
         for (const side of SIDES) {
-          const { path, recentId, recentSide } = latest.current.panels[side];
-          if (path !== null || recentId === null || recentSide === null) continue;
+          const panel = latest.current.panels[side];
+          const { path, recentId, recentSide } = panel;
+          if (!isUnplugged(panel) || recentId === null || recentSide === null) continue;
           const found = recent.find((r) => r.id === recentId)?.[recentSide].path;
-          if (found) dispatch({ type: "locatePanel", side, path: found });
+          if (found && found !== path) dispatch({ type: "locatePanel", side, path: found });
         }
       },
       (error) => console.error("FileSync: could not read Recent", error),
@@ -71,6 +76,16 @@ export function useFolderChecks(state: AppState, dispatch: Dispatch<Action>) {
   }, [api, dispatch]);
 
   useEffect(refreshRecent, [refreshRecent]);
+
+  // A drive can come back under another letter before its panel is seen to
+  // have lost it, so Recent is asked then as well.
+  const isLost = (panel: PanelState) =>
+    panel.path !== null && panel.recentId !== null && isUnplugged(panel);
+  const leftLost = isLost(left);
+  const rightLost = isLost(right);
+  useEffect(() => {
+    if (leftLost || rightLost) refreshRecent();
+  }, [leftLost, rightLost, refreshRecent]);
 
   useEffect(
     () =>

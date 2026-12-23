@@ -69,6 +69,8 @@ function ignoreHeldEnter(e: KeyboardEvent) {
 
 export function Checkbox(p: {
   checked: boolean;
+  /** Checked, but not everything in it is. A click unchecks it. */
+  mixed?: boolean;
   disabled?: boolean;
   /** Why it can't be changed here. Unlike `disabled`, it keeps the focus. */
   unavailable?: string;
@@ -80,7 +82,7 @@ export function Checkbox(p: {
     <button
       type="button"
       role="checkbox"
-      aria-checked={p.checked}
+      aria-checked={p.checked && p.mixed ? "mixed" : p.checked}
       aria-label={p.label}
       disabled={p.disabled}
       aria-disabled={p.unavailable !== undefined || undefined}
@@ -92,7 +94,7 @@ export function Checkbox(p: {
         if (!p.disabled && p.unavailable === undefined) p.onChange(!p.checked);
       }}
     >
-      {p.checked && <Icon name="check" />}
+      {p.checked && <Icon name={p.mixed ? "minus" : "check"} />}
     </button>
   );
 }

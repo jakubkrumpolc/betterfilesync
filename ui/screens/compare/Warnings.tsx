@@ -13,6 +13,11 @@ const REVIEWS: Record<WarningView["type"], { categories: Category[]; title: stri
   conflicts: { categories: ["conflict"], title: "Conflicts" },
 };
 
+const FOLDER_REMOVALS: (typeof REVIEWS)["removes"] = {
+  categories: ["remove"],
+  title: "Folders to remove",
+};
+
 /** The amber box of risks, then the lines about what will be left alone. */
 export default function Warnings(p: {
   view: CompareView;
@@ -31,7 +36,8 @@ export default function Warnings(p: {
         <div className="warn">
           {review.warnings.map((w, i) => {
             const text = warningText(w, names, mode);
-            const { categories, title } = REVIEWS[w.type];
+            const { categories, title } =
+              w.type === "removes" && w.count === 0 ? FOLDER_REMOVALS : REVIEWS[w.type];
             return (
               <div className="warn-entry" key={i}>
                 <Icon name="warning" />

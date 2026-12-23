@@ -8,7 +8,7 @@ test("every Review opens its own list", async () => {
   const onReview = vi.fn();
   const view = compareView({
     warnings: [
-      { type: "removes", side: "right", count: 1, first: ["a"] },
+      { type: "removes", side: "right", count: 1, folders: 0, first: ["a"] },
       { type: "replacesNewer", count: 1, first: ["b"] },
       { type: "conflicts", count: 1, first: ["c"] },
     ],
@@ -24,6 +24,16 @@ test("every Review opens its own list", async () => {
     [["deletedOnRight"], "Deleted on HOMENAS"],
     [["skipped"], "Skipped items"],
   ]);
+});
+
+test("a removal of folders only opens a list of folders", async () => {
+  const onReview = vi.fn();
+  const warnings = [
+    { type: "removes" as const, side: "right" as const, count: 0, folders: 2, first: ["a", "b"] },
+  ];
+  render(<Warnings view={compareView({ warnings })} onReview={onReview} />);
+  await userEvent.click(screen.getByRole("button", { name: "Review" }));
+  expect(onReview).toHaveBeenCalledWith(["remove"], "Folders to remove");
 });
 
 test("nothing risky shows nothing", () => {
