@@ -39,9 +39,9 @@ beforeEach(() => {
   });
   HTMLElement.prototype.scrollTo = function (this: HTMLElement, options?: unknown) {
     const top = (options as ScrollToOptions | undefined)?.top;
-    if (top === undefined) return;
+    // As in a browser: a scroll event only when the offset moves, and later.
+    if (top === undefined || top === this.scrollTop) return;
     this.scrollTop = top;
-    // Later, as in a browser.
     queueMicrotask(() => this.dispatchEvent(new Event("scroll")));
   } as HTMLElement["scrollTo"];
 });
@@ -394,6 +394,7 @@ const conflict = (more: Partial<ItemRowView> = {}) =>
     category: "conflict",
     action: { type: "nothing" },
     note: { type: "conflict", conflict: { type: "bothChanged" } },
+    right: { size: 2000, modifiedMs: 0 },
     ...more,
   });
 const twoWay = () => files(["conflict"], "Conflicts", {}, "twoWay");
@@ -664,4 +665,72 @@ test("the focus is not taken back after the user let go of it", async () => {
   act(() => rowOf("f3.txt").blur());
   await scrollToRow(1);
   expect(document.body).toHaveFocus();
+});
+
+test.each([
+  ["first", "{ArrowUp}", 0],
+  ["first", "{Home}", 0],
+  ["last", "{ArrowDown}", 29],
+  ["last", "{End}", 29],
+])("a key at the %s row does not take the focus back later: %s", async (_, key, at) => {
+  const api = makeFakeApi({ queryItems: backend(30) });
+  await show(api);
+  await scrollToRow(at);
+  const user = userEvent.setup();
+  rowOf(`f${at}.txt`).focus();
+  await user.keyboard(key);
+  expect(rowOf(`f${at}.txt`)).toHaveFocus();
+
+  const search = screen.getByPlaceholderText("Search by name");
+  await user.click(search);
+  await user.keyboard("abc");
+  expect(search).toHaveValue("abc");
+  expect(search).toHaveFocus();
+});
+
+test("Space acts on the row on screen, not on one that has not been painted", async () => {
+  const next = deferred<ItemPage>();
+  const api = makeFakeApi({ queryItems: vi.fn(async () => page(["a.txt", "b.txt"])) });
+  await show(api);
+  vi.mocked(api.queryItems).mockReturnValue(next.promise);
+  await userEvent.click(box("b.txt"));
+  await waitFor(() => expect(asked(api).length).toBeGreaterThan(1));
+  vi.mocked(api.setLeftOut).mockClear();
+  const row = rowOf("a.txt");
+  row.focus();
+  await act(async () => {});
+
+  // The new page arrives and the key is pressed before React repaints.
+  const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  const before = env.IS_REACT_ACT_ENVIRONMENT;
+  env.IS_REACT_ACT_ENVIRONMENT = false;
+  try {
+    next.resolve(page(["c.txt", "a.txt"]));
+    await next.promise;
+    expect(row).toHaveTextContent("a.txt");
+    row.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+  } finally {
+    env.IS_REACT_ACT_ENVIRONMENT = before;
+  }
+
+  await waitFor(() => expect(api.setLeftOut).toHaveBeenCalled());
+  expect(api.setLeftOut).toHaveBeenCalledWith("a.txt", true, [""]);
+});
+
+test.each([
+  ["deleted on the right", { right: null }],
+  ["deleted on the left", { left: null }],
+])("no Keep both for a file %s", async (_, sides) => {
+  const note = {
+    type: "conflict",
+    conflict: { type: "changedAndDeleted", deletedOn: "right" },
+  } as const;
+  const api = makeFakeApi({ queryItems: backend([conflict({ note, ...sides })]) });
+  await show(api, twoWay());
+  await userEvent.click(screen.getByRole("button", { name: "Choose" }));
+  expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual([
+    "Keep Samsung T7's",
+    "Keep HOMENAS's",
+    "Leave alone",
+  ]);
 });

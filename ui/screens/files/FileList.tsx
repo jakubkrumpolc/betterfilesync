@@ -102,14 +102,21 @@ export default function FileList(p: {
   const elements = useRef(new Map<number, HTMLDivElement>());
   /** The row, or control in one, that last had the focus. */
   const focused = useRef<Element | null>(null);
-  const toFocus = useRef<number | null>(null);
+  /** A row to focus once it is mounted, if the focus is still where it was. */
+  const toFocus = useRef<{ index: number; from: Element | null } | null>(null);
   const chips = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     // Only a removal loses the focus; the user may put it down on purpose.
     const lost =
       focused.current?.isConnected === false && document.activeElement === document.body;
-    const target = toFocus.current ?? (lost ? activeIndex : null);
+    const asked = toFocus.current;
     toFocus.current = null;
+    // The user may have moved on since: then the request no longer counts.
+    const stillThere =
+      asked !== null &&
+      (document.activeElement === asked.from ||
+        (asked.from?.isConnected === false && document.activeElement === document.body));
+    const target = stillThere ? asked.index : lost ? activeIndex : null;
     if (target !== null) {
       elements.current.get(target)?.focus({ preventScroll: true });
     } else if (lost && pages.total === 0) {
@@ -120,7 +127,13 @@ export default function FileList(p: {
   const tick = (row: ItemRowView, checked: boolean) =>
     tickRow(api, dispatch, state, row, checked);
 
-  const onKeyDown = (index: number) => (e: KeyboardEvent<HTMLDivElement>) => {
+  // `row` and `rowCovered` are what is on screen. The page store can be ahead
+  // of it, and a key must never act on a file the user can't see yet.
+  const onKeyDown = (
+    index: number,
+    row: ItemRowView | undefined,
+    rowCovered: "yes" | "no" | "checking",
+  ) => (e: KeyboardEvent<HTMLDivElement>) => {
     // A menu inside the row has used the key.
     if (e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
     const perScreen = Math.max(1, endIndex - startIndex);
@@ -134,14 +147,16 @@ export default function FileList(p: {
     };
     if (e.key in moves) {
       const to = Math.max(0, Math.min(moves[e.key], count - 1));
-      toFocus.current = to;
+      // A mounted row takes the focus now: nothing may render again to do it.
+      const mounted = elements.current.get(to);
+      if (mounted) mounted.focus({ preventScroll: true });
+      else toFocus.current = { index: to, from: document.activeElement };
       setActive(to);
       virtualizer.scrollToIndex(to);
     } else if (e.key === " " && e.target === e.currentTarget) {
       // Nothing is ticked out of sight.
       virtualizer.scrollToIndex(index);
-      const row = pages.row(index);
-      if (row && !e.repeat && row.category !== "skipped" && covered(row) === "no") {
+      if (row && !e.repeat && row.category !== "skipped" && rowCovered === "no") {
         tick(row, !row.included);
       }
     } else return;
@@ -247,6 +262,7 @@ export default function FileList(p: {
           <div role="presentation" style={{ height: virtualizer.getTotalSize() }}>
             {items.map((item) => {
               const row = pages.row(item.index);
+              const rowCovered = row ? covered(row) : "no";
               return (
                 <FileRow
                   key={item.index}
@@ -256,7 +272,7 @@ export default function FileList(p: {
                   failed={pages.failed}
                   names={names}
                   twoWay={view.mode === "twoWay"}
-                  covered={row ? covered(row) : "no"}
+                  covered={rowCovered}
                   tabIndex={item.index === tabStop ? 0 : -1}
                   low={
                     item.end - scrolled > viewport - MENU_HEIGHT &&
@@ -267,7 +283,7 @@ export default function FileList(p: {
                     else elements.current.delete(item.index);
                   }}
                   onFocus={() => setActive(item.index)}
-                  onKeyDown={onKeyDown(item.index)}
+                  onKeyDown={onKeyDown(item.index, row, rowCovered)}
                   onTick={(checked) => row && tick(row, checked)}
                   onResolve={(resolution) =>
                     row && resolveRow(api, dispatch, state, row, resolution)

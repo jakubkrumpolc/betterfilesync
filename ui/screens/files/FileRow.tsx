@@ -96,6 +96,8 @@ export default function FileRow(p: {
       : actionLabel(row, names);
   const [icon, tone] = actionIcon(row);
   const time = (ms: number | undefined) => (ms === undefined ? "—" : fmtTime(ms));
+  // With one file there is nothing to keep two of; the engine would do nothing.
+  const two = row.kind === "file" && row.left !== null && row.right !== null;
   const keep = (label: string, resolution: Resolution | null) => ({
     label,
     onSelect: () => p.onResolve(resolution),
@@ -140,7 +142,7 @@ export default function FileRow(p: {
             items={[
               keep(`Keep ${names.left}'s`, "keepLeft"),
               keep(`Keep ${names.right}'s`, "keepRight"),
-              keep("Keep both", "keepBoth"),
+              ...(two ? [keep("Keep both", "keepBoth")] : []),
               keep("Leave alone", null),
             ]}
           />
