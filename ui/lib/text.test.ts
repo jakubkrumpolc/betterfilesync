@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { PanelState } from "../state";
-import { modeLabel, modeSentence, panelStatusText } from "./text";
+import { isUncPath, modeLabel, modeSentence, panelStatusText } from "./text";
 
 test("mode sentences", () => {
   expect(modeSentence("mirror")).toBe("The right side becomes an exact copy of the left.");
@@ -86,4 +86,14 @@ test.each<[string, PanelState, { title: string; hint: string | null }]>([
   ],
 ])("panelStatusText: %s", (_name, p, expected) => {
   expect(panelStatusText(p)).toEqual(expected);
+});
+
+test.each<[string, boolean]>([
+  ["\\\\a\\b", true],
+  ["\\\\a\\b\\c", true],
+  ["\\\\a", false],
+  ["C:\\x", false],
+  ["\\\\\\b", false],
+])("isUncPath %s", (path, expected) => {
+  expect(isUncPath(path)).toBe(expected);
 });

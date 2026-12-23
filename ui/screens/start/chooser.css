@@ -1,0 +1,104 @@
+/* The device tiles of mockup B (.b-tile), in the theme's colours. */
+.tiles,
+.tile-actions {
+  display: grid;
+  gap: 12px;
+}
+.tiles {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.tiles:not(:empty) {
+  margin-bottom: 12px;
+}
+.tile-actions {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  padding: 14px 16px 12px;
+  font: inherit;
+  color: var(--text);
+  text-align: left;
+  background: var(--control);
+  border: 1px solid var(--card-border);
+  border-radius: var(--r-card);
+  cursor: default;
+}
+.tile:hover {
+  background: var(--accent-tint);
+  border-color: var(--accent);
+}
+.tile svg {
+  width: 24px;
+  height: 24px;
+  color: var(--accent);
+  stroke-width: 1.3;
+}
+.tile-name,
+.tile-space,
+.tile-root {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.tile-name {
+  margin-top: 10px;
+  font: 600 16px/22px var(--font-display);
+}
+.tile-space {
+  color: var(--text-2);
+}
+.tile-root {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-3);
+}
+.tile-action {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+}
+.tile-action svg {
+  width: 20px;
+  height: 20px;
+}
+
+.network-path {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.network-path input {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  font: inherit;
+  color: var(--text);
+  background: var(--control);
+  border: 1px solid var(--control-border);
+  border-radius: var(--r-control);
+  user-select: text;
+}
+.network-path input::placeholder {
+  color: var(--text-3);
+}
+.network-path .chooser-error {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.chooser-error {
+  margin: 0 0 12px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--danger);
+}

@@ -1,4 +1,4 @@
-import type { Dispatch } from "react";
+import { type Dispatch, useRef } from "react";
 import { useApi } from "../../api";
 import type { RecentView } from "../../bindings/RecentView";
 import type { Side } from "../../bindings/Side";
@@ -6,6 +6,7 @@ import { Button, Segmented } from "../../components/controls";
 import { Icon } from "../../components/Icon";
 import { modeLabel, modeSentence } from "../../lib/text";
 import type { Action, AppState, PanelState } from "../../state";
+import FolderChooser from "./FolderChooser";
 import FolderPanel from "./FolderPanel";
 import RecentList from "./RecentList";
 import "./start.css";
@@ -21,6 +22,7 @@ const MODES = (["mirror", "twoWay", "update"] as const).map((value) => ({
 export default function StartScreen(p: { state: AppState; dispatch: Dispatch<Action> }) {
   const { state, dispatch } = p;
   const api = useApi();
+  const picking = useRef(false);
   const { refreshRecent } = useFolderChecks(state, dispatch);
   const { dropSide, fileNote, pendingPath } = useFolderDrop(state, dispatch);
 
@@ -139,6 +141,15 @@ export default function StartScreen(p: { state: AppState; dispatch: Dispatch<Act
       </div>
 
       <RecentList recent={state.recent} onOpen={openRecent} onRemove={removeRecent} />
+
+      {state.chooser !== null && (
+        <FolderChooser
+          key={state.chooser}
+          side={state.chooser}
+          dispatch={dispatch}
+          picking={picking}
+        />
+      )}
     </div>
   );
 }

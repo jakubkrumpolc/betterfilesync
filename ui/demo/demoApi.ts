@@ -68,6 +68,8 @@ export function demoState(screen: string): AppState {
     case "start":
       // Mockup A.
       return { ...initialState, panels, mode: "mirror" };
+    case "chooser":
+      return { ...demoState("start"), chooser: "left" };
     case "comparing":
       return { ...initialState, panels, view: { name: "comparing" }, scan: { left: 48210, right: 31995 } };
     case "compare":

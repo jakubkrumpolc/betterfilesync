@@ -1,5 +1,7 @@
 import type { Mode } from "../bindings/Mode";
+import type { SpaceView } from "../bindings/SpaceView";
 import type { PanelState } from "../state";
+import { fmtBytes } from "./format";
 
 export function modeLabel(m: Mode): string {
   switch (m) {
@@ -23,12 +25,20 @@ export function modeSentence(m: Mode): string {
   }
 }
 
-export const isUncPath = (path: string | null): boolean => path?.startsWith("\\\\") ?? false;
+/** `\\server\share` and anything below it. */
+export const isUncPath = (s: string | null): boolean => /^\\\\[^\\]+\\[^\\]+/.test(s ?? "");
 
 /** `\\HOMENAS\Backup` is on the server HOMENAS. */
 function serverOfPath(path: string): string {
   return path.slice(2).split("\\")[0];
 }
+
+export const NETWORK_PATH_HINT =
+  "Type a path that starts with \\\\, such as \\\\HOMENAS\\Backup.";
+
+/** The second line of a drive in the folder chooser. */
+export const tileSpaceText = (space: SpaceView | null): string =>
+  space ? `${fmtBytes(space.free)} free` : "Network";
 
 const PASSWORD_HINT =
   "If it needs a password, open it in File Explorer once, then click Check again.";
