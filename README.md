@@ -79,7 +79,7 @@ A sync never deletes or overwrites a file outright. The old version is first mov
 .filesync-restore\<date and time of the sync>\<original path>
 ```
 
-To get a file back, show hidden items in File Explorer and copy it out. When a sync replaced or removed a file, **Open restore folder** takes you there afterwards.
+To get a file back, show hidden items in File Explorer and copy it out. When a sync replaced or removed something, **Open restore folder** takes you there afterwards.
 
 Versions are kept for 30 days. Older ones are deleted at the start of the next sync into that folder; nothing runs in the background. The restore folder is never compared or synced.
 

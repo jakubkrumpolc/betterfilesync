@@ -171,16 +171,16 @@ test("warningText: removes in Two-way, on either side", () => {
   });
 });
 
-test("warningText: folder removals are named, and only files can be restored", () => {
+test("warningText: folder removals are named", () => {
   const w: WarningView = { type: "removes", side: "right", count: 6, folders: 2, first: FIRST };
   expect(warningText(w, NAMES, "mirror")).toEqual({
     strong: "6 files and 2 empty folders will be removed from HOMENAS",
-    rest: " because they're no longer on Samsung T7. You can restore the files for 30 days.",
+    rest: " because they're no longer on Samsung T7. You can restore them for 30 days.",
     files: "docs\\old-brief.pdf, docs\\draft-v1.docx, assets\\logo-old.svg and 5 more",
   });
   expect(warningText({ ...w, count: 0, first: ["a", "a\\b"] }, NAMES, "mirror")).toEqual({
     strong: "2 empty folders will be removed from HOMENAS",
-    rest: " because they're no longer on Samsung T7.",
+    rest: " because they're no longer on Samsung T7. You can restore them for 30 days.",
     files: "a, a\\b",
   });
   expect(warningText({ ...w, count: 0, folders: 1, first: ["a"] }, NAMES, "mirror").strong).toBe(

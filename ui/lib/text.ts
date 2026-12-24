@@ -134,14 +134,9 @@ export function warningText(
         mode === "twoWay"
           ? `they were removed from ${other} since the last sync`
           : `they're no longer on ${other}`;
-      // Empty folders are not kept in the restore folder.
-      const restore =
-        w.count === 0
-          ? ""
-          : ` You can restore ${w.folders === 0 ? "them" : "the files"} for 30 days.`;
       return {
         strong: `${removals(w.count, w.folders)} will be removed from ${names[w.side]}`,
-        rest: ` because ${why}.${restore}`,
+        rest: ` because ${why}. You can restore them for 30 days.`,
         files: list,
       };
     }
