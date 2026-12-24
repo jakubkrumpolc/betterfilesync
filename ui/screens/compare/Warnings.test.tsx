@@ -40,3 +40,12 @@ test("nothing risky shows nothing", () => {
   const { container } = render(<Warnings view={compareView({ warnings: [] })} onReview={() => {}} />);
   expect(container).toBeEmptyDOMElement();
 });
+
+test("missing leave-out names are a warning, even with nothing else risky", () => {
+  const view = { ...compareView({ warnings: [] }), settingsProblem: "unreadable" as const };
+  render(<Warnings view={view} onReview={() => {}} />);
+  expect(
+    screen.getByText('Your "Always leave out" names couldn\'t be read', { exact: false }),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
+});

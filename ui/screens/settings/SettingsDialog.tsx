@@ -12,7 +12,7 @@ import type { SettingsResult } from "../../bindings/SettingsResult";
 import type { SettingsView } from "../../bindings/SettingsView";
 import { Button, Dialog } from "../../components/controls";
 import { Icon } from "../../components/Icon";
-import { settingsErrorText } from "../../lib/text";
+import { settingsErrorText, settingsProblemText } from "../../lib/text";
 import "./settings.css";
 
 export default function SettingsDialog(p: { onClose(): void }) {
@@ -102,6 +102,8 @@ export default function SettingsDialog(p: { onClose(): void }) {
       () => (removedAt.current = index),
     );
 
+  const problem = settings?.problem && settingsProblemText(settings.problem);
+
   /** Held down, Enter would add again, or remove one name after another. */
   const ignoreHeldEnter = (e: KeyboardEvent) => {
     if (e.key === "Enter" && e.repeat) e.preventDefault();
@@ -117,6 +119,12 @@ export default function SettingsDialog(p: { onClose(): void }) {
         {loadFailed && (
           <p className="settings-error" role="alert">
             Couldn't load your settings.
+          </p>
+        )}
+        {problem && (
+          <p className="settings-error" role="alert">
+            {problem.strong}
+            {problem.rest}
           </p>
         )}
         {settings && (

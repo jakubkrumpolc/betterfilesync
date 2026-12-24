@@ -17,6 +17,7 @@ function actionIcon(row: ItemRowView): [IconName, string] {
     case "copy":
       return ["plus", "new"];
     case "replace":
+      return row.category === "remove" ? ["minus", "remove"] : ["pencil", "changed"];
     case "renameCase":
       return ["pencil", "changed"];
     case "remove":

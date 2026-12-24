@@ -119,11 +119,16 @@ impl AppCore {
         }
         let cancel = Arc::new(AtomicBool::new(false));
         *lock(&self.compare_cancel) = Arc::clone(&cancel);
+        let (always_leave_out, settings_problem) = {
+            let mut settings = lock(&self.settings);
+            settings.refresh();
+            (settings.names().to_vec(), settings.problem())
+        };
         let req = CompareRequest {
             left: PathBuf::from(left),
             right: PathBuf::from(right),
             mode,
-            always_leave_out: lock(&self.settings).names().to_vec(),
+            always_leave_out,
         };
         let compared = match self.engine.compare(&req, progress, &cancel) {
             Ok(c) => c,
@@ -170,6 +175,7 @@ impl AppCore {
             },
             review: session.review(),
             rows: session.rows(&RelPath::root()),
+            settings_problem,
         };
         *slot = Some(session);
         Ok(CompareOutcome::Compared { view })

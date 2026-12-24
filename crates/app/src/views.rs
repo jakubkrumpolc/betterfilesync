@@ -238,6 +238,8 @@ pub struct CompareView {
     pub sides: Sides<SideView>,
     pub review: ReviewView,
     pub rows: Vec<FolderRowView>,
+    // Set when the "Always leave out" names didn't apply to this compare.
+    pub settings_problem: Option<SettingsProblem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -476,6 +478,18 @@ pub struct RecentView {
 pub struct SettingsView {
     pub always_leave_out: Vec<String>,
     pub built_in: Vec<String>,
+    pub problem: Option<SettingsProblem>,
+}
+
+// Why the "Always leave out" names are missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum SettingsProblem {
+    // The file is there, but can't be read right now.
+    Unreadable,
+    // The file made no sense, so the list started empty.
+    Damaged,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

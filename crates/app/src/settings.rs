@@ -1,6 +1,6 @@
 //! The "always leave out" names the user added, saved as `settings.json`.
 
-use crate::views::{SettingsError, SettingsView};
+use crate::views::{SettingsError, SettingsProblem, SettingsView};
 use filesync_engine::excludes::DEFAULT_EXCLUDES;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -36,6 +36,8 @@ pub(crate) struct Loaded<T> {
     /// Why the file must not be saved over: it is there, with contents that
     /// could not be read or kept.
     pub no_save: Option<String>,
+    /// Why `data` is `None` although there was a file.
+    pub problem: Option<SettingsProblem>,
 }
 
 /// Reads a JSON file. A missing file starts empty, and so does a damaged one
@@ -49,23 +51,25 @@ fn load_with<T: DeserializeOwned>(
     read: impl Fn() -> io::Result<Vec<u8>>,
 ) -> Loaded<T> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let empty = |no_save| Loaded {
+    let empty = |no_save, problem| Loaded {
         data: None,
         no_save,
+        problem,
     };
     let mut tries = 1;
     let bytes = loop {
         match read() {
             Ok(bytes) => break bytes,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return empty(None),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return empty(None, None),
             Err(_) if tries < READ_TRIES => {
                 tries += 1;
                 std::thread::sleep(READ_WAIT);
             }
             Err(e) => {
-                return empty(Some(format!(
-                    "{name} couldn't be read when FileSync started ({e})."
-                )));
+                return empty(
+                    Some(format!("{name} couldn't be read ({e}).")),
+                    Some(SettingsProblem::Unreadable),
+                );
             }
         }
     };
@@ -73,6 +77,7 @@ fn load_with<T: DeserializeOwned>(
         Ok(data) => Loaded {
             data: Some(data),
             no_save: None,
+            problem: None,
         },
         Err(_) => {
             let mut bad = path.as_os_str().to_owned();
@@ -81,6 +86,7 @@ fn load_with<T: DeserializeOwned>(
                 std::fs::rename(path, &bad).err().map(|e| {
                     format!("{name} is damaged and couldn't be renamed to {name}.bad ({e}).")
                 }),
+                Some(SettingsProblem::Damaged),
             )
         }
     }
@@ -130,19 +136,37 @@ pub struct SettingsStore {
     path: PathBuf,
     names: Vec<String>,
     no_save: Option<String>,
+    problem: Option<SettingsProblem>,
 }
 
 impl SettingsStore {
     /// Reads `settings.json`. A missing or damaged file starts empty. So does
     /// one that can't be read, but then nothing is saved over it.
     pub fn open(data_dir: &Path) -> SettingsStore {
-        let path = data_dir.join("settings.json");
+        SettingsStore::read(data_dir.join("settings.json"))
+    }
+
+    fn read(path: PathBuf) -> SettingsStore {
         let loaded = load::<File>(&path);
         SettingsStore {
             path,
             names: loaded.data.map(|f| f.always_leave_out).unwrap_or_default(),
             no_save: loaded.no_save,
+            problem: loaded.problem,
         }
+    }
+
+    /// Reads the file again if it couldn't be read or kept before. Call it
+    /// before using the names: whatever held the file may have let go of it.
+    pub fn refresh(&mut self) {
+        if self.no_save.is_some() {
+            *self = SettingsStore::read(self.path.clone());
+        }
+    }
+
+    /// Why the names are missing, until they are read or saved again.
+    pub fn problem(&self) -> Option<SettingsProblem> {
+        self.problem
     }
 
     pub fn names(&self) -> &[String] {
@@ -153,19 +177,23 @@ impl SettingsStore {
         SettingsView {
             always_leave_out: self.names.clone(),
             built_in: DEFAULT_EXCLUDES.iter().map(|s| s.to_string()).collect(),
+            problem: self.problem,
         }
     }
 
     pub fn add(&mut self, name: &str) -> Result<(), SettingsError> {
+        self.refresh();
         let name = check_name(name, &self.names)?;
         let mut names = self.names.clone();
         names.push(name);
         self.save(&names)?;
         self.names = names;
+        self.problem = None;
         Ok(())
     }
 
     pub fn remove(&mut self, name: &str) -> Result<(), SettingsError> {
+        self.refresh();
         let folded = name.trim().to_lowercase();
         let names: Vec<String> = self
             .names
@@ -178,6 +206,7 @@ impl SettingsStore {
         }
         self.save(&names)?;
         self.names = names;
+        self.problem = None;
         Ok(())
     }
 
@@ -287,12 +316,34 @@ mod tests {
         let before = std::fs::read(&file).unwrap();
         let held = hold(&file);
         let mut s = SettingsStore::open(dir.path());
-        drop(held);
         assert!(s.names().is_empty());
+        assert_eq!(s.problem(), Some(SettingsProblem::Unreadable));
+        assert_eq!(s.view().problem, Some(SettingsProblem::Unreadable));
         assert!(matches!(s.add("new"), Err(E::CouldNotSave { .. })));
+        drop(held);
         assert_eq!(std::fs::read(&file).unwrap(), before);
         assert!(!dir.path().join("settings.json.bad").exists());
         assert_eq!(SettingsStore::open(dir.path()).names(), ["keep"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_can_be_read_again_is_used_again() {
+        let dir = tempfile::tempdir().unwrap();
+        SettingsStore::open(dir.path()).add("keep").unwrap();
+        let held = hold(&dir.path().join("settings.json"));
+        let mut refreshed = SettingsStore::open(dir.path());
+        let mut added = SettingsStore::open(dir.path());
+        drop(held);
+        refreshed.refresh();
+        assert_eq!(
+            (refreshed.names(), refreshed.problem()),
+            (&["keep".to_string()][..], None)
+        );
+        // Adding reads it first too, so no name is lost.
+        added.add("new").unwrap();
+        assert_eq!(added.names(), ["keep", "new"]);
+        assert_eq!(added.problem(), None);
     }
 
     #[test]
@@ -317,7 +368,11 @@ mod tests {
         std::fs::write(&file, "{not json").unwrap();
         let mut s = SettingsStore::open(dir.path());
         assert!(s.names().is_empty() && !file.exists());
+        // Reading again finds no file; the names are still lost.
+        s.refresh();
+        assert_eq!(s.problem(), Some(SettingsProblem::Damaged));
         s.add("new").unwrap();
+        assert_eq!(s.problem(), None);
         let bad = dir.path().join("settings.json.bad");
         assert_eq!(std::fs::read(&bad).unwrap(), b"{not json");
         assert_eq!(SettingsStore::open(dir.path()).names(), ["new"]);

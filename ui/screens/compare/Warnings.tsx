@@ -3,7 +3,7 @@ import type { CompareView } from "../../bindings/CompareView";
 import type { WarningView } from "../../bindings/WarningView";
 import { Button } from "../../components/controls";
 import { Icon } from "../../components/Icon";
-import { infoLines, warningText } from "../../lib/text";
+import { infoLines, settingsProblemText, warningText } from "../../lib/text";
 import { sideNames } from "../../state";
 
 /** The files list each warning's Review opens. */
@@ -23,7 +23,8 @@ export default function Warnings(p: {
   view: CompareView;
   onReview(categories: Category[], title: string): void;
 }) {
-  const { review, mode } = p.view;
+  const { review, mode, settingsProblem } = p.view;
+  const settings = settingsProblem && settingsProblemText(settingsProblem);
   const names = sideNames(p.view);
   const reviewButton = (categories: Category[], title: string) => (
     <Button variant="secondary" onClick={() => p.onReview(categories, title)}>
@@ -32,8 +33,18 @@ export default function Warnings(p: {
   );
   return (
     <>
-      {review.warnings.length > 0 && (
+      {(settings || review.warnings.length > 0) && (
         <div className="warn">
+          {settings && (
+            <div className="warn-entry">
+              <Icon name="warning" />
+              <p>
+                <b>{settings.strong}</b>
+                {settings.rest}
+                {settingsProblem === "unreadable" && " Compare again to retry."}
+              </p>
+            </div>
+          )}
           {review.warnings.map((w, i) => {
             const text = warningText(w, names, mode);
             const { categories, title } =

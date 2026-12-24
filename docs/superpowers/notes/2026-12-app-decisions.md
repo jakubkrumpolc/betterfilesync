@@ -2,10 +2,6 @@
 
 Decisions made while building the app (plan 2) where the plan was silent or wrong, and review findings left for later. Engine decisions are in `2026-12-engine-decisions.md`; checks that need real devices are in `2026-12-manual-pass.md`.
 
-## Open problem to fix next
-
-- **A folder removal that can't happen is offered after every compare.** In Mirror, a folder that exists only on the right and still holds something the sync won't touch (an unticked item, an "Always leave out" or built-in name such as `Thumbs.db` or `node_modules`, or a skipped item) is counted as "Will remove 1 empty folder", with Sync on. The run keeps the folder, ends with "Done. Nothing needed copying.", and the next compare says the same. No data is at risk. Fix: don't plan or count the removal of a folder that will keep something; the scan has to record that a folder holds excluded names.
-
 ## Rulings
 
 Each is listed with what it costs if wrong.
@@ -28,10 +24,14 @@ Each is listed with what it costs if wrong.
 - **P15.** "Keep both" is offered only when both sides hold a file. *Cost: none.*
 - **P16.** A sync that only skipped files ends with "Done. Nothing was copied."; "Show all" stops at 500 paths per group, and the log has the rest. *Cost: wording.*
 - **P17.** A Two-way sync that only removes files says so, instead of "Will copy 0 B". *Cost: wording.*
-- **P18.** Folder rows show a partly left-out state, and folder-only changes can be synced. This replaced an earlier ruling to leave row counts alone. *Cost: see the open problem above.*
+- **P18.** Folder rows show a partly left-out state, and folder-only changes can be synced. This replaced an earlier ruling to leave row counts alone. *Cost: none.*
 - **P19.** Only one copy of the app runs; a second launch brings up the first (`tauri-plugin-single-instance`). *Cost: one dependency.*
 - **P20.** Relative times: "N days ago" up to 6 days, "Last week" up to 13. *Cost: wording.*
 - **P21.** Save, find-next, caret-browsing and developer-tools keys and Ctrl+wheel are blocked too. *Cost: no F12 in development.*
+
+- **P30.** A folder that will still hold something (a left-out or skipped item, a file copied to the other side, or an always-left-out name) is neither planned nor counted for removal; the file list shows it as "Left alone". A folder that must make way for a file is still tried, so the problem is reported (R9a). *Cost: none.*
+- **P31.** A file that makes way for a folder counts as a removal, not as changed: in the totals, the warning, the large-removal check and the folder rows. *Cost: none.*
+- **P32.** If `settings.json` can't be read, it is tried again at every compare, and when Settings opens or changes. While the names are missing, or after a damaged file, the Compare screen and Settings say so; Sync stays available. After a damaged file this ends when a name is saved or FileSync restarts. *Cost: a sync can still be run without the names, after the warning.*
 
 **Build and code**
 - **P22.** The app installs into `%LOCALAPPDATA%\FileSync` by default, which is also the data folder. Uninstalling leaves the data. *Cost: files left behind.*
@@ -46,8 +46,6 @@ Each is listed with what it costs if wrong.
 ## Deferred
 
 **Behaviour**
-- A Mirror that puts a folder where a file was moves that file to the restore folder, but the removal warning doesn't count it.
-- If `settings.json` can't be read at startup, "Always leave out" names don't apply in that session, and nothing says so until a save fails.
 - A case-only folder rename reads "Will rename 1 folder." while its row is hidden or says "No changes".
 - A compare that fails on a share that has just woken can return to Start without a message.
 - A sync that only adds folders ends with "Done. Nothing needed copying."

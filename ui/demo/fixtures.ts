@@ -129,6 +129,7 @@ export const fixtureCompare: CompareView = {
     guards: [],
   },
   rows: fixtureRows,
+  settingsProblem: null,
 };
 
 export const fixtureRecent: RecentView[] = [
@@ -175,6 +176,7 @@ export const fixtureSettings: SettingsView = {
     ".DS_Store",
     "._*",
   ],
+  problem: null,
 };
 
 /** The mockup's sync, under way. */

@@ -15,8 +15,8 @@ use crate::progress::{self, PROGRESS_EVERY, TaskbarStatus, Throttle};
 use crate::settings::SettingsStore;
 use crate::views::{
     AppError, CompareOutcome, DeviceTile, FolderRowView, FolderStatus, ItemPage, ItemQueryView,
-    ProgressView, RecentView, ScanProgressView, SelectionResult, SettingsError, SettingsResult,
-    SettingsView, SyncOutcome, UnreachableReason, WindowLook, display_path,
+    ProgressView, RecentView, ScanProgressView, SelectionResult, SettingsError, SettingsProblem,
+    SettingsResult, SettingsView, SyncOutcome, UnreachableReason, WindowLook, display_path,
 };
 use filesync_engine::excludes::DEFAULT_EXCLUDES;
 use filesync_engine::platform::WAKE_TIMEOUT;
@@ -344,15 +344,20 @@ pub async fn recent_remove(app: AppHandle, id: String) -> Vec<RecentView> {
 
 #[tauri::command]
 pub async fn settings_get(app: AppHandle) -> SettingsView {
-    blocking(core_of(&app), |core| lock(&core.settings).view())
-        .await
-        .unwrap_or_else(|detail| {
-            log_failure("settings_get", &detail);
-            SettingsView {
-                always_leave_out: Vec::new(),
-                built_in: DEFAULT_EXCLUDES.iter().map(|s| s.to_string()).collect(),
-            }
-        })
+    blocking(core_of(&app), |core| {
+        let mut settings = lock(&core.settings);
+        settings.refresh();
+        settings.view()
+    })
+    .await
+    .unwrap_or_else(|detail| {
+        log_failure("settings_get", &detail);
+        SettingsView {
+            always_leave_out: Vec::new(),
+            built_in: DEFAULT_EXCLUDES.iter().map(|s| s.to_string()).collect(),
+            problem: Some(SettingsProblem::Unreadable),
+        }
+    })
 }
 
 #[tauri::command]

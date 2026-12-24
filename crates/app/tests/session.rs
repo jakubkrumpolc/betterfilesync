@@ -4,7 +4,7 @@
 use filesync_app::core::AppCore;
 use filesync_app::views::{
     ActionView, AppError, CompareOutcome, CompareView, ConflictView, FolderRowView, ItemPage,
-    ItemQueryView, NoteView,
+    ItemQueryView, NoteView, SettingsProblem,
 };
 use filesync_engine::fs::RealFs;
 use filesync_engine::platform::{self, AwakeGuard, Device, Space};
@@ -442,4 +442,35 @@ fn settings_names_are_left_out() {
     assert!(view.rows.iter().all(|r| r.path != "node_modules"));
     assert_eq!(paths(&view.rows), ["a"]);
     assert_eq!(view.review.totals.new.files, 1);
+}
+
+/// Leave-out names that don't apply are never passed over in silence.
+#[cfg(windows)]
+#[test]
+fn a_compare_without_the_settings_names_says_so_until_they_are_back() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let env = Env::new();
+    make(&env.left, &["node_modules/x.js", "a/1.txt"]);
+    let file = env._tmp.path().join("data/settings.json");
+    let names = r#"{"version":1,"alwaysLeaveOut":["node_modules"]}"#;
+    std::fs::write(&file, names).unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&file)
+        .unwrap();
+    // FileSync starts while something else holds the file.
+    let core = AppCore::new(
+        env._tmp.path().join("data"),
+        platform::current(),
+        Arc::new(RealFs),
+    );
+    let env = Env { core, ..env };
+    let view = env.view(Mode::Mirror);
+    assert_eq!(view.settings_problem, Some(SettingsProblem::Unreadable));
+    assert_eq!(paths(&view.rows), ["a", "node_modules"]);
+    drop(held);
+    let view = env.view(Mode::Mirror);
+    assert_eq!(view.settings_problem, None);
+    assert_eq!(paths(&view.rows), ["a"]);
 }

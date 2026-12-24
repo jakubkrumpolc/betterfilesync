@@ -10,6 +10,7 @@ import type { ReportView } from "../bindings/ReportView";
 import type { ReviewView } from "../bindings/ReviewView";
 import type { RunStateView } from "../bindings/RunStateView";
 import type { SettingsError } from "../bindings/SettingsError";
+import type { SettingsProblem } from "../bindings/SettingsProblem";
 import type { Sides } from "../bindings/Sides";
 import type { SpaceView } from "../bindings/SpaceView";
 import type { WarningView } from "../bindings/WarningView";
@@ -266,6 +267,22 @@ export function rowDescription(row: FolderRowView, alwaysLeftOut: boolean): stri
   return parts.join(", ") || "No changes";
 }
 
+/** Why the "Always leave out" names are missing. */
+export function settingsProblemText(p: SettingsProblem): { strong: string; rest: string } {
+  switch (p) {
+    case "unreadable":
+      return {
+        strong: 'Your "Always leave out" names couldn\'t be read',
+        rest: ", so they aren't being left out. Another program may be using the settings file.",
+      };
+    case "damaged":
+      return {
+        strong: 'Your "Always leave out" list was damaged',
+        rest: " and is empty now. Add the names again in Settings.",
+      };
+  }
+}
+
 /** Why a name couldn't be added to the "Always leave out" list. */
 export function settingsErrorText(e: SettingsError): string {
   switch (e.type) {
@@ -304,6 +321,7 @@ export function actionLabel(row: ItemRowView, names: Sides<string>): string {
     case "copy":
       return `Copy to ${names[action.to]}`;
     case "replace":
+      if (category === "remove") return `Replace with a folder on ${names[action.on]}`;
       return `Replace on ${names[action.on]}`;
     case "remove":
       return `Remove from ${names[action.from]}`;

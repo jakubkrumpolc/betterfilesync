@@ -473,6 +473,11 @@ test.each([
   ["unreadable", item({ category: "skipped", note: { type: "blocked", reason: { type: "unreadable", detail: "x" } } }), "Skipped: can't be read"],
   ["same", item(), "Same"],
   ["anything else", item({ category: "leftAlone" }), "Left alone"],
+  [
+    "a file that makes way for a folder",
+    item({ category: "remove", kind: "dir", action: { type: "replace", on: "right" } }),
+    `Replace with a folder on ${sides.right}`,
+  ],
 ])("actionLabel: %s", (_, row, label) => {
   expect(actionLabel(row, sides)).toBe(label);
 });

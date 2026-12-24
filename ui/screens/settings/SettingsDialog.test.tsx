@@ -13,6 +13,7 @@ afterEach(() => vi.restoreAllMocks());
 const view = (...alwaysLeaveOut: string[]): SettingsView => ({
   alwaysLeaveOut,
   builtIn: fixtureSettings.builtIn,
+  problem: null,
 });
 const saved = (...names: string[]) => ({ type: "saved" as const, settings: view(...names) });
 
@@ -35,6 +36,19 @@ function deferred<T>() {
   const promise = new Promise<T>((r) => (resolve = r));
   return { promise, resolve };
 }
+
+test("says why the names are missing, until a name is saved", async () => {
+  const { user } = show({
+    settingsGet: vi.fn(async () => ({ ...view(), problem: "damaged" as const })),
+    settingsAdd: vi.fn(async () => saved("cache")),
+  });
+  await user.type(await input(), "cache");
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    'Your "Always leave out" list was damaged and is empty now.',
+  );
+  await user.click(screen.getByRole("button", { name: "Add" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
 
 test("lists names and removes one", async () => {
   const { api, user } = show({

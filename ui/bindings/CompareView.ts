@@ -2,7 +2,8 @@
 import type { FolderRowView } from "./FolderRowView";
 import type { Mode } from "./Mode";
 import type { ReviewView } from "./ReviewView";
+import type { SettingsProblem } from "./SettingsProblem";
 import type { SideView } from "./SideView";
 import type { Sides } from "./Sides";
 
-export type CompareView = { mode: Mode, sides: Sides<SideView>, review: ReviewView, rows: Array<FolderRowView>, };
+export type CompareView = { mode: Mode, sides: Sides<SideView>, review: ReviewView, rows: Array<FolderRowView>, settingsProblem: SettingsProblem | null, };

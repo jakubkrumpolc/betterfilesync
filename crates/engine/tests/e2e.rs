@@ -231,6 +231,61 @@ fn random_scenarios_keep_every_invariant() {
     }
 }
 
+/// Only folders that will be empty are offered for removal, and all of them.
+#[test]
+fn random_mirrors_remove_exactly_the_folders_they_offer() {
+    for seed in 0..40 {
+        let env = Env::new();
+        let mut rng = fastrand::Rng::with_seed(seed);
+        write_file(env.left(), "seed.txt", b"seed", T0);
+        let mut sel = Selection::default();
+        for i in 0..rng.usize(5..=25) {
+            let depth = rng.usize(1..=3);
+            let dir = (0..depth)
+                .map(|_| format!("d{}", rng.usize(0..3)))
+                .collect::<Vec<_>>()
+                .join("/");
+            let side = if rng.u8(0..5) == 0 {
+                env.left()
+            } else {
+                env.right()
+            };
+            match rng.u8(0..6) {
+                0 => write_file(side, &format!("{dir}/Thumbs.db"), b"t", T0),
+                1 | 2 => mkdir(side, &dir),
+                _ => write_file(side, &format!("{dir}/f{i}"), b"f", T0),
+            }
+            match rng.u8(0..12) {
+                0 => _ = sel.left_out.insert(key(&dir)),
+                1 => _ = sel.left_out.insert(key(&format!("{dir}/f{i}"))),
+                _ => {}
+            }
+        }
+        let c = env.compare(Mode::Mirror);
+        let (sum, _) = env.engine.check(&c, &sel);
+        let rep = env.sync(&c, &sel);
+        assert!(
+            rep.outcomes.iter().all(|o| *o == OpOutcome::Done),
+            "seed {seed}: {:?}",
+            rep.outcomes
+        );
+        assert_eq!(
+            (rep.counts.removed, rep.counts.removed_folders),
+            (sum.remove_files.right, sum.remove_folders.right),
+            "seed {seed}"
+        );
+        let c = env.compare(Mode::Mirror);
+        assert!(c.plan(&sel).ops.is_empty(), "seed {seed}");
+        // Whatever stays for its contents does have some.
+        for (k, item) in &c.comparison.items {
+            if item.action == Action::Remove(Side::Right) && !sel.is_left_out(k) {
+                let left = std::fs::read_dir(item.path.to_os(env.right())).unwrap();
+                assert!(left.count() > 0, "seed {seed}: {k:?} is empty");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_two_way_replace_whose_final_rename_failed_is_copied_next_time() {
     // Ruling R14. The old version moved into the restore folder, but the new
