@@ -9,6 +9,7 @@
 //! (or the progress callback) must be able to use the core meanwhile. The
 //! sync lives in the `sync` submodule.
 
+use crate::live::LiveRun;
 use crate::recent::RecentStore;
 use crate::session::Session;
 use crate::settings::SettingsStore;
@@ -78,6 +79,9 @@ pub struct AppCore {
     compare_cancel: Mutex<Arc<AtomicBool>>,
     /// The running sync's controls; `None` when no sync runs.
     running: Mutex<Option<sync::Running>>,
+    /// The running sync as the interface shows it, or the last one until the
+    /// next compare finishes.
+    live: Mutex<Arc<LiveRun>>,
 }
 
 impl AppCore {
@@ -89,6 +93,7 @@ impl AppCore {
             session: Mutex::new(None),
             compare_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             running: Mutex::new(None),
+            live: Mutex::default(),
         }
     }
 
@@ -178,6 +183,7 @@ impl AppCore {
             settings_problem,
         };
         *slot = Some(session);
+        *lock(&self.live) = Arc::default();
         Ok(CompareOutcome::Compared { view })
     }
 

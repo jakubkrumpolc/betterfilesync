@@ -4,4 +4,12 @@ import type { ProblemView } from "./ProblemView";
 import type { RunEndView } from "./RunEndView";
 import type { Side } from "./Side";
 
-export type ReportView = { end: RunEndView, counts: DoneCountsView, problems: Array<ProblemView>, bytesCopied: number, seconds: number, hasLog: boolean, restoreSides: Array<Side>, stateError: string | null, };
+export type ReportView = { end: RunEndView, counts: DoneCountsView, problems: Array<ProblemView>, bytesCopied: number, 
+/**
+ * From start to end.
+ */
+seconds: number, 
+/**
+ * The same without pauses and lost connections.
+ */
+activeSeconds: number, hasLog: boolean, restoreSides: Array<Side>, stateError: string | null, };

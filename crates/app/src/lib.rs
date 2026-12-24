@@ -2,6 +2,7 @@ pub mod commands;
 pub mod core;
 pub mod drives;
 pub mod folders;
+pub mod live;
 pub mod look;
 pub mod progress;
 pub mod recent;
@@ -115,6 +116,9 @@ pub fn run() {
             commands::resume_sync,
             commands::cancel_sync,
             commands::retry_sync_now,
+            commands::sync_folders,
+            commands::sync_log,
+            commands::sync_speed,
             commands::open_log,
             commands::open_restore_folder,
             commands::recent_list,

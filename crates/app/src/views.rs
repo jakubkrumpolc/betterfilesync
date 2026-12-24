@@ -383,9 +383,154 @@ pub struct ProgressView {
     pub state: RunStateView,
     pub bytes_done: u64,
     pub bytes_total: u64,
+    /// Bytes still to copy. What a skipped file did not write is left out.
+    pub bytes_left: u64,
     pub ops_done: u32,
     pub ops_total: u32,
-    pub current: Option<String>,
+    /// Copied and removed files; folders and renames are only in the ops.
+    pub files_done: u32,
+    pub files_total: u32,
+    pub problems: u32,
+    /// How long it has run, without pauses and lost connections.
+    pub seconds: f64,
+    /// What is being worked on now, by slot.
+    pub active: Vec<ActiveFileView>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum LogAction {
+    Copy,
+    Replace,
+    Remove,
+    RemoveFolder,
+    CreateFolder,
+    Rename,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ActiveFileView {
+    /// The place it keeps until it ends.
+    pub slot: u32,
+    pub path: String,
+    pub action: LogAction,
+    pub done: u64,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum LiveFolderState {
+    Waiting,
+    Running,
+    Done,
+    /// The run ended before everything in it was dealt with.
+    NotDone,
+}
+
+/// One folder of a sync, or the files directly in it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct LiveFolderView {
+    /// For loose files, the folder they are in; `""` is the top.
+    pub path: String,
+    /// Empty for loose files.
+    pub name: String,
+    /// 1 at the top.
+    pub level: u32,
+    pub loose_files: bool,
+    pub has_subfolders: bool,
+    pub open: bool,
+    pub files: u32,
+    pub files_done: u32,
+    pub bytes: u64,
+    pub bytes_done: u64,
+    pub problems: u32,
+    pub state: LiveFolderState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct LiveFolderPage {
+    pub rows: Vec<LiveFolderView>,
+    pub total: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum LogFilter {
+    All,
+    Problems,
+    NotDone,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct LogQuery {
+    pub search: String,
+    pub filter: LogFilter,
+    pub offset: u32,
+    pub limit: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum LogResult {
+    Done,
+    /// A folder that stays because it still holds something.
+    Kept,
+    Skipped {
+        kind: ProblemKind,
+        detail: String,
+    },
+    /// Stopped, never started, or held back by an earlier problem.
+    NotDone,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct LogRowView {
+    pub path: String,
+    pub action: LogAction,
+    /// The side it was done on.
+    pub to: Side,
+    /// Copies only.
+    pub size: Option<u64>,
+    pub result: LogResult,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct LogPage {
+    pub rows: Vec<LogRowView>,
+    pub total: u32,
+    /// In the whole log, whatever was asked for.
+    pub problems: u32,
+    pub not_done: u32,
+}
+
+/// The bytes copied in each stretch of `bucket_seconds`, pauses left out.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SpeedView {
+    pub bucket_seconds: u32,
+    pub bytes: Vec<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -430,7 +575,10 @@ pub struct ReportView {
     pub counts: DoneCountsView,
     pub problems: Vec<ProblemView>,
     pub bytes_copied: u64,
+    /// From start to end.
     pub seconds: f64,
+    /// The same without pauses and lost connections.
+    pub active_seconds: f64,
     pub has_log: bool,
     pub restore_sides: Vec<Side>,
     pub state_error: Option<String>,
@@ -771,7 +919,7 @@ pub fn item_row_view(row: &ItemRow, sel: &Selection) -> ItemRowView {
     }
 }
 
-pub fn report_view(r: &RunReport) -> ReportView {
+pub fn report_view(r: &RunReport, active_seconds: f64) -> ReportView {
     let end = match r.end {
         RunEnd::Completed => RunEndView::Completed,
         RunEnd::Cancelled => RunEndView::Cancelled,
@@ -803,6 +951,7 @@ pub fn report_view(r: &RunReport) -> ReportView {
             .collect(),
         bytes_copied: r.bytes_copied,
         seconds: millis as f64 / 1000.0,
+        active_seconds,
         has_log: r.log_path.is_some(),
         restore_sides,
         state_error: r.state_error.clone(),
@@ -942,11 +1091,11 @@ mod tests {
 
     #[test]
     fn report_lists_restore_sides_left_first() {
-        let v = report_view(&report((true, true), true));
+        let v = report_view(&report((true, true), true), 1.5);
         assert_eq!(v.restore_sides, vec![Side::Left, Side::Right]);
         assert!(v.has_log);
-        assert_eq!(v.seconds, 2.5);
-        let v = report_view(&report((false, true), false));
+        assert_eq!((v.seconds, v.active_seconds), (2.5, 1.5));
+        let v = report_view(&report((false, true), false), 1.5);
         assert_eq!(v.restore_sides, vec![Side::Right]);
         assert!(!v.has_log);
         assert_eq!(v.bytes_copied, 9);
@@ -956,7 +1105,7 @@ mod tests {
     fn negative_duration_is_zero() {
         let mut r = report((false, false), false);
         std::mem::swap(&mut r.started, &mut r.finished);
-        assert_eq!(report_view(&r).seconds, 0.0);
+        assert_eq!(report_view(&r, 0.0).seconds, 0.0);
     }
 
     #[test]

@@ -15,8 +15,9 @@ use crate::progress::{self, PROGRESS_EVERY, TaskbarStatus, Throttle};
 use crate::settings::SettingsStore;
 use crate::views::{
     AppError, CompareOutcome, DeviceTile, FolderRowView, FolderStatus, ItemPage, ItemQueryView,
-    ProgressView, RecentView, ScanProgressView, SelectionResult, SettingsError, SettingsProblem,
-    SettingsResult, SettingsView, SyncOutcome, UnreachableReason, WindowLook, display_path,
+    LiveFolderPage, LogPage, LogQuery, ProgressView, RecentView, ScanProgressView, SelectionResult,
+    SettingsError, SettingsProblem, SettingsResult, SettingsView, SpeedView, SyncOutcome,
+    UnreachableReason, WindowLook, display_path,
 };
 use filesync_engine::excludes::DEFAULT_EXCLUDES;
 use filesync_engine::platform::WAKE_TIMEOUT;
@@ -278,6 +279,37 @@ pub fn retry_sync_now(core: Core<'_>) {
     core.retry_sync_now();
 }
 
+/// A page of the folders the sync works in, with how far each is. `expanded`
+/// holds the paths of the open ones. For the running sync, or the last one.
+#[tauri::command]
+pub async fn sync_folders(
+    core: Core<'_>,
+    expanded: Vec<String>,
+    offset: u32,
+    limit: u32,
+) -> Result<LiveFolderPage, AppError> {
+    blocking(Arc::clone(&core), move |core| {
+        core.sync_folders(&expanded, offset, limit)
+    })
+    .await
+    .map_err(io)?
+}
+
+/// A page of the sync's log: what ended so far, oldest first.
+#[tauri::command]
+pub async fn sync_log(core: Core<'_>, query: LogQuery) -> Result<LogPage, AppError> {
+    blocking(Arc::clone(&core), move |core| core.sync_log(&query))
+        .await
+        .map_err(io)
+}
+
+#[tauri::command]
+pub async fn sync_speed(core: Core<'_>) -> Result<SpeedView, AppError> {
+    blocking(Arc::clone(&core), AppCore::sync_speed)
+        .await
+        .map_err(io)
+}
+
 /// Opens the last run's log. `NotApplicable` when it has none.
 #[tauri::command]
 pub async fn open_log(app: AppHandle, core: Core<'_>) -> Result<(), AppError> {
@@ -410,7 +442,12 @@ mod tests {
             bytes_total: 1_000,
             ops_done: 1,
             ops_total: 4,
-            current: None,
+            bytes_left: 750,
+            files_done: 1,
+            files_total: 4,
+            problems: 0,
+            seconds: 1.0,
+            active: Vec::new(),
         }
     }
 

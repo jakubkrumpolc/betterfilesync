@@ -1,11 +1,13 @@
-//! Sync progress for the interface. [`ProgressSink`] turns the engine's run
-//! events into [`ProgressView`]s: a state change is sent at once, and
+//! Sync progress for the interface. [`ProgressSink`] keeps a [`LiveRun`] up to
+//! date with the engine's run events and sends [`ProgressView`]s of it: a state change is sent at once, and
 //! progress alone at most every [`PROGRESS_EVERY`]. [`taskbar`] maps a view
 //! to the taskbar button.
 
-use crate::views::{ProgressView, RunStateView, rel_display};
-use filesync_engine::{Event, EventSink, RunEnd, Side};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use crate::live::{LiveRun, Run};
+use crate::views::{ProgressView, RunStateView};
+use filesync_engine::{Event, EventSink, Plan};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The shortest interval between two progress-only sends.
@@ -49,80 +51,6 @@ impl Throttle {
     }
 }
 
-/// What the sink knows about the run.
-struct Run {
-    view: ProgressView,
-    /// Between `Paused` and `Resumed`.
-    paused: bool,
-    /// Between `ConnectionLost` and `ConnectionBack`.
-    lost: Option<Side>,
-    /// How many views have been made to send; numbers them.
-    made: u64,
-}
-
-impl Run {
-    /// Applies `e` to the view. True when the state changed, which is sent
-    /// at once.
-    fn apply(&mut self, e: Event) -> bool {
-        let v = &mut self.view;
-        let state = match e {
-            Event::Started { ops, bytes_total } => {
-                v.ops_total = u32::try_from(ops).unwrap_or(u32::MAX);
-                v.bytes_total = bytes_total;
-                RunStateView::Running
-            }
-            Event::OpStarted { path, .. } => {
-                v.current = Some(rel_display(&path));
-                return false;
-            }
-            Event::Bytes { done } => {
-                v.bytes_done = done;
-                return false;
-            }
-            Event::OpFinished { .. } => {
-                v.ops_done = v.ops_done.saturating_add(1);
-                return false;
-            }
-            Event::ConnectionLost { side } => {
-                self.lost = Some(side);
-                RunStateView::Waiting { side }
-            }
-            Event::ConnectionBack { .. } => {
-                self.lost = None;
-                self.holding()
-            }
-            Event::Paused => {
-                self.paused = true;
-                RunStateView::Paused
-            }
-            Event::Resumed => {
-                self.paused = false;
-                self.holding()
-            }
-            Event::Finished { end } => {
-                if end == RunEnd::Completed {
-                    v.bytes_done = v.bytes_total;
-                    v.ops_done = v.ops_total;
-                }
-                RunStateView::Finished
-            }
-        };
-        self.view.state = state;
-        true
-    }
-
-    /// The state once a pause or a wait ends: `Running`, unless the other
-    /// one still holds. The user can pause while a connection is lost, and
-    /// the connection can come back during a pause.
-    fn holding(&self) -> RunStateView {
-        match (self.paused, self.lost) {
-            (true, _) => RunStateView::Paused,
-            (false, Some(side)) => RunStateView::Waiting { side },
-            (false, None) => RunStateView::Running,
-        }
-    }
-}
-
 /// An [`EventSink`] that sends [`ProgressView`]s to `emit`: a state change
 /// at once, progress alone at most every [`PROGRESS_EVERY`]. Events arrive
 /// from several copy workers at once. A view is made under a short lock and
@@ -130,7 +58,10 @@ impl Run {
 /// newer view is dropped, and the interface never goes back in time. `emit`
 /// must not send events to this sink.
 pub struct ProgressSink {
-    run: Mutex<Run>,
+    live: Arc<LiveRun>,
+    /// How many views have been made to send; numbers them. Counted while
+    /// `live` is locked, so the numbers follow the changes.
+    made: AtomicU64,
     throttle: Throttle,
     /// The number of the last view sent; held while `emit` runs.
     sent: Mutex<u64>,
@@ -139,30 +70,20 @@ pub struct ProgressSink {
 }
 
 impl ProgressSink {
-    pub fn new(emit: Box<dyn Fn(ProgressView) + Send + Sync>) -> ProgressSink {
-        ProgressSink::with_clock(emit, Box::new(Instant::now))
+    /// Keeps `live` up to date and sends views of it.
+    pub fn new(live: Arc<LiveRun>, emit: Box<dyn Fn(ProgressView) + Send + Sync>) -> ProgressSink {
+        ProgressSink::with_clock(live, emit, Box::new(Instant::now))
     }
 
     /// With `clock` in place of [`Instant::now`], for tests.
     pub fn with_clock(
+        live: Arc<LiveRun>,
         emit: Box<dyn Fn(ProgressView) + Send + Sync>,
         clock: Box<dyn Fn() -> Instant + Send + Sync>,
     ) -> ProgressSink {
-        let view = ProgressView {
-            state: RunStateView::Connecting,
-            bytes_done: 0,
-            bytes_total: 0,
-            ops_done: 0,
-            ops_total: 0,
-            current: None,
-        };
         ProgressSink {
-            run: Mutex::new(Run {
-                view,
-                paused: false,
-                lost: None,
-                made: 0,
-            }),
+            live,
+            made: AtomicU64::new(0),
             throttle: Throttle::new(PROGRESS_EVERY),
             sent: Mutex::new(0),
             emit,
@@ -172,27 +93,28 @@ impl ProgressSink {
 
     /// The state `Connecting`, sent at once: the sync waits for both folders.
     pub fn connecting(&self) {
-        self.update(|run| {
-            run.view.state = RunStateView::Connecting;
+        self.update(|run, _| {
+            run.connecting();
             true
         });
     }
 
     /// Applies `change`, which returns whether to send at once, and sends
     /// the view if so or if the throttle lets it through.
-    fn update(&self, change: impl FnOnce(&mut Run) -> bool) {
-        let now = (self.clock)();
+    fn update(&self, change: impl FnOnce(&mut Run, Instant) -> bool) {
         let made = {
-            let mut run = lock(&self.run);
-            let send = if change(&mut run) {
+            let mut run = self.live.lock();
+            // Read under the lock, so the run's time never goes back.
+            let now = (self.clock)();
+            let send = if change(&mut run, now) {
                 self.throttle.mark(now);
                 true
             } else {
                 self.throttle.ready(now)
             };
             send.then(|| {
-                run.made += 1;
-                (run.made, run.view.clone())
+                let number = self.made.fetch_add(1, Ordering::Relaxed) + 1;
+                (number, run.view(now))
             })
         };
         if let Some((number, view)) = made {
@@ -206,8 +128,12 @@ impl ProgressSink {
 }
 
 impl EventSink for ProgressSink {
+    fn planned(&self, plan: &Arc<Plan>) {
+        self.live.planned(plan);
+    }
+
     fn emit(&self, e: Event) {
-        self.update(|run| run.apply(e));
+        self.update(|run, now| run.apply(e, now));
     }
 }
 
@@ -250,8 +176,7 @@ fn percent(p: &ProgressView) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use filesync_engine::{OpOutcome, RelPath};
-    use std::sync::Arc;
+    use filesync_engine::{OpOutcome, RunEnd, Side};
 
     /// A sink on a manual clock that collects what it sends.
     struct Probe {
@@ -266,6 +191,7 @@ mod tests {
             let now = Arc::new(Mutex::new(Instant::now()));
             let (collect, clock) = (Arc::clone(&sent), Arc::clone(&now));
             let sink = ProgressSink::with_clock(
+                Arc::default(),
                 Box::new(move |v| collect.lock().unwrap().push(v)),
                 Box::new(move || *clock.lock().unwrap()),
             );
@@ -297,6 +223,14 @@ mod tests {
         Event::Started { ops, bytes_total }
     }
 
+    fn bytes(done: u64) -> Event {
+        Event::Bytes {
+            op: 0,
+            op_done: done,
+            done,
+        }
+    }
+
     fn op_finished(op: usize) -> Event {
         Event::OpFinished {
             op,
@@ -309,7 +243,7 @@ mod tests {
     fn half_done() -> Probe {
         let p = Probe::new();
         p.send(started(4, 1_000));
-        p.send(Event::Bytes { done: 500 });
+        p.send(bytes(500));
         p.send(op_finished(0));
         p.send(op_finished(1));
         p
@@ -363,12 +297,12 @@ mod tests {
         let p = Probe::new();
         p.send(started(1, 1_000_000));
         for done in 1..=1_000 {
-            p.send(Event::Bytes { done });
+            p.send(bytes(done));
         }
         assert_eq!(p.sent().len(), 1);
         assert_eq!(p.last().bytes_done, 0);
         p.advance(PROGRESS_EVERY);
-        p.send(Event::Bytes { done: 1_001 });
+        p.send(bytes(1_001));
         assert_eq!(p.sent().len(), 2);
         assert_eq!(p.last().bytes_done, 1_001);
         assert_eq!(p.last().state, RunStateView::Running);
@@ -382,10 +316,10 @@ mod tests {
         p.send(Event::Paused);
         // A full interval after Started, but only half of one after Paused.
         p.advance(PROGRESS_EVERY / 2);
-        p.send(Event::Bytes { done: 10 });
+        p.send(bytes(10));
         assert_eq!(p.sent().len(), 2);
         p.advance(PROGRESS_EVERY / 2);
-        p.send(Event::Bytes { done: 20 });
+        p.send(bytes(20));
         assert_eq!(p.sent().len(), 3);
         assert_eq!(p.last().bytes_done, 20);
         assert_eq!(p.last().state, RunStateView::Paused);
@@ -413,19 +347,6 @@ mod tests {
             assert_eq!((last.bytes_done, last.bytes_total), (500, 1_000));
             assert_eq!((last.ops_done, last.ops_total), (2, 4));
         }
-    }
-
-    #[test]
-    fn op_started_sets_current_with_backslashes() {
-        let p = Probe::new();
-        p.send(started(1, 10));
-        p.advance(PROGRESS_EVERY);
-        p.send(Event::OpStarted {
-            op: 0,
-            path: RelPath::new("docs/a.txt"),
-        });
-        assert_eq!(p.sent().len(), 2);
-        assert_eq!(p.last().current.as_deref(), Some(r"docs\a.txt"));
     }
 
     #[test]
@@ -461,7 +382,12 @@ mod tests {
             bytes_total: 1_000,
             ops_done: 3,
             ops_total: 4,
-            current: None,
+            bytes_left: 750,
+            files_done: 3,
+            files_total: 4,
+            problems: 0,
+            seconds: 1.0,
+            active: Vec::new(),
         }
     }
 

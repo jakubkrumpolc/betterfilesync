@@ -3,8 +3,8 @@
 
 use filesync_app::core::AppCore;
 use filesync_app::views::{
-    AppError, CompareOutcome, GuardView, ProgressView, ReportView, RunEndView, RunStateView,
-    SyncOutcome,
+    AppError, CompareOutcome, GuardView, LiveFolderState, LogFilter, LogPage, LogQuery,
+    ProgressView, ReportView, RunEndView, RunStateView, SyncOutcome,
 };
 use filesync_engine::{Mode, Side};
 use std::panic::{self, AssertUnwindSafe};
@@ -250,6 +250,97 @@ fn cancel_while_connecting_is_cancelled_before_start() {
     assert!(!env.right.join("a.txt").exists());
     assert_eq!(env.core.log_path(), None);
     assert!(!env.core.is_syncing());
+}
+
+fn log_of(core: &AppCore, filter: LogFilter) -> LogPage {
+    core.sync_log(&LogQuery {
+        search: String::new(),
+        filter,
+        offset: 0,
+        limit: 1_000,
+    })
+}
+
+#[test]
+fn folders_and_log_are_there_during_and_after_a_sync() {
+    let env = Env::new();
+    for i in 0..20 {
+        write(&env.left, &format!("docs/{i:02}.txt"), b"12345");
+    }
+    write(&env.left, "top.txt", b"1");
+    env.compare(Mode::Mirror);
+    let core = Arc::clone(&env.core);
+    let during = Arc::new(Mutex::new(None));
+    let record = Arc::clone(&during);
+    // The interface asks while progress is being sent.
+    let out = env
+        .core
+        .sync(
+            false,
+            once_at(RunStateView::Running, move || {
+                let folders = core.sync_folders(&[], 0, 10).unwrap();
+                *record.lock().unwrap() = Some((folders, log_of(&core, LogFilter::All)));
+                core.sync_speed();
+            }),
+        )
+        .unwrap();
+    let report = done(out);
+    assert!(report.active_seconds <= report.seconds + 0.1);
+    let (folders, log) = during.lock().unwrap().take().unwrap();
+    assert_eq!((folders.total, folders.rows[0].files), (2, 20));
+    assert_eq!(log.total, 0);
+
+    let folders = env.core.sync_folders(&[], 0, 10).unwrap();
+    let docs = &folders.rows[0];
+    assert_eq!((docs.name.as_str(), docs.files_done), ("docs", 20));
+    assert_eq!((docs.bytes, docs.bytes_done), (100, 100));
+    assert!(
+        folders
+            .rows
+            .iter()
+            .all(|r| r.state == LiveFolderState::Done)
+    );
+    // The files and the new folder.
+    assert_eq!(log_of(&env.core, LogFilter::All).total, 22);
+    assert_eq!(
+        env.core.sync_folders(&["../x".into()], 0, 10).err(),
+        Some(AppError::BadPath {
+            path: "../x".into()
+        })
+    );
+}
+
+#[test]
+fn the_log_agrees_with_the_report_after_a_cancel() {
+    let env = Env::new();
+    for i in 0..200 {
+        write(&env.left, &format!("f{i:03}.txt"), b"x");
+    }
+    env.compare(Mode::Mirror);
+    let core = Arc::clone(&env.core);
+    let report = done(
+        env.core
+            .sync(
+                false,
+                once_at(RunStateView::Running, move || core.cancel_sync()),
+            )
+            .unwrap(),
+    );
+    let all = log_of(&env.core, LogFilter::All);
+    assert_eq!(all.total, 200);
+    assert_eq!(u64::from(all.not_done), 200 - report.counts.copied);
+}
+
+#[test]
+fn a_new_compare_forgets_the_last_run() {
+    let env = Env::new();
+    write(&env.left, "a.txt", b"a");
+    env.compare(Mode::Mirror);
+    done(env.sync(false).0);
+    assert_eq!(log_of(&env.core, LogFilter::All).total, 1);
+    env.compare(Mode::Mirror);
+    assert_eq!(log_of(&env.core, LogFilter::All).total, 0);
+    assert_eq!(env.core.sync_folders(&[], 0, 10).unwrap().total, 0);
 }
 
 #[test]

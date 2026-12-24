@@ -1,15 +1,20 @@
 //! `AppCore::sync`, the controls of a running sync, and the paths of the
 //! last run's report.
 
-use super::{AppCore, lock};
+use super::{AppCore, QUERY_LIMIT_MAX, checked_rel, lock};
+use crate::live::LiveRun;
 use crate::progress::ProgressSink;
-use crate::views::{AppError, ProgressView, SyncOutcome, guard_view, report_view};
+use crate::views::{
+    AppError, LiveFolderPage, LogPage, LogQuery, ProgressView, SpeedView, SyncOutcome, guard_view,
+    report_view,
+};
 use filesync_engine::{
     CompareError, Control, ExecOptions, PerSide, Side, SyncError, wait_until_reachable,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 /// The running sync's controls, shared between `AppCore::running` and the
 /// sync itself.
@@ -64,7 +69,9 @@ impl AppCore {
             (Arc::clone(&session.compared), session.selection.clone())
         };
         let _end = EndSync(self);
-        let sink = ProgressSink::new(progress);
+        let live = Arc::new(LiveRun::default());
+        *lock(&self.live) = Arc::clone(&live);
+        let sink = ProgressSink::new(Arc::clone(&live), progress);
         sink.connecting();
         let sides = &compared.sides;
         let paths = PerSide::new(sides.left.path.clone(), sides.right.path.clone());
@@ -99,7 +106,7 @@ impl AppCore {
         }
         Ok(match result {
             Ok(report) => {
-                let view = report_view(&report);
+                let view = report_view(&report, live.seconds(Instant::now()));
                 // `compare` does not replace a syncing session, so this is
                 // still the one synced.
                 if let Some(session) = lock(&self.session).as_mut() {
@@ -146,6 +153,39 @@ impl AppCore {
     /// Checks a lost connection again now instead of at the next retry.
     pub fn retry_sync_now(&self) {
         self.with_running(|r| r.control.retry_now());
+    }
+
+    /// The rows `offset..offset + limit` of the sync's folders, with those in
+    /// `expanded` (rows' paths) opened. At most [`QUERY_LIMIT_MAX`].
+    pub fn sync_folders(
+        &self,
+        expanded: &[String],
+        offset: u32,
+        limit: u32,
+    ) -> Result<LiveFolderPage, AppError> {
+        let open = expanded
+            .iter()
+            .map(|p| checked_rel(p))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(self
+            .live()
+            .folders(&open, offset, limit.min(QUERY_LIMIT_MAX)))
+    }
+
+    /// A page of the sync's log, at most [`QUERY_LIMIT_MAX`] rows.
+    pub fn sync_log(&self, query: &LogQuery) -> LogPage {
+        self.live().log(&LogQuery {
+            limit: query.limit.min(QUERY_LIMIT_MAX),
+            ..query.clone()
+        })
+    }
+
+    pub fn sync_speed(&self) -> SpeedView {
+        self.live().speed(Instant::now())
+    }
+
+    fn live(&self) -> Arc<LiveRun> {
+        Arc::clone(&lock(&self.live))
     }
 
     pub fn is_syncing(&self) -> bool {
