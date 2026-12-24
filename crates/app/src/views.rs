@@ -477,7 +477,8 @@ pub enum LogFilter {
 pub struct LogQuery {
     pub search: String,
     pub filter: LogFilter,
-    pub offset: u32,
+    /// None for the newest rows: the last `limit` ones.
+    pub offset: Option<u32>,
     pub limit: u32,
 }
 
@@ -517,6 +518,8 @@ pub struct LogRowView {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct LogPage {
+    /// Where the first of `rows` is in the list.
+    pub offset: u32,
     pub rows: Vec<LogRowView>,
     pub total: u32,
     /// In the whole log, whatever was asked for.

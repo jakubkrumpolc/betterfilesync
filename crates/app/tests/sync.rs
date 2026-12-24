@@ -256,7 +256,7 @@ fn log_of(core: &AppCore, filter: LogFilter) -> LogPage {
     core.sync_log(&LogQuery {
         search: String::new(),
         filter,
-        offset: 0,
+        offset: Some(0),
         limit: 1_000,
     })
 }

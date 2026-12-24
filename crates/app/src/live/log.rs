@@ -34,13 +34,12 @@ fn matches(op: &Op, needle: &str) -> bool {
 }
 
 impl LiveRun {
-    /// The rows `offset..offset + limit` of the entries `q` asks for.
+    /// A page of the entries `q` asks for.
     pub fn log(&self, q: &LogQuery) -> LogPage {
-        let (offset, limit) = (q.offset as usize, q.limit as usize);
         let needle = fold(&q.search);
         if needle.is_empty() && q.filter == LogFilter::All {
             let run = self.lock();
-            return run.log_page(&run.ended, offset, limit);
+            return run.log_page(&run.ended, q);
         }
         let mut hits = lock(&self.hits);
         if hits.search != needle || hits.filter != Some(q.filter) {
@@ -64,7 +63,7 @@ impl LiveRun {
             let found = search(&plan, &hits.search, new);
             hits.ops.extend(found);
         }
-        self.lock().log_page(&hits.ops, offset, limit)
+        self.lock().log_page(&hits.ops, q)
     }
 }
 
@@ -86,7 +85,11 @@ fn fold(search: &str) -> String {
 }
 
 impl Run {
-    fn log_page(&self, ops: &[u32], offset: usize, limit: usize) -> LogPage {
+    fn log_page(&self, ops: &[u32], q: &LogQuery) -> LogPage {
+        let limit = q.limit as usize;
+        let offset = q
+            .offset
+            .map_or(ops.len().saturating_sub(limit), |n| n as usize);
         let rows = match &self.plan {
             None => Vec::new(),
             Some(plan) => ops
@@ -106,6 +109,7 @@ impl Run {
                 .collect(),
         };
         LogPage {
+            offset: count(offset),
             rows,
             total: count(ops.len()),
             problems: self.problems,

@@ -86,7 +86,7 @@ fn a_million_files_can_be_watched() {
     let search = |search: &str, filter| LogQuery {
         search: search.into(),
         filter,
-        offset: 100_000,
+        offset: Some(100_000),
         limit: 500,
     };
     let open: Vec<RelPath> = (0..40)

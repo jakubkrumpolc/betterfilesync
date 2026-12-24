@@ -123,7 +123,7 @@ impl Probe {
         self.live.log(&LogQuery {
             search: search.into(),
             filter,
-            offset: 0,
+            offset: Some(0),
             limit: 100,
         })
     }
@@ -350,10 +350,33 @@ fn the_log_can_be_searched_and_filtered_while_it_grows() {
     let page = p.live.log(&LogQuery {
         search: "docs".into(),
         filter: LogFilter::All,
-        offset: 1,
+        offset: Some(1),
         limit: 5,
     });
     assert_eq!((page.total, paths(&page.rows)), (2, vec![r"docs\b.txt"]));
+}
+
+#[test]
+fn the_newest_log_rows_can_be_asked_for() {
+    let mut p = Probe::new(tree_plan());
+    for op in 0..4 {
+        p.start(op);
+        p.end(op, OpOutcome::Done);
+    }
+    let all = p.log("", LogFilter::All);
+    let newest = |limit| {
+        p.live.log(&LogQuery {
+            search: String::new(),
+            filter: LogFilter::All,
+            offset: None,
+            limit,
+        })
+    };
+    let page = newest(2);
+    assert_eq!(page.offset, all.total - 2);
+    assert_eq!(page.rows, all.rows[all.rows.len() - 2..]);
+    let page = newest(100);
+    assert_eq!((page.offset, page.rows), (0, all.rows));
 }
 
 #[test]
@@ -510,7 +533,7 @@ fn before_a_plan_there_is_nothing_to_show() {
     let q = LogQuery {
         search: "x".into(),
         filter: LogFilter::Problems,
-        offset: 0,
+        offset: Some(0),
         limit: 10,
     };
     assert_eq!(live.log(&q).total, 0);
