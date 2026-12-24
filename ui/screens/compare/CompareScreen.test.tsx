@@ -59,6 +59,17 @@ test("renders mockup totals", async () => {
   expect(screen.getByText("Will copy 18.3 GB to HOMENAS, which has 2.1 TB free.")).toBeInTheDocument();
 });
 
+test("the size to copy leads the screen", async () => {
+  await show(makeFakeApi());
+  expect(screen.getByRole("heading", { name: "18.3 GB to copy" })).toBeVisible();
+  expect(screen.getByText("1,185 files to HOMENAS")).toBeVisible();
+});
+
+test("the size is gone once it no longer holds", async () => {
+  await show(makeFakeApi(), { ...compared(), outOfDate: true });
+  expect(screen.queryByText("18.3 GB to copy")).toBeNull();
+});
+
 test("two-way shows five tiles with across labels", async () => {
   const totals = compared().compare!.review.totals;
   await show(makeFakeApi(), compared({ totals: { ...totals, conflicts: 2 } }, "twoWay"));

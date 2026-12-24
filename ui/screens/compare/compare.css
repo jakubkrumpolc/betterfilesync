@@ -92,6 +92,47 @@
   border-radius: var(--r-control);
 }
 
+.overview {
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: var(--r-card);
+}
+.tsize {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 24px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--divider);
+}
+.tsize h2 {
+  font-family: var(--font-display);
+  font-size: 32px;
+  line-height: 40px;
+  font-weight: 600;
+}
+.tsize ul {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tsize li {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.tsize-room {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-3);
+}
+
 .totals {
   display: grid;
   grid-auto-columns: minmax(0, 1fr);
@@ -99,9 +140,6 @@
   margin: 0;
   padding: 0;
   list-style: none;
-  background: var(--card);
-  border: 1px solid var(--card-border);
-  border-radius: var(--r-card);
 }
 .totals li {
   display: flex;
@@ -122,6 +160,12 @@
   font-size: 12px;
   line-height: 16px;
   color: var(--text-3);
+}
+.total-size {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  color: var(--text-2);
 }
 .dot {
   display: grid;

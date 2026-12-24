@@ -12,6 +12,7 @@ import type { ReviewView } from "../bindings/ReviewView";
 import type { RunStateView } from "../bindings/RunStateView";
 import type { SettingsError } from "../bindings/SettingsError";
 import type { SettingsProblem } from "../bindings/SettingsProblem";
+import type { Side } from "../bindings/Side";
 import type { Sides } from "../bindings/Sides";
 import type { SpaceView } from "../bindings/SpaceView";
 import type { WarningView } from "../bindings/WarningView";
@@ -106,6 +107,42 @@ export function totalsLabels(mode: Mode) {
     remove: "Files to remove",
     same: "Already the same",
     conflicts: across ? "Conflicts to choose" : null,
+  };
+}
+
+/**
+ * How much a sync will copy, and the room there is for it on each side that
+ * gets files. Replaced and removed files stay in the restore folder, so they
+ * free no space.
+ */
+export function transferSize(view: CompareView): {
+  heading: string;
+  lines: { text: string; room: string | null }[];
+} {
+  const { writeBytes, writeFiles, freeBytes } = view.review;
+  const names = sideNames(view);
+  const to = (["left", "right"] as const).filter((side) => writeFiles[side] > 0);
+  if (to.length === 0) return { heading: "Nothing to copy", lines: [] };
+
+  const room = (side: Side): string | null => {
+    const free = freeBytes[side];
+    if (free === null) return null;
+    const now = fmtBytes(free);
+    if (free < writeBytes[side]) return `only ${now} free`;
+    const after = fmtBytes(free - writeBytes[side]);
+    // With files going both ways, both folders may be on the same drive.
+    return to.length > 1 || after === now ? `${now} free` : `${now} free, about ${after} after`;
+  };
+  return {
+    heading: `${fmtBytes(writeBytes.left + writeBytes.right)} to copy`,
+    lines: to.map((side) => {
+      const count = files(writeFiles[side]);
+      const text =
+        to.length > 1
+          ? `${fmtBytes(writeBytes[side])} to ${names[side]}, ${count}`
+          : `${count} to ${names[side]}`;
+      return { text, room: room(side) };
+    }),
   };
 }
 

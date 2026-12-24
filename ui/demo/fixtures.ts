@@ -100,7 +100,7 @@ export const fixtureCompare: CompareView = {
   },
   review: {
     totals: {
-      new: { files: 1148, bytes: 31.2 * GB },
+      new: { files: 1148, bytes: 17.9 * GB },
       changed: { files: 37, bytes: 410 * MB },
       remove: { files: 6, bytes: 85 * MB },
       same: { files: 8912, bytes: 96 * GB },

@@ -26,6 +26,7 @@ import {
   settingsErrorText,
   syncHeading,
   totalsLabels,
+  transferSize,
   warningText,
 } from "./text";
 
@@ -329,6 +330,48 @@ test("bottomBarText: several small things in one sentence", () => {
   ).toBe(
     "Will copy 1 file to HOMENAS, add 1 folder, rename 1 file and remove 3 files and 1 empty folder from HOMENAS.",
   );
+});
+
+const size = (review: Partial<ReviewView> = {}, mode: Mode = "mirror") =>
+  transferSize({ ...fixtureCompare, mode, review: { ...fixtureCompare.review, ...review } });
+
+test("transferSize: the size, the files, and the room before and after", () => {
+  expect(size({ freeBytes: { left: null, right: 100e9 } })).toEqual({
+    heading: "18.3 GB to copy",
+    lines: [{ text: "1,185 files to HOMENAS", room: "100 GB free, about 81.7 GB after" }],
+  });
+  // The copy is too small to show in the free space.
+  expect(size().lines[0].room).toBe("2.1 TB free");
+});
+
+test("transferSize: free space unknown, or not enough", () => {
+  expect(size({ freeBytes: { left: null, right: null } }).lines[0].room).toBeNull();
+  expect(size({ freeBytes: { left: null, right: 5e9 } }).lines[0].room).toBe("only 5 GB free");
+});
+
+test("transferSize: two-way adds both ways up and gives each its own line", () => {
+  const both = {
+    writeBytes: { left: 2e9, right: 18e9 },
+    writeFiles: { left: 1, right: 1185 },
+    freeBytes: { left: 412e9, right: 100e9 },
+  };
+  // No "after": both folders may be on one drive.
+  expect(size(both, "twoWay")).toEqual({
+    heading: "20 GB to copy",
+    lines: [
+      { text: "2 GB to Samsung T7, 1 file", room: "412 GB free" },
+      { text: "18 GB to HOMENAS, 1,185 files", room: "100 GB free" },
+    ],
+  });
+});
+
+test("transferSize: nothing to copy, and only empty files", () => {
+  const none = { writeBytes: { left: 0, right: 0 }, writeFiles: { left: 0, right: 0 } };
+  expect(size(none)).toEqual({ heading: "Nothing to copy", lines: [] });
+  expect(size({ ...none, writeFiles: { left: 0, right: 3 } })).toEqual({
+    heading: "0 B to copy",
+    lines: [{ text: "3 files to HOMENAS", room: "2.1 TB free" }],
+  });
 });
 
 test("bottomBarText: Compare again comes first when the numbers are out of date", () => {

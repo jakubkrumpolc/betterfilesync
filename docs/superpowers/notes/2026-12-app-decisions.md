@@ -83,3 +83,10 @@ Each is listed with what it costs if wrong.
 - Live progress: the performance test asks at 500,000 finished files, not at 1,000,000, and has no search without a match; no test of the live log uses a full disk or checks that its paths are unique.
 - Thin tests: view conversions, folder error branches, left-out seeds from Recent, `set_resolution` outside Two-way, progress ordering across threads, one test that would hang instead of fail, one empty assertion, close-request and event names, Segmented and Menu keys, time boundaries, UNC edge cases, the focus guard on Start, closing after a failed close or after Cancel, a rejected settings removal.
 - Tidy-up: the duplicate "same folder" check and `let lost` in `exec.rs`; dependency order and a test closure in the engine; `directories` in `package.json`; the join match in `start_sync`; the Recent lock held while locating drives; the lock-order note in `core.rs`; an old comment in `state.ts`; the unused Checkbox guard; Menu's Home/End, ArrowUp and keys; Dialog's first focus; duplicate demo fixtures; the drop event cast and comment; a late theme reply; `busy` in BottomBar; repeated button-row styles.
+
+## Clearer sizes before a transfer (2026-12-24, owner's request)
+
+- The compare screen leads with the size to copy, then the files and the free space on the side that gets them. Each totals tile shows its size too.
+- "About X after" leaves out what is replaced or removed, because that stays in the restore folder on the same drive. It is not shown when files go both ways, as both folders may share a drive.
+- After a sync that broke off, the big size is hidden until the next compare, because it no longer holds.
+- The settings icon is a toothed gear. The old one, a circle with loose rays, read as a light/dark theme switch.

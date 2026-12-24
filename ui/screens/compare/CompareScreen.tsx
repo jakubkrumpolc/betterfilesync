@@ -12,6 +12,7 @@ import FolderTree from "./FolderTree";
 import "./compare.css";
 import RemovalDialog from "./RemovalDialog";
 import Totals from "./Totals";
+import TransferSize from "./TransferSize";
 import Warnings from "./Warnings";
 
 export default function CompareScreen(p: {
@@ -59,7 +60,11 @@ export default function CompareScreen(p: {
         {state.banner !== null && (
           <Banner text={state.banner} onClose={() => dispatch({ type: "setBanner", text: null })} />
         )}
-        <Totals mode={view.mode} totals={view.review.totals} />
+        <section className="overview" aria-label="What will be transferred">
+          {/* After a sync that broke off, the size left is not known. */}
+          {!state.outOfDate && <TransferSize view={view} />}
+          <Totals mode={view.mode} totals={view.review.totals} />
+        </section>
         <Warnings
           view={view}
           onReview={(categories, title) =>
