@@ -268,7 +268,8 @@ impl Engine {
         }
         // Not being able to keep the computer awake is no reason not to sync.
         let awake = self.platform.keep_awake().ok();
-        let plan = c.plan(sel);
+        let plan = Arc::new(c.plan(sel));
+        sink.planned(&plan);
         let roots = PerSide::new(c.sides.left.path.clone(), c.sides.right.path.clone());
         let started = Local::now();
         let bins = PerSide::new(

@@ -63,6 +63,16 @@ impl OpKind {
         }
     }
 
+    /// The path the op works on; for a rename, the old name.
+    pub fn path(&self) -> &RelPath {
+        match self {
+            OpKind::Rename { from, .. } => from,
+            OpKind::Remove { path, .. }
+            | OpKind::CreateDir { path, .. }
+            | OpKind::Copy { path, .. } => path,
+        }
+    }
+
     fn phase(&self) -> u8 {
         match self {
             OpKind::Rename { .. } => 0,

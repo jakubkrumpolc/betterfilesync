@@ -3,6 +3,7 @@ mod support;
 use filesync_engine::exec::{Control, Event, ExecOptions, NullSink, OpOutcome, RunEnd};
 use filesync_engine::fs::{ProblemKind, RealFs};
 use filesync_engine::model::{Mode, Side};
+use filesync_engine::plan::OpKind;
 use filesync_engine::selection::{Resolution, Selection};
 use std::collections::BTreeSet;
 use std::io;
@@ -57,7 +58,7 @@ fn byte_counts(rec: &Recorder) -> Vec<u64> {
     rec.events()
         .iter()
         .filter_map(|e| match e {
-            Event::Bytes { done } => Some(*done),
+            Event::Bytes { done, .. } => Some(*done),
             _ => None,
         })
         .collect()
@@ -276,7 +277,7 @@ fn byte_events_add_up_to_the_plan_total() {
         .events()
         .iter()
         .filter_map(|e| match e {
-            Event::Bytes { done } => Some(*done),
+            Event::Bytes { done, .. } => Some(*done),
             _ => None,
         })
         .collect();
@@ -381,6 +382,57 @@ fn bytes_never_go_back_or_past_the_total_when_copies_are_retried() {
         // once the connection is back.
         assert!(tmp_files(r.path()).is_empty());
     }
+}
+#[test]
+fn bytes_name_their_op() {
+    // The second case drops the connection halfway through the first copy.
+    for drop_at in [usize::MAX, 2] {
+        let (l, r) = twenty_files();
+        let (_, plan) = plan_for(
+            l.path(),
+            r.path(),
+            Mode::Mirror,
+            &Selection::default(),
+            None,
+        );
+        let fs = Arc::new(FaultyFs::new(drop_at, Fault::Drop));
+        let fs2 = fs.clone();
+        let rec = reconnecting(move || fs2.reconnect());
+        exec(
+            l.path(),
+            r.path(),
+            &plan,
+            &*fs,
+            &opts(4),
+            &Control::default(),
+            &rec,
+        );
+        let mut per_op = vec![0; plan.ops.len()];
+        for e in rec.events() {
+            if let Event::Bytes { op, op_done, done } = e {
+                assert!(op_done > per_op[op], "op {op}: {op_done}");
+                per_op[op] = op_done;
+                assert_eq!(per_op.iter().sum::<u64>(), done);
+            }
+        }
+        for op in &plan.ops {
+            let OpKind::Copy { expect, .. } = &op.kind else {
+                panic!("only copies are planned");
+            };
+            assert_eq!(per_op[op.id], expect.size);
+        }
+    }
+}
+#[test]
+fn only_a_folder_kept_for_its_own_sake_is_no_problem() {
+    let skipped = |kind| OpOutcome::Skipped {
+        kind,
+        detail: "why".into(),
+    };
+    assert!(skipped(ProblemKind::InUse).is_problem());
+    assert!(!skipped(ProblemKind::NotEmpty).is_problem());
+    assert!(!OpOutcome::Done.is_problem());
+    assert!(!OpOutcome::NotRun.is_problem());
 }
 #[test]
 fn retry_now_checks_the_connection_at_once() {

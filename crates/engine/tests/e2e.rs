@@ -4,9 +4,9 @@ use chrono::TimeDelta;
 use filesync_engine::platform::{self, AwakeGuard, Device, FolderRef, Location, Platform, Space};
 use filesync_engine::restore::run_folder_name;
 use filesync_engine::{
-    Action, CompareError, CompareRequest, Compared, Control, Engine, Event, ExecOptions, Guard,
-    Mode, Note, NullSink, OpOutcome, PerSide, RelPath, Resolution, RunEnd, ScanProgress, Selection,
-    Side, SyncError, Way, wait_until_reachable,
+    Action, CompareError, CompareRequest, Compared, Control, Engine, Event, EventSink, ExecOptions,
+    Guard, Mode, Note, NullSink, OpOutcome, PerSide, Plan, RelPath, Resolution, RunEnd,
+    ScanProgress, Selection, Side, SyncError, Way, wait_until_reachable,
 };
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,6 +18,46 @@ use support::fixtures::{all_differences, random};
 use support::invariants::*;
 use support::run::{Env, Recorder};
 use support::*;
+
+/// Notes when the plan came, among the events.
+#[derive(Default)]
+struct PlanWatcher(Mutex<Vec<String>>);
+
+impl EventSink for PlanWatcher {
+    fn planned(&self, plan: &Arc<Plan>) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("plan of {}", plan.ops.len()));
+    }
+
+    fn emit(&self, e: Event) {
+        if let Event::Started { ops, .. } = e {
+            self.0.lock().unwrap().push(format!("started {ops}"));
+        }
+    }
+}
+
+#[test]
+fn the_sink_gets_the_plan_first() {
+    let env = Env::new();
+    write_file(env.left(), "a.txt", b"a", T0);
+    write_file(env.left(), "docs/b.txt", b"b", T0);
+    let c = env.compare(Mode::Mirror);
+    let watcher = PlanWatcher::default();
+    env.engine
+        .sync(
+            &c,
+            &Selection::default(),
+            true,
+            &ExecOptions::default(),
+            &Control::default(),
+            &watcher,
+        )
+        .unwrap();
+    // The folder and the two files.
+    assert_eq!(*watcher.0.lock().unwrap(), ["plan of 3", "started 3"]);
+}
 
 #[test]
 fn mirror_end_to_end() {

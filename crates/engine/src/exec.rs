@@ -17,7 +17,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -116,12 +116,14 @@ pub enum Event {
         op: usize,
         path: RelPath,
     },
-    /// Bytes copied so far in the whole run: for each op, the most bytes any
-    /// attempt of it has written, up to the file's size. A copy that runs
-    /// again after a lost connection counts from 0 without lowering that, so
-    /// `done` only grows and never passes `bytes_total`. Bytes of a copy that
-    /// ends skipped stay counted.
+    /// `op_done` is the most bytes any attempt of `op` has written, up to
+    /// the file's size, and `done` the sum of that over the whole run. A copy
+    /// that runs again after a lost connection counts from 0 without lowering
+    /// them, so both only grow and `done` never passes `bytes_total`. Bytes
+    /// of a copy that ends skipped stay counted.
     Bytes {
+        op: usize,
+        op_done: u64,
         done: u64,
     },
     /// Closes an op: one that started, or one held back by ruling R9. A copy
@@ -155,6 +157,10 @@ pub enum Event {
 
 /// Receives the run's events.
 pub trait EventSink: Send + Sync {
+    /// The plan the run is about to follow, whose op ids the events carry.
+    /// [`crate::Engine::sync`] calls it once, before the first event.
+    fn planned(&self, _plan: &Arc<Plan>) {}
+
     fn emit(&self, e: Event);
 }
 
@@ -178,6 +184,20 @@ pub enum OpOutcome {
     /// The op did not run: the run stopped before it started or while it was
     /// copying, or an earlier op of the same item was skipped (see [`execute`]).
     NotRun,
+}
+
+impl OpOutcome {
+    /// Whether the user should hear about it: any skip except a `NotEmpty`
+    /// that held nothing back. That folder is kept only because it still
+    /// holds something, such as files that are always left out (ruling R9a).
+    pub fn is_problem(&self) -> bool {
+        match self {
+            OpOutcome::Skipped { kind, detail } => {
+                *kind != ProblemKind::NotEmpty || detail == NOT_EMPTY_HOLDS_BACK
+            }
+            OpOutcome::Done | OpOutcome::NotRun => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,27 +301,14 @@ fn done_counts(plan: &Plan, outcomes: &[OpOutcome], problems: &[Problem]) -> Don
     c
 }
 
-/// Every skip except a `NotEmpty` that held nothing back: a folder kept
-/// only because it still holds something, such as files that are always
-/// left out. One that held back later ops of its item (some later op with
-/// the same key ended `NotRun`, ruling R9a) is a problem.
+/// The skipped ops the user should hear about (see [`OpOutcome::is_problem`]).
 fn problems(plan: &Plan, outcomes: &[OpOutcome]) -> Vec<Problem> {
-    // Ops are in id order, so each key ends up with its last `NotRun` id.
-    let last_not_run: HashMap<&Key, usize> = plan
-        .ops
-        .iter()
-        .filter(|op| outcomes[op.id] == OpOutcome::NotRun)
-        .map(|op| (&op.key, op.id))
-        .collect();
     plan.ops
         .iter()
         .filter_map(|op| match &outcomes[op.id] {
-            OpOutcome::Skipped { kind, detail }
-                if *kind != ProblemKind::NotEmpty
-                    || last_not_run.get(&op.key).is_some_and(|&j| j > op.id) =>
-            {
+            outcome @ OpOutcome::Skipped { kind, detail } if outcome.is_problem() => {
                 Some(Problem {
-                    path: op_path(&op.kind).clone(),
+                    path: op.kind.path().clone(),
                     kind: *kind,
                     detail: detail.clone(),
                 })
@@ -419,16 +426,6 @@ pub fn execute(
         finished: Local::now(),
         log_path: None,
         state_error: None,
-    }
-}
-
-/// The path an op works on; for a rename, the old name.
-fn op_path(kind: &OpKind) -> &RelPath {
-    match kind {
-        OpKind::Rename { from, .. } => from,
-        OpKind::Remove { path, .. }
-        | OpKind::CreateDir { path, .. }
-        | OpKind::Copy { path, .. } => path,
     }
 }
 
@@ -585,11 +582,16 @@ impl Ctx<'_> {
         }
     }
 
-    /// Adds `n` bytes to the run's total and sends it.
-    fn add_bytes(&self, n: u64) {
+    /// Adds `n` bytes of `op`, which has now written `op_done`, to the run's
+    /// total and sends both.
+    fn add_bytes(&self, op: usize, op_done: u64, n: u64) {
         let mut done = self.bytes_done.lock().unwrap_or_else(|e| e.into_inner());
         *done += n;
-        self.sink.emit(Event::Bytes { done: *done });
+        self.sink.emit(Event::Bytes {
+            op,
+            op_done,
+            done: *done,
+        });
     }
 
     /// One copy worker: takes units of work until none are left or the run
@@ -624,7 +626,7 @@ impl Ctx<'_> {
         }
         self.sink.emit(Event::OpStarted {
             op: op.id,
-            path: op_path(&op.kind).clone(),
+            path: op.kind.path().clone(),
         });
         let mut outcome = self.attempt(op);
         if let OpOutcome::Skipped { kind, detail } = &mut outcome {
@@ -679,7 +681,7 @@ impl Ctx<'_> {
                     written += n;
                     let mark = written.min(size);
                     if mark > high {
-                        self.add_bytes(mark - high);
+                        self.add_bytes(op.id, mark, mark - high);
                         high = mark;
                     }
                     stopped = !self.hold();

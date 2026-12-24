@@ -411,7 +411,11 @@ fn events_report_each_op_and_the_running_byte_total() {
                 op: 0,
                 path: RelPath::new("a.txt")
             },
-            Event::Bytes { done: 3 },
+            Event::Bytes {
+                op: 0,
+                op_done: 3,
+                done: 3
+            },
             Event::OpFinished {
                 op: 0,
                 outcome: OpOutcome::Done
