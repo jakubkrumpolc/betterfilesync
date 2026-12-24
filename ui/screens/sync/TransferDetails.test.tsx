@@ -102,11 +102,12 @@ const wait = async (ms: number) => act(async () => void (await vi.advanceTimersB
 test("folders show how far they are", async () => {
   await show({
     syncFolders: vi.fn(async () => ({
-      total: 6,
+      total: 7,
       rows: [
         folder("assets", { state: "running", bytesDone: 0.5 * GB, filesDone: 4 }),
         folder("docs", { state: "done", bytesDone: 2 * GB, filesDone: 10 }),
         folder("raw", { state: "done", bytesDone: 1 * GB, filesDone: 10, problems: 2 }),
+        folder("tiny", { state: "done", bytesDone: 2 * GB - 500, filesDone: 10, problems: 1 }),
         folder("src"),
         folder("old", { state: "notDone", bytes: 0, files: 4, filesDone: 1 }),
         folder("", { looseFiles: true, name: "", files: 1, filesDone: 1, bytes: 9, state: "done" }),
@@ -117,6 +118,8 @@ test("folders show how far they are", async () => {
     ["assets", "", "500 MB of 2 GB", "4 of 10", "25%"],
     ["docs", "", "2 GB", "10", "Done"],
     ["raw", "", "1 GB of 2 GB", "10", "2 problems"],
+    // Not "2 GB of 2 GB".
+    ["tiny", "", "2 GB", "10", "1 problem"],
     ["src", "", "2 GB", "10", "Waiting"],
     ["old", "", "", "1 of 4", "Not finished"],
     ["Loose files", "", "0 B of 9 B", "1", "Done"],

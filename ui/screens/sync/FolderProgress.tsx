@@ -13,7 +13,9 @@ const INDENT = 20;
 /** `4 of 10` while it is under way, `10` before and after. */
 function part(f: LiveFolderView, done: number, all: number, fmt: (n: number) => string): string {
   if (all === 0) return "";
-  return f.state === "waiting" || done >= all ? fmt(all) : `${fmt(done)} of ${fmt(all)}`;
+  // Rounded, a little less can read the same.
+  const [some, whole] = [fmt(done), fmt(all)];
+  return f.state === "waiting" || some === whole ? whole : `${some} of ${whole}`;
 }
 
 /** 0 to 1. A folder that is through is full, whatever was skipped in it. */
