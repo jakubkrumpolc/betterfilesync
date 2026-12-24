@@ -281,6 +281,44 @@ test("a finished log starts at its top, and a running one stays put when it ends
   expect(screen.getByText("f0.txt")).toBeInTheDocument();
 });
 
+test("a log too long for the browser lists its end", async () => {
+  // Made when asked for: a million of them take a while.
+  let total = 1_000_000;
+  const syncLog = vi.fn(async (q: LogQuery): Promise<LogPage> => {
+    const offset = q.offset ?? total - q.limit;
+    const count = Math.min(q.limit, total - offset);
+    const rows = Array.from({ length: count }, (_, i) => entry(`f${offset + i}.txt`));
+    return { offset, rows, total, problems: 0, notDone: 0 };
+  });
+  await show({ syncLog });
+  await files();
+  const height = () => scroller().scrollHeight;
+  // Browsers end a box at 33 million pixels of the display, which may have
+  // three for each of ours.
+  expect(height()).toBeLessThan(33e6 / 3);
+  await scrollTo(height() - 300);
+  const last = screen.getByText("f999999.txt").closest("[role=row]");
+  expect(last).toHaveAttribute("aria-rowindex", "1000001");
+  expect(screen.getByText(/^Only the last [\d,]+ of 1,000,000 are listed/)).toBeInTheDocument();
+
+  // Scrolled away, what is in view stays there however much is added.
+  await scrollTo(height() - 3_000_000);
+  await wait(100);
+  expect(screen.getByText("f900000.txt")).toBeInTheDocument();
+  for (let i = 0; i < 4; i++) {
+    total += 20_000;
+    await wait(600);
+    await scrollTo(scroller().scrollTop);
+    await wait(100);
+    expect(scroller().scrollTop).toBe(height() - (total - 900_000) * 30);
+    expect(screen.getByText("f900000.txt")).toBeInTheDocument();
+  }
+  await scrollTo(0);
+  await wait(100);
+  expect(screen.getAllByRole("row").length).toBeGreaterThan(5);
+  expect(rows()[0][0]).toMatch(/^f\d+\.txt$/);
+});
+
 test("asks again while live, one request at a time", async () => {
   let answer: ((n: number) => void) | null = null;
   const syncFolders = vi.fn(

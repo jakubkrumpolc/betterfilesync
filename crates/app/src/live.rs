@@ -365,7 +365,8 @@ impl Run {
         self.not_done += u32::from(state == OpState::NotDone);
         if !stopped {
             self.files_done += u32::from(is_file(&planned.kind));
-            self.folders.change(id, Change::Ended { problem });
+            let held = state == OpState::NotDone;
+            self.folders.change(id, Change::Ended { problem, held });
         }
         self.ended.push(count(id));
         if let Some(slot) = self.slots.iter_mut().find(|s| **s == Some(count(id))) {

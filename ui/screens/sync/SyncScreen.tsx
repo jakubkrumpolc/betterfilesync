@@ -39,8 +39,9 @@ function filesStat(p: ProgressView): Stat {
 function statsOf(p: ProgressView, speed: ReturnType<typeof useSpeed>): Stat[] {
   const time: Stat = {
     label: "Time left",
-    value: { paused: "Paused", waiting: "Waiting" }[p.state.type as string] ??
-      fmtTimeLeft(speed.secondsLeft) ?? "Working it out",
+    value: { paused: "Paused", waiting: "Waiting", finished: "Almost done" }[
+      p.state.type as string
+    ] ?? fmtTimeLeft(speed.secondsLeft) ?? "Working it out",
     sub: `${fmtSpan(speed.seconds)} so far`,
   };
   if (p.bytesTotal === 0) return [filesStat(p), time];

@@ -2,9 +2,17 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "../../components/controls";
 import { Icon } from "../../components/Icon";
+import { fmtCount } from "../../lib/format";
 import type { LiveRows, Page } from "./useLiveRows";
 
 const OVERSCAN = 10;
+/**
+ * A browser's boxes end at 33 million pixels of the display, which may have
+ * four for each of ours. Of a longer list only the end is there.
+ */
+const MAX_ROWS = 250_000;
+/** Rows leave at the start this many at a time, so that the list rarely moves. */
+const SKIP_STEP = 50_000;
 
 /** A table over [`useLiveRows`] that only makes the rows in view. */
 export default function LiveTable<P extends Page>(p: {
@@ -19,15 +27,19 @@ export default function LiveTable<P extends Page>(p: {
   /** Another value is another list: it starts at its beginning, or its end. */
   listKey: string;
   empty: string;
+  /** Said when the list is too long to show all of it. */
+  cutHint?: string;
   /** The row's cells. */
   cells(row: P["rows"][number]): ReactNode;
   onRowClick?(row: P["rows"][number]): void;
 }) {
   const { page, failed, show, retry } = p.list;
   const total = page?.total ?? 0;
+  const skipped = Math.ceil(Math.max(0, total - MAX_ROWS) / SKIP_STEP) * SKIP_STEP;
+  const listed = total - skipped;
   const scroller = useRef<HTMLDivElement>(null);
   const virtualizer = useVirtualizer({
-    count: total,
+    count: listed,
     getScrollElement: () => scroller.current,
     estimateSize: () => p.rowHeight,
     overscan: OVERSCAN,
@@ -46,9 +58,17 @@ export default function LiveTable<P extends Page>(p: {
   useLayoutEffect(() => {
     if (following) scroller.current!.scrollTop = scroller.current!.scrollHeight;
   }, [following, total]);
+  const lastSkipped = useRef({ key: p.listKey, skipped });
+  useLayoutEffect(() => {
+    const before = lastSkipped.current;
+    lastSkipped.current = { key: p.listKey, skipped };
+    if (following || before.key !== p.listKey) return;
+    // What is in view stays there.
+    scroller.current!.scrollTop -= (skipped - before.skipped) * p.rowHeight;
+  }, [following, skipped, p.listKey, p.rowHeight]);
 
-  const first = virtualizer.range?.startIndex ?? 0;
-  const last = virtualizer.range?.endIndex ?? Math.ceil(600 / p.rowHeight);
+  const first = skipped + (virtualizer.range?.startIndex ?? 0);
+  const last = skipped + (virtualizer.range?.endIndex ?? Math.ceil(600 / p.rowHeight));
   useLayoutEffect(
     () => show({ first: following ? null : first, count: last - first + 1 }),
     [show, following, first, last],
@@ -64,6 +84,11 @@ export default function LiveTable<P extends Page>(p: {
             Try again
           </Button>
         </div>
+      )}
+      {skipped > 0 && (
+        <p className="live-cut">
+          Only the last {fmtCount(listed)} of {fmtCount(total)} are listed. {p.cutHint}
+        </p>
       )}
       <div
         role="table"
@@ -93,12 +118,13 @@ export default function LiveTable<P extends Page>(p: {
         >
           <div role="presentation" style={{ height: virtualizer.getTotalSize() }}>
             {virtualizer.getVirtualItems().map((item) => {
-              const row = page?.rows[item.index - page.offset];
+              const index = skipped + item.index;
+              const row = page?.rows[index - page.offset];
               return (
                 <div
-                  key={item.index}
+                  key={index}
                   role="row"
-                  aria-rowindex={item.index + 2}
+                  aria-rowindex={index + 2}
                   className={`live-row ${p.columns}`}
                   style={{ top: item.start, height: p.rowHeight }}
                   onClick={row !== undefined && p.onRowClick ? () => p.onRowClick!(row) : undefined}

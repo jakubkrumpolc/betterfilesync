@@ -41,6 +41,9 @@ Each is listed with what it costs if wrong.
 - **P37.** Time left is rounded: to 5 s from a minute up, to a minute from ten minutes up. *Cost: none.*
 - **P38.** The log can be asked for its newest rows, so following it takes one request. *Cost: one optional field.*
 - **P39.** The search and filter outlast a look at the other tab; the place in the log doesn't. *Cost: none.*
+- **P40.** Of a log longer than 250,000 rows, only the end is listed, and a line above says so; search and filters look through all of it. A browser can't show a taller list on a scaled display. *Cost: the oldest rows can't be scrolled to.*
+- **P41.** A folder is "Waiting" until its first file is reached, although all folders are created before the first copy. One with a file that was held back by another item's problem ends as "Not finished". *Cost: none.*
+- **P42.** The taskbar goes by the same work as the bar in the window (P33). *Cost: none.*
 
 **Build and code**
 - **P22.** The app installs into `%LOCALAPPDATA%\FileSync` by default, which is also the data folder. Uninstalling leaves the data. *Cost: files left behind.*
@@ -62,7 +65,10 @@ Each is listed with what it costs if wrong.
 - After Cancel and then Compare, the old scan's counts can show briefly.
 - A second click on a tick before the first is answered repeats the first.
 - A fast double-click on a remove button in Settings can remove two names; a failed removal marks the input as invalid.
-- Finishing shows "0 B/s"; Pause drops keyboard focus.
+- Finishing, and the first 2 s of a run or after a resume, show "0 B/s"; Pause drops keyboard focus.
+- The compare screen's full file list goes blank near its end beyond about 465,000 rows at 200% display scale (930,000 at 100%): it lacks what P40 does for the log.
+- In the log, the tooltip of a skipped file has only Windows' own message, not the sentence that may be cut off.
+- A finished run's plan stays in memory until the next compare is done, about 200 MB for a million items.
 - One failed page in the file list hides "Loading…" elsewhere; a failed folder lookup leaves a tick box that may do nothing; a quick untick after a folder opt-out is saved on its own as well.
 - Children of an "Always left out" folder say "Left out this time"; no message when every folder is unchanged.
 - No right-click Paste; no feedback in the chooser while a picker is open; a drive with unreadable space says "Network"; the network path hint isn't linked to its input.
@@ -74,5 +80,6 @@ Each is listed with what it costs if wrong.
 - A cancel sent before a compare registers itself is lost; the interface has already moved on.
 
 **Tests and tidy-up**
+- Live progress: the performance test asks at 500,000 finished files, not at 1,000,000, and has no search without a match; no test of the live log uses a full disk or checks that its paths are unique.
 - Thin tests: view conversions, folder error branches, left-out seeds from Recent, `set_resolution` outside Two-way, progress ordering across threads, one test that would hang instead of fail, one empty assertion, close-request and event names, Segmented and Menu keys, time boundaries, UNC edge cases, the focus guard on Start, closing after a failed close or after Cancel, a rejected settings removal.
 - Tidy-up: the duplicate "same folder" check and `let lost` in `exec.rs`; dependency order and a test closure in the engine; `directories` in `package.json`; the join match in `start_sync`; the Recent lock held while locating drives; the lock-order note in `core.rs`; an old comment in `state.ts`; the unused Checkbox guard; Menu's Home/End, ArrowUp and keys; Dialog's first focus; duplicate demo fixtures; the drop event cast and comment; a late theme reply; `busy` in BottomBar; repeated button-row styles.

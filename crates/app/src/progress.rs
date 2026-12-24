@@ -158,18 +158,21 @@ pub fn taskbar(p: &ProgressView) -> (TaskbarStatus, Option<u64>) {
     }
 }
 
-/// How far the run is, rounded down: by bytes, or by ops when there are no
-/// bytes to copy. 0 when there is nothing to do.
+/// What one item counts for besides its bytes. The same as `OP_WORK` in
+/// `ui/lib/rate.ts`, so that the taskbar and the window agree.
+const OP_WORK: u128 = 1_000_000;
+
+/// How far the run is, rounded down, like `fractionDone` in `SyncScreen.tsx`.
+/// 0 when there is nothing to do.
 fn percent(p: &ProgressView) -> u64 {
-    let (done, total) = if p.bytes_total > 0 {
-        (p.bytes_done, p.bytes_total)
-    } else {
-        (u64::from(p.ops_done), u64::from(p.ops_total))
-    };
+    let work = |bytes: u64, ops: u32| u128::from(bytes) + u128::from(ops) * OP_WORK;
+    let total = work(p.bytes_total, p.ops_total);
     if total == 0 {
         return 0;
     }
-    let pct = u128::from(done.min(total)) * 100 / u128::from(total);
+    // What a skipped file didn't write won't come, so it counts as done.
+    let done = work(p.bytes_total.saturating_sub(p.bytes_left), p.ops_done);
+    let pct = done.min(total) * 100 / total;
     u64::try_from(pct).unwrap_or(100)
 }
 
@@ -380,10 +383,10 @@ mod tests {
             state,
             bytes_done: 250,
             bytes_total: 1_000,
-            ops_done: 3,
+            ops_done: 1,
             ops_total: 4,
             bytes_left: 750,
-            files_done: 3,
+            files_done: 1,
             files_total: 4,
             problems: 0,
             seconds: 1.0,
@@ -402,11 +405,36 @@ mod tests {
         assert_eq!(taskbar(&view(RunStateView::Finished)), (T::None, None));
     }
 
+    /// The same as `fractionDone` in `SyncScreen.tsx`.
+    #[test]
+    fn taskbar_percent_counts_items_like_the_window() {
+        const MB: u64 = 1_000_000;
+        // 1,000 tiny files are through, a file of 1 GB is left.
+        let p = ProgressView {
+            bytes_done: 0,
+            bytes_total: 1000 * MB,
+            bytes_left: 1000 * MB,
+            ops_done: 1000,
+            ops_total: 1001,
+            ..view(RunStateView::Running)
+        };
+        assert_eq!(taskbar(&p).1, Some(49));
+        // What a skipped file didn't write won't come.
+        let skipped = ProgressView {
+            bytes_left: 0,
+            ops_done: 1001,
+            ..p
+        };
+        assert_eq!(taskbar(&skipped).1, Some(100));
+    }
+
     #[test]
     fn taskbar_percent_uses_ops_without_bytes() {
         let ops_only = ProgressView {
             bytes_done: 0,
             bytes_total: 0,
+            bytes_left: 0,
+            ops_done: 3,
             ..view(RunStateView::Running)
         };
         assert_eq!(taskbar(&ops_only).1, Some(75));
@@ -419,6 +447,7 @@ mod tests {
         let huge = ProgressView {
             bytes_done: u64::MAX / 2,
             bytes_total: u64::MAX,
+            bytes_left: u64::MAX / 2 + 1,
             ..view(RunStateView::Running)
         };
         assert_eq!(taskbar(&huge).1, Some(49));

@@ -11,7 +11,6 @@ import LiveTable from "./LiveTable";
 import { useLiveRows } from "./useLiveRows";
 
 const SEARCH_DELAY_MS = 200;
-// Low enough for a million rows: a browser's boxes end at 33 million pixels.
 const ROW_HEIGHT = 30;
 
 export type LogView = { search: string; filter: LogFilter };
@@ -106,6 +105,7 @@ export default function TransferLog(p: {
         list={list}
         follow={live}
         listKey={key}
+        cutHint="Search looks through all of them."
         empty={
           search || filter !== "all" ? "No files match." : live ? "Nothing yet." : "Nothing here."
         }

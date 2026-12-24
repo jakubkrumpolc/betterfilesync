@@ -241,6 +241,33 @@ fn progress_goes_up_the_tree() {
 }
 
 #[test]
+fn a_new_folder_waits_until_its_files_are_reached() {
+    // All folders are created before the first copy.
+    let mut p = Probe::new(plan(vec![
+        mkdir("a"),
+        mkdir("b"),
+        mkdir("empty"),
+        copy("a/1", 10),
+        copy("b/2", 10),
+    ]));
+    let states = |p: &Probe| p.folders(&[]).iter().map(|f| f.state).collect::<Vec<_>>();
+    use LiveFolderState::{Done, Running, Waiting};
+    p.start(0);
+    assert_eq!(states(&p), [Waiting, Waiting, Waiting]);
+    p.end(0, OpOutcome::Done);
+    for op in [1, 2] {
+        p.start(op);
+        p.end(op, OpOutcome::Done);
+    }
+    assert_eq!(states(&p), [Waiting, Waiting, Done]);
+    p.start(3);
+    assert_eq!(states(&p), [Running, Waiting, Done]);
+    p.bytes(3, 10, 10);
+    p.end(3, OpOutcome::Done);
+    assert_eq!(states(&p), [Done, Waiting, Done]);
+}
+
+#[test]
 fn bytes_never_count_twice() {
     // A copy that runs again reports nothing until it passes its mark.
     let mut p = Probe::new(plan(vec![copy("a/x", 100)]));
@@ -435,6 +462,37 @@ fn a_file_held_back_by_an_earlier_problem_counts_as_handled() {
     assert_eq!((p.view().files_done, p.view().files_total), (2, 2));
     let page = p.log("", LogFilter::NotDone);
     assert_eq!((page.total, page.problems), (1, 1));
+}
+
+#[test]
+fn a_folder_with_a_held_back_file_is_not_done() {
+    let mut p = Probe::new(plan(vec![
+        remove("x/a", Kind::Dir),
+        copy("x/a", 10),
+        copy("x/b", 1),
+    ]));
+    p.start(0);
+    p.end(0, skipped(ProblemKind::InUse));
+    p.end(1, OpOutcome::NotRun);
+    p.copied(2, 1);
+    p.send(Event::Finished {
+        end: RunEnd::Completed,
+    });
+    let rows: Vec<_> = p
+        .folders(&["x"])
+        .into_iter()
+        .map(|f| (f.path, f.loose_files, f.problems, f.state))
+        .collect();
+    use LiveFolderState::{Done, NotDone};
+    assert_eq!(
+        rows,
+        [
+            // Its problem says it already.
+            ("x".to_string(), false, 1, Done),
+            ("x\\a".to_string(), false, 1, Done),
+            ("x".to_string(), true, 0, NotDone),
+        ]
+    );
 }
 
 #[test]

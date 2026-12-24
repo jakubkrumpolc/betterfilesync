@@ -33,6 +33,11 @@
   flex-direction: column;
   min-height: 0;
 }
+.live-cut {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--text-3);
+}
 .live-failed {
   display: flex;
   align-items: center;
@@ -73,7 +78,6 @@
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  overscroll-behavior: none;
 }
 .live-scroll:focus-visible {
   outline-offset: -2px;

@@ -132,6 +132,13 @@ test("time left counts the files as well as the bytes", async () => {
   expect(bar()).toBe("3");
 });
 
+test("while it finishes, no time is being worked out", async () => {
+  const { api } = await start();
+  const all = { bytesDone: 18.3 * GB, opsDone: 10, filesDone: 10 };
+  await emit(api, progress({ ...all, state: { type: "finished" }, active: [] }));
+  expect(tile("Time left")).toBe("Almost done | 1 min 20 s so far");
+});
+
 test("a run without bytes shows files only", async () => {
   const { api } = await start();
   const none = { bytesDone: 0, bytesTotal: 0 };

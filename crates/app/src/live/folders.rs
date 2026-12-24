@@ -10,7 +10,11 @@ use std::collections::{HashMap, HashSet};
 pub(super) enum Change {
     Started,
     Bytes(u64),
-    Ended { problem: bool },
+    /// `held`: it never ran, because of a problem with another op.
+    Ended {
+        problem: bool,
+        held: bool,
+    },
 }
 
 #[derive(Default, Clone)]
@@ -19,10 +23,12 @@ struct Tally {
     started: u32,
     ended: u32,
     files: u32,
+    files_started: u32,
     files_done: u32,
     bytes: u64,
     bytes_done: u64,
     problems: u32,
+    held: u32,
 }
 
 impl Tally {
@@ -34,23 +40,39 @@ impl Tally {
 
     fn apply(&mut self, change: &Change, file: bool) {
         match change {
-            Change::Started => self.started += 1,
+            Change::Started => {
+                self.started += 1;
+                self.files_started += u32::from(file);
+            }
             Change::Bytes(n) => self.bytes_done += n,
-            Change::Ended { problem } => {
+            Change::Ended { problem, held } => {
                 self.ended += 1;
                 self.files_done += u32::from(file);
                 self.problems += u32::from(*problem);
+                self.held += u32::from(*held);
             }
         }
     }
 
     /// `over` once the run has ended: what is left won't come any more.
     fn state(&self, over: bool) -> LiveFolderState {
+        // Folders are all created before the first copy, so one with files
+        // is reached when its files are.
+        let reached = if self.files > 0 {
+            self.files_started + self.files_done
+        } else {
+            self.started + self.ended
+        };
         if self.ended == self.ops {
-            LiveFolderState::Done
+            // Where the problem itself shows, nothing more needs saying.
+            if self.held > 0 && self.problems == 0 {
+                LiveFolderState::NotDone
+            } else {
+                LiveFolderState::Done
+            }
         } else if over {
             LiveFolderState::NotDone
-        } else if self.started + self.ended == 0 {
+        } else if reached == 0 {
             LiveFolderState::Waiting
         } else {
             LiveFolderState::Running
