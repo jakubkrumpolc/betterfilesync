@@ -660,6 +660,18 @@ pub struct SettingsView {
     pub always_leave_out: Vec<String>,
     pub built_in: Vec<String>,
     pub problem: Option<SettingsProblem>,
+    pub theme: ThemeChoice,
+}
+
+// Whether FileSync is light or dark. Auto follows the system.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum ThemeChoice {
+    #[default]
+    Auto,
+    Light,
+    Dark,
 }
 
 // Why the "Always leave out" names are missing.

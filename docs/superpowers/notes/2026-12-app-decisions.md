@@ -101,3 +101,10 @@ Each is listed with what it costs if wrong.
 - Indents stop at 8 levels, and the header names the folder while its row is scrolled away.
 - "Version history" means what is new in each version of FileSync. It is in Settings, next to the version, and comes from `ui/lib/releases.ts`. A test fails when the app's version has no entry there.
 - The version is 0.2.0: the owner has 0.1.0 installed.
+
+## Theme (2026-12-24, owner's request)
+
+- Settings has Auto, Light and Dark. Auto follows Windows and is the default. The choice is saved in `settings.json`; a file without it loads as Auto.
+- The core sets the theme of the window. The title bar, Mica and the page's `prefers-color-scheme` follow it, so the interface has no theme setting of its own.
+- It is set before the window shows, so the other theme doesn't flash.
+- A theme that can't be saved is not used, and Settings says why.

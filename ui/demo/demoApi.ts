@@ -62,6 +62,10 @@ export const demoApi: Api = {
   settingsGet: async () => fixtureSettings,
   settingsAdd: async () => ({ type: "saved", settings: fixtureSettings }),
   settingsRemove: async () => ({ type: "saved", settings: fixtureSettings }),
+  settingsSetTheme: async (theme) => ({
+    type: "saved",
+    settings: { ...fixtureSettings, theme },
+  }),
   onCompareProgress: none,
   onSyncProgress: async (cb) => {
     // Three seconds of copying at 112 MB/s, up to the mockup's 8.8 GB.

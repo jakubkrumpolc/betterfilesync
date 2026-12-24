@@ -177,6 +177,7 @@ export const fixtureSettings: SettingsView = {
     "._*",
   ],
   problem: null,
+  theme: "auto",
 };
 
 /** The mockup's sync, under way. */

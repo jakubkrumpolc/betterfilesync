@@ -85,6 +85,10 @@ export function makeFakeApi(overrides: Partial<Api> = {}): Api & { emit: Emitter
     settingsGet: vi.fn(async () => fixtureSettings),
     settingsAdd: vi.fn(async () => ({ type: "saved" as const, settings: fixtureSettings })),
     settingsRemove: vi.fn(async () => ({ type: "saved" as const, settings: fixtureSettings })),
+    settingsSetTheme: vi.fn(async (theme) => ({
+      type: "saved" as const,
+      settings: { ...fixtureSettings, theme },
+    })),
     onCompareProgress: compareProgress.on,
     onSyncProgress: syncProgress.on,
     onDrivesChanged: vi.fn((cb) => drivesChanged.on(() => cb())),

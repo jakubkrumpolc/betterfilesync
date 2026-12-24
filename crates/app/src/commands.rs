@@ -17,7 +17,7 @@ use crate::views::{
     AppError, CompareOutcome, DeviceTile, FolderRowView, FolderStatus, ItemPage, ItemQueryView,
     LiveFolderPage, LogPage, LogQuery, ProgressView, RecentView, ScanProgressView, SelectionResult,
     SettingsError, SettingsProblem, SettingsResult, SettingsView, SpeedView, SyncOutcome,
-    UnreachableReason, WindowLook, display_path,
+    ThemeChoice, UnreachableReason, WindowLook, display_path,
 };
 use filesync_engine::excludes::DEFAULT_EXCLUDES;
 use filesync_engine::platform::WAKE_TIMEOUT;
@@ -376,9 +376,14 @@ pub async fn recent_remove(app: AppHandle, id: String) -> Vec<RecentView> {
 
 #[tauri::command]
 pub async fn settings_get(app: AppHandle) -> SettingsView {
-    blocking(core_of(&app), |core| {
+    let window = app.get_webview_window("main");
+    blocking(core_of(&app), move |core| {
         let mut settings = lock(&core.settings);
         settings.refresh();
+        // The file may have been unreadable when FileSync started.
+        if let Some(window) = window {
+            look::set_theme(&window, settings.theme());
+        }
         settings.view()
     })
     .await
@@ -388,6 +393,7 @@ pub async fn settings_get(app: AppHandle) -> SettingsView {
             always_leave_out: Vec::new(),
             built_in: DEFAULT_EXCLUDES.iter().map(|s| s.to_string()).collect(),
             problem: Some(SettingsProblem::Unreadable),
+            theme: ThemeChoice::Auto,
         }
     })
 }
@@ -400,6 +406,20 @@ pub async fn settings_add(app: AppHandle, name: String) -> SettingsResult {
 #[tauri::command]
 pub async fn settings_remove(app: AppHandle, name: String) -> SettingsResult {
     edit_settings(app, "settings_remove", move |s| s.remove(&name)).await
+}
+
+/// Saves the theme, then makes the window light or dark.
+#[tauri::command]
+pub async fn settings_set_theme(app: AppHandle, theme: ThemeChoice) -> SettingsResult {
+    let window = app.get_webview_window("main");
+    edit_settings(app, "settings_set_theme", move |s| {
+        s.set_theme(theme)?;
+        if let Some(window) = window {
+            look::set_theme(&window, theme);
+        }
+        Ok(())
+    })
+    .await
 }
 
 async fn edit_settings(

@@ -49,11 +49,15 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             dir.display()
         );
     }
-    app.manage(Arc::new(AppCore::for_os(dir)));
+    let core = Arc::new(AppCore::for_os(dir));
+    let theme = core::lock(&core.settings).theme();
+    app.manage(core);
 
-    let mica = app
-        .get_webview_window("main")
-        .is_some_and(|w| look::apply(&w).mica);
+    let window = app.get_webview_window("main");
+    let mica = window.as_ref().is_some_and(|w| look::apply(w).mica);
+    if let Some(window) = &window {
+        look::set_theme(window, theme);
+    }
     app.manage(commands::Mica(mica));
 
     let handle = app.handle().clone();
@@ -126,6 +130,7 @@ pub fn run() {
             commands::settings_get,
             commands::settings_add,
             commands::settings_remove,
+            commands::settings_set_theme,
         ])
         .run(tauri::generate_context!())
         .expect("error while running FileSync");

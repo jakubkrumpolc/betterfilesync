@@ -18,6 +18,7 @@ export const RELEASES: Release[] = [
       "The full log stays in the app after a transfer, with search and filters.",
       "The size to copy is shown in large text before you sync, with the space left on the other side.",
       "The list of all files is grouped into folders you can collapse, or leave out as a whole.",
+      "Choose a light or dark theme in Settings, or let it follow Windows.",
       "The settings button is now a gear.",
       "This list of what's new.",
     ],

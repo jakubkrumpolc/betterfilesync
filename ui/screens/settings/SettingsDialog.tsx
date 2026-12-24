@@ -10,16 +10,25 @@ import {
 import { useApi } from "../../api";
 import type { SettingsResult } from "../../bindings/SettingsResult";
 import type { SettingsView } from "../../bindings/SettingsView";
-import { Button, Dialog } from "../../components/controls";
+import type { ThemeChoice } from "../../bindings/ThemeChoice";
+import { Button, Dialog, Segmented } from "../../components/controls";
 import { Icon } from "../../components/Icon";
 import { settingsErrorText, settingsProblemText } from "../../lib/text";
 import "./settings.css";
 import WhatsNew from "./WhatsNew";
 
+const THEMES: { value: ThemeChoice; label: string }[] = [
+  { value: "auto", label: "Auto" },
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
+];
+
 export default function SettingsDialog(p: { onClose(): void }) {
   const api = useApi();
   const [settings, setSettings] = useState<SettingsView | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [theme, setTheme] = useState<ThemeChoice | null>(null);
+  const [themeError, setThemeError] = useState<string | null>(null);
   const [version, setVersion] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -30,6 +39,10 @@ export default function SettingsDialog(p: { onClose(): void }) {
 
   /** One change at a time: answers that overtake each other would show an old list. */
   const changing = useRef(false);
+  /** The theme on disk, and the picks still being saved, one after another. */
+  const savedTheme = useRef<ThemeChoice>("auto");
+  const themeSaves = useRef(Promise.resolve());
+  const themePicks = useRef(0);
   const names = useRef<HTMLUListElement>(null);
   const input = useRef<HTMLInputElement>(null);
   /** Where the removed name was, until the focus has been moved on from it. */
@@ -39,7 +52,10 @@ export default function SettingsDialog(p: { onClose(): void }) {
     let live = true;
     api.settingsGet().then(
       (view) => {
-        if (live) setSettings(view);
+        if (!live) return;
+        setSettings(view);
+        setTheme(view.theme);
+        savedTheme.current = view.theme;
       },
       (e) => {
         console.error("FileSync: could not read the settings", e);
@@ -88,6 +104,28 @@ export default function SettingsDialog(p: { onClose(): void }) {
     }
   };
 
+  const pickTheme = (picked: ThemeChoice) => {
+    if (picked === theme) return;
+    const pick = ++themePicks.current;
+    setTheme(picked);
+    setThemeError(null);
+    const save = async () => {
+      const result = await api
+        .settingsSetTheme(picked)
+        .catch((e): SettingsResult => {
+          console.error("FileSync: could not change the theme", e);
+          return { type: "rejected", error: { type: "couldNotSave", detail: String(e) } };
+        });
+      if (result.type === "saved") {
+        savedTheme.current = result.settings.theme;
+      } else if (pick === themePicks.current) {
+        setTheme(savedTheme.current);
+        setThemeError(settingsErrorText(result.error));
+      }
+    };
+    themeSaves.current = themeSaves.current.then(save);
+  };
+
   const add = (e: FormEvent) => {
     e.preventDefault();
     const typed = name;
@@ -115,6 +153,20 @@ export default function SettingsDialog(p: { onClose(): void }) {
     <>
       <Dialog title="Settings" onClose={p.onClose}>
         <div className="settings" onKeyDown={ignoreHeldEnter}>
+          {theme !== null && (
+            <section className="settings-theme">
+              <div>
+                <h3>Theme</h3>
+                <p>Auto follows Windows.</p>
+              </div>
+              <Segmented label="Theme" options={THEMES} value={theme} onChange={pickTheme} />
+              {themeError && (
+                <p className="settings-error" role="alert">
+                  {themeError}
+                </p>
+              )}
+            </section>
+          )}
           <h3>Always leave out</h3>
           <p>
             Folders and files with these names are skipped in every transfer. Use * as a wildcard.

@@ -38,6 +38,12 @@ test("the live requests send what the backend takes", async () => {
   ]);
 });
 
+test("settingsSetTheme sends the choice", async () => {
+  const calls = record();
+  await realApi.settingsSetTheme("dark");
+  expect(calls).toEqual([{ cmd: "settings_set_theme", args: { theme: "dark" } }]);
+});
+
 test("startSync sends the confirmation", async () => {
   const calls = record();
   await realApi.startSync(true);

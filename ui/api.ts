@@ -25,6 +25,7 @@ import type { SettingsView } from "./bindings/SettingsView";
 import type { Side } from "./bindings/Side";
 import type { SpeedView } from "./bindings/SpeedView";
 import type { SyncOutcome } from "./bindings/SyncOutcome";
+import type { ThemeChoice } from "./bindings/ThemeChoice";
 import type { WindowLook } from "./bindings/WindowLook";
 
 export type DropEvent =
@@ -76,6 +77,8 @@ export interface Api {
   settingsGet(): Promise<SettingsView>;
   settingsAdd(name: string): Promise<SettingsResult>;
   settingsRemove(name: string): Promise<SettingsResult>;
+  /** Also makes the window light or dark; the page follows through `prefers-color-scheme`. */
+  settingsSetTheme(theme: ThemeChoice): Promise<SettingsResult>;
   onCompareProgress(cb: (p: ScanProgressView) => void): Promise<() => void>;
   onSyncProgress(cb: (p: ProgressView) => void): Promise<() => void>;
   onDrivesChanged(cb: () => void): Promise<() => void>;
@@ -135,6 +138,7 @@ export const realApi: Api = {
   settingsGet: () => invoke("settings_get"),
   settingsAdd: (name) => invoke("settings_add", { name }),
   settingsRemove: (name) => invoke("settings_remove", { name }),
+  settingsSetTheme: (theme) => invoke("settings_set_theme", { theme }),
   onCompareProgress: (cb) => listen<ScanProgressView>("compare-progress", (e) => cb(e.payload)),
   onSyncProgress: (cb) => listen<ProgressView>("sync-progress", (e) => cb(e.payload)),
   onDrivesChanged: (cb) => listen("drives-changed", () => cb()),

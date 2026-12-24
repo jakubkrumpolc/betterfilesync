@@ -9,6 +9,21 @@
   color: var(--text-2);
 }
 
+.settings-theme {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 16px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--divider);
+}
+.settings-theme .settings-error {
+  flex-basis: 100%;
+  margin: 0;
+}
+
 /* A long list scrolls by itself, so the input stays in view. */
 .settings-names {
   max-height: 184px;

@@ -1,6 +1,7 @@
-//! The "always leave out" names the user added, saved as `settings.json`.
+//! The "always leave out" names the user added and the theme, saved as
+//! `settings.json`.
 
-use crate::views::{SettingsError, SettingsProblem, SettingsView};
+use crate::views::{SettingsError, SettingsProblem, SettingsView, ThemeChoice};
 use filesync_engine::excludes::DEFAULT_EXCLUDES;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -130,11 +131,15 @@ pub fn check_name(name: &str, existing: &[String]) -> Result<String, SettingsErr
 struct File {
     version: u32,
     always_leave_out: Vec<String>,
+    /// Missing in files from before 0.2.0.
+    #[serde(default)]
+    theme: ThemeChoice,
 }
 
 pub struct SettingsStore {
     path: PathBuf,
     names: Vec<String>,
+    theme: ThemeChoice,
     no_save: Option<String>,
     problem: Option<SettingsProblem>,
 }
@@ -148,9 +153,14 @@ impl SettingsStore {
 
     fn read(path: PathBuf) -> SettingsStore {
         let loaded = load::<File>(&path);
+        let (names, theme) = loaded
+            .data
+            .map(|f| (f.always_leave_out, f.theme))
+            .unwrap_or_default();
         SettingsStore {
             path,
-            names: loaded.data.map(|f| f.always_leave_out).unwrap_or_default(),
+            names,
+            theme,
             no_save: loaded.no_save,
             problem: loaded.problem,
         }
@@ -178,7 +188,20 @@ impl SettingsStore {
             always_leave_out: self.names.clone(),
             built_in: DEFAULT_EXCLUDES.iter().map(|s| s.to_string()).collect(),
             problem: self.problem,
+            theme: self.theme,
         }
+    }
+
+    pub fn theme(&self) -> ThemeChoice {
+        self.theme
+    }
+
+    /// A problem with the names stays: they are still missing.
+    pub fn set_theme(&mut self, theme: ThemeChoice) -> Result<(), SettingsError> {
+        self.refresh();
+        self.save(&self.names, theme)?;
+        self.theme = theme;
+        Ok(())
     }
 
     pub fn add(&mut self, name: &str) -> Result<(), SettingsError> {
@@ -186,7 +209,7 @@ impl SettingsStore {
         let name = check_name(name, &self.names)?;
         let mut names = self.names.clone();
         names.push(name);
-        self.save(&names)?;
+        self.save(&names, self.theme)?;
         self.names = names;
         self.problem = None;
         Ok(())
@@ -204,13 +227,13 @@ impl SettingsStore {
         if names.len() == self.names.len() {
             return Ok(());
         }
-        self.save(&names)?;
+        self.save(&names, self.theme)?;
         self.names = names;
         self.problem = None;
         Ok(())
     }
 
-    fn save(&self, names: &[String]) -> Result<(), SettingsError> {
+    fn save(&self, names: &[String], theme: ThemeChoice) -> Result<(), SettingsError> {
         if let Some(why) = &self.no_save {
             return Err(SettingsError::CouldNotSave {
                 detail: why.clone(),
@@ -219,6 +242,7 @@ impl SettingsStore {
         let file = File {
             version: 1,
             always_leave_out: names.to_vec(),
+            theme,
         };
         let bytes = serde_json::to_vec_pretty(&file).expect("settings serialize");
         write_atomic(&self.path, &bytes).map_err(|e| SettingsError::CouldNotSave {
@@ -270,6 +294,52 @@ mod tests {
         let text = std::fs::read_to_string(dir.path().join("settings.json")).unwrap();
         assert!(text.contains("\"alwaysLeaveOut\""));
         assert!(text.contains("\"version\""));
+    }
+
+    #[test]
+    fn the_theme_is_kept_with_the_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = SettingsStore::open(dir.path());
+        assert_eq!(s.view().theme, ThemeChoice::Auto);
+        s.add("keep").unwrap();
+        s.set_theme(ThemeChoice::Dark).unwrap();
+        s.add("new").unwrap();
+        s.remove("keep").unwrap();
+        let s = SettingsStore::open(dir.path());
+        assert_eq!(
+            (s.theme(), s.names()),
+            (ThemeChoice::Dark, &["new".to_string()][..])
+        );
+    }
+
+    #[test]
+    fn a_file_from_before_the_theme_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, r#"{"version":1,"alwaysLeaveOut":["keep"]}"#).unwrap();
+        let s = SettingsStore::open(dir.path());
+        assert_eq!((s.theme(), s.problem()), (ThemeChoice::Auto, None));
+        assert_eq!(s.names(), ["keep"]);
+    }
+
+    #[test]
+    fn a_theme_that_could_not_be_saved_is_not_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = SettingsStore::open(dir.path());
+        std::fs::create_dir(dir.path().join("settings.json")).unwrap();
+        let got = s.set_theme(ThemeChoice::Light);
+        assert!(matches!(got, Err(E::CouldNotSave { .. })));
+        assert_eq!(s.theme(), ThemeChoice::Auto);
+    }
+
+    /// The names are still lost, so the message about them stays.
+    #[test]
+    fn saving_a_theme_does_not_hide_that_names_were_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.json"), "{not json").unwrap();
+        let mut s = SettingsStore::open(dir.path());
+        s.set_theme(ThemeChoice::Dark).unwrap();
+        assert_eq!(s.view().problem, Some(SettingsProblem::Damaged));
     }
 
     #[test]

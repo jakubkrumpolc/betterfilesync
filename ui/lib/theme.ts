@@ -13,8 +13,8 @@ export function applyTheme(root: HTMLElement, look: WindowLook, dark: boolean): 
 const FALLBACK_LOOK: WindowLook = { mica: false, accentLight: "#005fb8", accentDark: "#60cdff" };
 
 /**
- * Keeps `root` in step with Windows: light or dark from the media query
- * (or `override`), accent and Mica from `windowLook`, read at the start and
+ * Keeps `root` in step with the window: light or dark from the media query,
+ * which follows Windows or the theme chosen in Settings (or `override`), accent and Mica from `windowLook`, read at the start and
  * whenever the window regains focus. A failing `windowLook` leaves the
  * fallback look; it never throws. Returns the cleanup.
  */

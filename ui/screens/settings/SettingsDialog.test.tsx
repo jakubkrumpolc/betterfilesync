@@ -4,6 +4,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { type Api, ApiContext } from "../../api";
 import type { SettingsResult } from "../../bindings/SettingsResult";
 import type { SettingsView } from "../../bindings/SettingsView";
+import type { ThemeChoice } from "../../bindings/ThemeChoice";
 import { fixtureSettings } from "../../demo/fixtures";
 import { RELEASES } from "../../lib/releases";
 import { makeFakeApi } from "../../test/fakeApi";
@@ -15,6 +16,11 @@ const view = (...alwaysLeaveOut: string[]): SettingsView => ({
   alwaysLeaveOut,
   builtIn: fixtureSettings.builtIn,
   problem: null,
+  theme: "auto",
+});
+const savedTheme = (theme: ThemeChoice) => ({
+  type: "saved" as const,
+  settings: { ...view(), theme },
 });
 const saved = (...names: string[]) => ({ type: "saved" as const, settings: view(...names) });
 
@@ -49,6 +55,60 @@ test("says why the names are missing, until a name is saved", async () => {
   );
   await user.click(screen.getByRole("button", { name: "Add" }));
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+const theme = (name: string) => screen.getByRole("radio", { name });
+
+test("shows the saved theme and changes it at once", async () => {
+  const answer = deferred<SettingsResult>();
+  const { api, user } = show({
+    settingsGet: vi.fn(async () => ({ ...view("one"), theme: "light" as const })),
+    settingsSetTheme: vi.fn(() => answer.promise),
+  });
+  await input();
+  expect(screen.getByRole("radiogroup", { name: "Theme" })).toBeInTheDocument();
+  expect(theme("Light")).toBeChecked();
+  await user.click(theme("Dark"));
+  expect(api.settingsSetTheme).toHaveBeenCalledExactlyOnceWith("dark");
+  expect(theme("Dark")).toBeChecked();
+  await act(async () => answer.resolve(savedTheme("dark")));
+  expect(theme("Dark")).toBeChecked();
+  // The answer is about the theme; the names on screen stay.
+  expect(screen.getByText("one")).toBeInTheDocument();
+  await user.click(theme("Dark"));
+  expect(api.settingsSetTheme).toHaveBeenCalledTimes(1);
+});
+
+test("a theme that can't be saved goes back, and says so", async () => {
+  const { user } = show({
+    settingsSetTheme: vi.fn(async () => ({
+      type: "rejected" as const,
+      error: { type: "couldNotSave" as const, detail: "disk full" },
+    })),
+  });
+  await input();
+  await user.click(theme("Dark"));
+  expect(screen.getByRole("alert")).toHaveTextContent("disk full");
+  expect(theme("Auto")).toBeChecked();
+  // It has nothing to do with the name field.
+  expect(await input()).toBeValid();
+});
+
+test("themes picked quickly are saved in order, and the last one stays", async () => {
+  const first = deferred<SettingsResult>();
+  const setTheme = vi
+    .fn<Api["settingsSetTheme"]>()
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce(savedTheme("dark"));
+  const { user } = show({ settingsSetTheme: setTheme });
+  await input();
+  theme("Auto").focus();
+  await user.keyboard("{ArrowRight}{ArrowRight}");
+  expect(theme("Dark")).toBeChecked();
+  expect(setTheme.mock.calls).toEqual([["light"]]);
+  await act(async () => first.resolve(savedTheme("light")));
+  expect(setTheme.mock.calls).toEqual([["light"], ["dark"]]);
+  expect(theme("Dark")).toBeChecked();
 });
 
 test("lists names and removes one", async () => {

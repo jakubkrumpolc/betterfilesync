@@ -3,9 +3,9 @@
 //! and on Windows 10, there is no Mica and the interface paints a plain
 //! background. This is the only app module that calls Windows APIs.
 
-use crate::views::WindowLook;
+use crate::views::{ThemeChoice, WindowLook};
 use tauri::window::{Effect, EffectsBuilder};
-use tauri::{Runtime, WebviewWindow};
+use tauri::{Runtime, Theme, WebviewWindow};
 
 /// The accent for light mode when Windows can't tell: Windows 11's default
 /// `AccentDark1`.
@@ -27,6 +27,19 @@ pub fn apply<R: Runtime>(window: &WebviewWindow<R>) -> WindowLook {
             .set_effects(EffectsBuilder::new().effect(Effect::Mica).build())
             .is_ok();
     current(mica)
+}
+
+/// Makes `window` light or dark: its title bar and Mica, and what the page
+/// gets from `prefers-color-scheme`, which the interface goes by.
+pub fn set_theme<R: Runtime>(window: &WebviewWindow<R>, theme: ThemeChoice) {
+    let theme = match theme {
+        ThemeChoice::Auto => None,
+        ThemeChoice::Light => Some(Theme::Light),
+        ThemeChoice::Dark => Some(Theme::Dark),
+    };
+    if let Err(e) = window.set_theme(theme) {
+        eprintln!("FileSync: can't set the window's theme: {e}");
+    }
 }
 
 /// The look with the accent colours read now.
