@@ -68,6 +68,8 @@ impl Env {
             .query_items(&ItemQueryView {
                 categories: vec![],
                 search: search.into(),
+                open: true,
+                toggled: vec![],
                 offset,
                 limit,
             })
@@ -415,6 +417,52 @@ fn query_pages_and_search() {
     // file-2 and file-20 to file-29.
     assert_eq!(page.total, 11);
     assert!(page.rows.iter().all(|r| r.path.contains("file-2")));
+}
+
+#[test]
+fn the_file_list_is_a_tree_whose_folders_close() {
+    let env = Env::new();
+    make(&env.left, &["Docs/in/a.txt", "Docs/b.txt", "c.txt"]);
+    env.view(Mode::Mirror);
+    let page = env.query("", 0, 10);
+    let rows: Vec<_> = page
+        .rows
+        .iter()
+        .map(|r| (r.path.as_str(), r.depth, r.parent))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("Docs", 0, None),
+            (r"Docs\in", 1, Some(0)),
+            (r"Docs\in\a.txt", 2, Some(1)),
+            (r"Docs\b.txt", 1, Some(0)),
+            ("c.txt", 0, None),
+        ]
+    );
+    // A row's key closes it.
+    let closed = |open, toggled: &[&str]| {
+        env.core
+            .query_items(&ItemQueryView {
+                categories: vec![],
+                search: String::new(),
+                open,
+                toggled: toggled.iter().map(|k| k.to_string()).collect(),
+                offset: 0,
+                limit: 10,
+            })
+            .unwrap()
+    };
+    let page = closed(true, &[&page.rows[1].key]);
+    assert_eq!((page.total, page.found), (4, 5));
+    let folder = page.rows[1].folder.as_ref().unwrap();
+    assert_eq!((folder.open, folder.files), (false, 1));
+    assert_eq!(closed(false, &[]).total, 2);
+
+    env.core.set_left_out("docs", true, &[]).unwrap();
+    let page = env.query("", 0, 10);
+    assert!(!page.rows[0].included && !page.rows[0].folder_left_out);
+    assert!(page.rows[1].folder_left_out);
 }
 
 #[test]

@@ -4,7 +4,7 @@ import type { Resolution } from "../../bindings/Resolution";
 import type { Sides } from "../../bindings/Sides";
 import { Checkbox, Menu } from "../../components/controls";
 import { Icon, type IconName } from "../../components/Icon";
-import { fmtBytes, fmtTime } from "../../lib/format";
+import { fmtBytes, fmtTime, plural } from "../../lib/format";
 import { actionLabel } from "../../lib/text";
 
 export const ROW_HEIGHT = 36;
@@ -32,6 +32,7 @@ function actionIcon(row: ItemRowView): [IconName, string] {
 
 /** The size on the side the action takes the file from. */
 function size(row: ItemRowView): string {
+  if (row.folder) return row.folder.files > 0 ? fmtBytes(row.folder.bytes) : "";
   if (row.kind === "dir") return "";
   const { action } = row;
   const fromRight =
@@ -41,11 +42,24 @@ function size(row: ItemRowView): string {
   return meta ? fmtBytes(meta.size) : "";
 }
 
-const WHY_UNAVAILABLE = {
-  yes: "Its folder is left out. Tick the folder to include it.",
-  checking: "Checking its folder…",
-  no: undefined,
-};
+const FOLDER_LEFT_OUT = "Its folder is left out. Tick the folder to include it.";
+/** Deeper folders are not indented further, or no room is left for names. */
+const MAX_INDENT = 8;
+
+/** What the action column says; `row.folder` adds what is in the folder. */
+function rowLabel(row: ItemRowView, names: Sides<string>): string {
+  const mismatch = row.note?.type === "conflict" && row.note.conflict.type === "kindMismatch";
+  const own =
+    mismatch && row.included
+      ? "File on one side, folder on the other"
+      : actionLabel(row, names);
+  if (row.folder === null) return own;
+  const { files, folders, matches } = row.folder;
+  const inside =
+    files > 0 ? plural(files, "file", "files") : plural(folders, "folder", "folders");
+  // A folder that is only there for what is in it has nothing to say itself.
+  return matches || !row.included ? `${own}, ${inside}` : inside;
+}
 
 export default function FileRow(p: {
   index: number;
@@ -55,7 +69,6 @@ export default function FileRow(p: {
   failed: boolean;
   names: Sides<string>;
   twoWay: boolean;
-  covered: "yes" | "no" | "checking";
   /** 0 for the one row (and its controls) that Tab reaches. */
   tabIndex: number;
   /** Near the bottom, so its menu opens upwards. */
@@ -64,13 +77,17 @@ export default function FileRow(p: {
   onFocus(): void;
   onKeyDown(e: KeyboardEvent<HTMLDivElement>): void;
   onTick(checked: boolean): void;
+  onToggle(open: boolean): void;
   onResolve(resolution: Resolution | null): void;
 }) {
   const { row, names, tabIndex } = p;
+  const folder = row?.folder ?? null;
   const props = {
     ref: p.register,
     role: "row",
     "aria-rowindex": p.index + 2,
+    "aria-level": row && row.depth + 1,
+    "aria-expanded": folder?.open,
     tabIndex,
     style: { top: p.top, height: ROW_HEIGHT } as CSSProperties,
     onFocus: p.onFocus,
@@ -87,16 +104,16 @@ export default function FileRow(p: {
 
   const cut = row.path.lastIndexOf("\\");
   const name = row.path.slice(cut + 1);
-  const folder = row.path.slice(0, Math.max(cut, 0));
   const note = row.note?.type === "conflict" ? row.note.conflict.type : null;
   // A choice for a left-out item would change nothing.
   const choose = p.twoWay && note !== null && note !== "kindMismatch" && row.included;
-  const label =
-    note === "kindMismatch" && row.included
-      ? "File on one side, folder on the other"
-      : actionLabel(row, names);
+  const label = rowLabel(row, names);
+  const indent = Math.min(row.depth, MAX_INDENT) * 18;
   const [icon, tone] = actionIcon(row);
-  const time = (ms: number | undefined) => (ms === undefined ? "—" : fmtTime(ms));
+  const time = (ms: number | undefined) => {
+    if (row.kind === "dir") return "";
+    return ms === undefined ? "—" : fmtTime(ms);
+  };
   // With one file there is nothing to keep two of; the engine would do nothing.
   const two = row.kind === "file" && row.left !== null && row.right !== null;
   const keep = (label: string, resolution: Resolution | null) => ({
@@ -110,26 +127,48 @@ export default function FileRow(p: {
         {row.category !== "skipped" && (
           <Checkbox
             checked={row.included}
+            mixed={folder?.partlyLeftOut}
             label={name}
             tabIndex={tabIndex}
-            unavailable={WHY_UNAVAILABLE[p.covered]}
+            unavailable={row.folderLeftOut ? FOLDER_LEFT_OUT : undefined}
             onChange={p.onTick}
           />
         )}
       </span>
-      <span role="gridcell" className="file-name">
-        <Icon name={row.kind === "dir" ? "folder" : "file"} />
-        <span className="cut path" title={name}>
+      <span
+        role="gridcell"
+        className={folder ? "file-name holds" : "file-name"}
+        style={{ paddingLeft: indent }}
+      >
+        {folder ? (
+          <button
+            type="button"
+            className="chev"
+            // The arrow keys do the same on the row.
+            tabIndex={-1}
+            aria-label={`${folder.open ? "Collapse" : "Expand"} ${name}`}
+            onClick={() => p.onToggle(!folder.open)}
+          >
+            <Icon name={folder.open ? "chevronDown" : "chevronRight"} />
+          </button>
+        ) : (
+          <span className="chev-room" />
+        )}
+        <Icon name={folder || row.kind === "dir" ? "folder" : "file"} />
+        <span
+          className="cut path"
+          title={row.path}
+          onClick={folder ? () => p.onToggle(!folder.open) : undefined}
+        >
           {name}
         </span>
       </span>
-      <span role="gridcell" className="cut path quiet" title={folder}>
-        {folder}
-      </span>
       <span role="gridcell" className="file-action">
-        <span className={`tone ${tone}`}>
-          <Icon name={icon} />
-        </span>
+        {(folder === null || folder.matches || !row.included) && (
+          <span className={`tone ${tone}`}>
+            <Icon name={icon} />
+          </span>
+        )}
         <span className="two-lines" title={label}>
           {label}
         </span>

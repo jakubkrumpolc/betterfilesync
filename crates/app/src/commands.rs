@@ -432,7 +432,8 @@ mod tests {
 
     #[test]
     fn version_is_the_package_version() {
-        assert_eq!(app_version(), "0.1.0");
+        let config = include_str!("../tauri.conf.json");
+        assert!(config.contains(&format!("\"version\": \"{}\"", app_version())));
     }
 
     fn view(state: RunStateView) -> ProgressView {

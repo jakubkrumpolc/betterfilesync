@@ -1108,7 +1108,7 @@ dependencies = [
 
 [[package]]
 name = "filesync-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "filesync-engine",
  "serde",
@@ -1126,7 +1126,7 @@ dependencies = [
 
 [[package]]
 name = "filesync-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "ctrlc",
@@ -1136,7 +1136,7 @@ dependencies = [
 
 [[package]]
 name = "filesync-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "chrono",

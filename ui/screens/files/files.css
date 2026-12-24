@@ -20,6 +20,12 @@
 .files-count {
   color: var(--text-3);
 }
+.files-folds {
+  display: flex;
+  gap: 16px;
+  margin-left: auto;
+  font-size: 13px;
+}
 
 .files-tools {
   display: flex;
@@ -112,7 +118,7 @@
 .file-cols {
   display: grid;
   grid-template-columns:
-    18px minmax(80px, 1.8fr) minmax(40px, 0.8fr) minmax(170px, 1.4fr) 62px
+    18px minmax(120px, 2.6fr) minmax(170px, 1.4fr) 62px
     136px 136px;
   align-items: center;
   gap: 8px;
@@ -186,7 +192,28 @@
   height: 14px;
 }
 .file-name > svg {
+  flex-shrink: 0;
   color: var(--text-3);
+}
+.file-name {
+  box-sizing: border-box;
+}
+.file-name .chev,
+.chev-room {
+  flex-shrink: 0;
+  width: 16px;
+  margin-right: -4px;
+}
+.file-name.holds {
+  font-weight: 600;
+}
+.file-name.holds > svg {
+  fill: currentColor;
+  stroke: none;
+  color: var(--folder);
+}
+.file-row.off .file-name.holds > svg {
+  color: var(--text-off);
 }
 .quiet {
   color: var(--text-3);
@@ -239,7 +266,7 @@
 @media (max-width: 880px) {
   .file-cols {
     grid-template-columns:
-      18px minmax(80px, 1.8fr) minmax(40px, 0.8fr) minmax(170px, 1.4fr) 62px
+      18px minmax(120px, 2.6fr) minmax(170px, 1.4fr) 62px
       96px 96px;
   }
 }

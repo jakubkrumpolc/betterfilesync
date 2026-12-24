@@ -3,9 +3,10 @@
 //! `Compared`, `Plan`, `Selection` and `Meta` never cross as they are.
 
 use filesync_engine::model::Meta;
+use filesync_engine::tree::{TreePage, TreeRow};
 use filesync_engine::{
     Action, BlockReason, Blocked, Category, ConflictKind, Count, DeviceInfo, DeviceKind, FolderRef,
-    FolderRow, Guard, ItemRow, Kind, Mode, Note, PerSide, ProblemKind, RelPath, Resolution, RunEnd,
+    FolderRow, Guard, Kind, Mode, Note, PerSide, ProblemKind, RelPath, Resolution, RunEnd,
     RunReport, Selection, Side, Summary, Totals, Warning, Way,
 };
 use serde::{Deserialize, Serialize};
@@ -279,6 +280,9 @@ pub struct SelectionResult {
 pub struct ItemQueryView {
     pub categories: Vec<Category>,
     pub search: String,
+    /// Whether folders are open, except those whose key is in `toggled`.
+    pub open: bool,
+    pub toggled: Vec<String>,
     pub offset: u32,
     pub limit: u32,
 }
@@ -349,8 +353,31 @@ pub struct ItemRowView {
     pub note: Option<NoteView>,
     pub resolution: Option<Resolution>,
     pub included: bool,
+    /// A folder above it is left out, which including the row can't undo.
+    pub folder_left_out: bool,
     pub left: Option<MetaView>,
     pub right: Option<MetaView>,
+    /// Folders above it.
+    pub depth: u32,
+    /// Where in the list the row of its folder is.
+    pub parent: Option<u32>,
+    /// For a folder with matching items in it.
+    pub folder: Option<FolderPartView>,
+}
+
+/// The matching items in a folder. Counts what is included, or everything
+/// when nothing is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct FolderPartView {
+    pub open: bool,
+    /// The folder itself matches; otherwise it is only there for what is in it.
+    pub matches: bool,
+    pub files: u64,
+    pub folders: u64,
+    pub bytes: u64,
+    pub partly_left_out: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -358,7 +385,10 @@ pub struct ItemRowView {
 #[ts(export)]
 pub struct ItemPage {
     pub rows: Vec<ItemRowView>,
+    /// Rows in the whole list, with what is in closed folders taken away.
     pub total: u32,
+    /// Matching items, in closed folders too.
+    pub found: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -907,7 +937,19 @@ pub fn note_view(n: &Note) -> NoteView {
     }
 }
 
-pub fn item_row_view(row: &ItemRow, sel: &Selection) -> ItemRowView {
+pub fn item_page(page: &TreePage, sel: &Selection) -> ItemPage {
+    ItemPage {
+        rows: page.rows.iter().map(|r| item_row_view(r, sel)).collect(),
+        total: count(page.total),
+        found: count(page.found),
+    }
+}
+
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+fn item_row_view(row: &TreeRow, sel: &Selection) -> ItemRowView {
     ItemRowView {
         path: rel_display(&row.path),
         key: row.key.as_str().to_string(),
@@ -917,8 +959,19 @@ pub fn item_row_view(row: &ItemRow, sel: &Selection) -> ItemRowView {
         note: row.note.as_ref().map(note_view),
         resolution: sel.resolutions.get(&row.key).copied(),
         included: row.included,
+        folder_left_out: row.folder_left_out,
         left: row.left.as_ref().map(meta_view),
         right: row.right.as_ref().map(meta_view),
+        depth: count(row.depth),
+        parent: row.parent.map(count),
+        folder: row.folder.map(|f| FolderPartView {
+            open: f.open,
+            matches: f.matches,
+            files: f.files,
+            folders: f.folders,
+            bytes: f.bytes,
+            partly_left_out: f.partly_left_out,
+        }),
     }
 }
 

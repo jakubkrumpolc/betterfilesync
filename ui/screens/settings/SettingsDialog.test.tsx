@@ -5,6 +5,7 @@ import { type Api, ApiContext } from "../../api";
 import type { SettingsResult } from "../../bindings/SettingsResult";
 import type { SettingsView } from "../../bindings/SettingsView";
 import { fixtureSettings } from "../../demo/fixtures";
+import { RELEASES } from "../../lib/releases";
 import { makeFakeApi } from "../../test/fakeApi";
 import SettingsDialog from "./SettingsDialog";
 
@@ -137,13 +138,30 @@ test("shows version", async () => {
   expect(await screen.findByText("FileSync 1.2.3")).toBeInTheDocument();
 });
 
+test("What's new opens over the settings, newest version first", async () => {
+  const { onClose, user } = show();
+  const link = await screen.findByRole("button", { name: "What's new" });
+  await user.click(link);
+  const news = screen.getByRole("dialog", { name: "What's new in FileSync" });
+  const versions = within(news).getAllByRole("heading", { level: 3 });
+  expect(versions.map((h) => h.textContent)).toEqual(RELEASES.map((r) => `Version ${r.version}`));
+  expect(within(news).getAllByRole("listitem").length).toBeGreaterThan(RELEASES.length);
+
+  // Closing it goes back to the settings.
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog", { name: "What's new in FileSync" })).toBeNull();
+  expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
+  expect(link).toHaveFocus();
+  expect(onClose).not.toHaveBeenCalled();
+});
+
 test("settings that can't be read show a message, not an empty list", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   show({ settingsGet: vi.fn(async () => Promise.reject("boom")) });
   expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load your settings.");
   expect(screen.queryByRole("list")).toBeNull();
   expect(screen.queryByRole("textbox")).toBeNull();
-  expect(screen.getByText("FileSync 0.1.0")).toBeInTheDocument();
+  expect(screen.getByText("FileSync 0.2.0")).toBeInTheDocument();
 });
 
 test("a double or held Enter adds once", async () => {

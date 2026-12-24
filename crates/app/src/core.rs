@@ -15,10 +15,10 @@ use crate::session::Session;
 use crate::settings::SettingsStore;
 use crate::views::{
     AppError, CompareOutcome, CompareView, FolderRowView, ItemPage, ItemQueryView, SelectionResult,
-    Sides, item_row_view, side_view,
+    Sides, item_page, side_view,
 };
 use filesync_engine::fs::{Fs, RealFs};
-use filesync_engine::summary::{self, ItemQuery};
+use filesync_engine::tree::{TreeQuery, query_tree};
 use filesync_engine::{
     CompareError, CompareRequest, Compared, ConflictKind, Engine, Key, Mode, Note, PerSide,
     Platform, RelPath, Resolution, ScanProgress, Selection, platform,
@@ -348,18 +348,18 @@ impl AppCore {
     pub fn query_items(&self, q: &ItemQueryView) -> Result<ItemPage, AppError> {
         let slot = lock(&self.session);
         let session = slot.as_ref().ok_or(AppError::NoSession)?;
-        let query = ItemQuery {
+        let query = TreeQuery {
             categories: q.categories.clone(),
             search: q.search.clone(),
+            open: q.open,
+            // Looked up only, so a key that names nothing does no harm.
+            toggled: q.toggled.iter().map(|k| RelPath::new(k).key()).collect(),
             offset: q.offset as usize,
             limit: q.limit.min(QUERY_LIMIT_MAX) as usize,
         };
         let sel = &session.selection;
-        let (rows, total) = summary::query_items(&session.compared.comparison, sel, &query);
-        Ok(ItemPage {
-            rows: rows.iter().map(|r| item_row_view(r, sel)).collect(),
-            total: u32::try_from(total).unwrap_or(u32::MAX),
-        })
+        let page = query_tree(&session.compared.comparison, sel, &query);
+        Ok(item_page(&page, sel))
     }
 }
 
@@ -436,6 +436,8 @@ mod tests {
         ItemQueryView {
             categories: vec![],
             search: String::new(),
+            open: true,
+            toggled: vec![],
             offset: 0,
             limit: 10,
         }

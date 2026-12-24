@@ -17,6 +17,7 @@ pub mod state;
 pub mod summary;
 #[cfg(test)]
 pub(crate) mod testutil;
+pub mod tree;
 
 // The facade and the types its callers work with.
 pub use compare::{Action, Comparison, ConflictKind, Item, Note, Way};
@@ -35,7 +36,4 @@ pub use plan::{Op, OpKind, Plan};
 pub use platform::{Device, DeviceInfo, DeviceKind, FolderRef, Location, Platform, Space};
 pub use scan::{BlockReason, Blocked};
 pub use selection::{Resolution, Selection};
-pub use summary::{
-    Category, Count, FolderRow, ItemQuery, ItemRow, Summary, Totals, Warning, folder_rows,
-    query_items,
-};
+pub use summary::{Category, Count, FolderRow, Summary, Totals, Warning, folder_rows};

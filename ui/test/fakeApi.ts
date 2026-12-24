@@ -58,7 +58,7 @@ export function makeFakeApi(overrides: Partial<Api> = {}): Api & { emit: Emitter
   const done = () => Promise.resolve();
 
   const api: Api = {
-    appVersion: vi.fn(async () => "0.1.0"),
+    appVersion: vi.fn(async () => "0.2.0"),
     windowLook: vi.fn(async () => fixtureLook),
     listDevices: vi.fn(async () => fixtureDevices),
     inspectFolder: vi.fn(async () => fixtureLeftStatus),
@@ -69,7 +69,7 @@ export function makeFakeApi(overrides: Partial<Api> = {}): Api & { emit: Emitter
     setLooseFiles: vi.fn(async () => selection),
     setOptedIn: vi.fn(async () => selection),
     setResolution: vi.fn(async () => selection),
-    queryItems: vi.fn(async () => ({ rows: [], total: 0 })),
+    queryItems: vi.fn(async () => ({ rows: [], total: 0, found: 0 })),
     startSync: vi.fn(async () => ({ type: "done" as const, report })),
     pauseSync: vi.fn(done),
     resumeSync: vi.fn(done),

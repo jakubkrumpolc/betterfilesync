@@ -38,7 +38,11 @@ impl Selection {
     }
 
     fn covers(set: &BTreeSet<Key>, key: &Key) -> bool {
-        !set.is_empty() && (set.contains(key) || key.ancestors().any(|a| set.contains(&a)))
+        // Asked for every item, and most often there are only a few.
+        if set.len() <= 16 {
+            return set.iter().any(|k| key.is_within(k));
+        }
+        set.contains(key) || key.ancestors().any(|a| set.contains(&a))
     }
 
     /// The resolution that applies to `item`. A kind mismatch can't be resolved.
@@ -63,7 +67,13 @@ impl Selection {
 
     /// The action that will run for `item` once the selection is applied.
     pub fn effective_action(&self, item: &Item) -> Action {
-        if self.is_left_out(&item.path.key()) {
+        self.effective_action_at(&item.path.key(), item)
+    }
+
+    /// The same for an item whose key is at hand; making one takes a while
+    /// when there are a million.
+    pub(crate) fn effective_action_at(&self, key: &Key, item: &Item) -> Action {
+        if self.is_left_out(key) {
             Action::Nothing
         } else {
             self.chosen_action(item)
@@ -72,8 +82,7 @@ impl Selection {
 
     /// The action for `item` when it is not left out.
     pub(crate) fn chosen_action(&self, item: &Item) -> Action {
-        let key = item.path.key();
-        if item.note == Some(Note::DeletedOnRight) && self.is_opted_in(&key) {
+        if item.note == Some(Note::DeletedOnRight) && self.is_opted_in(&item.path.key()) {
             return Action::Copy(Way::ToRight);
         }
         match self.resolution_for(item) {

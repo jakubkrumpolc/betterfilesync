@@ -494,6 +494,10 @@ const item = (more: Partial<ItemRowView> = {}): ItemRowView => ({
   included: true,
   left: null,
   right: null,
+  folderLeftOut: false,
+  depth: 0,
+  parent: null,
+  folder: null,
   ...more,
 });
 

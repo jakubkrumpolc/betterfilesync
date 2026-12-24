@@ -30,7 +30,7 @@ const leftOut = new Set<string>();
 
 /** A fake Api that answers from the fixtures. Events never fire. */
 export const demoApi: Api = {
-  appVersion: async () => "0.1.0",
+  appVersion: async () => "0.2.0",
   // A browser has no Mica, so screenshots need the opaque background.
   windowLook: async () => ({ ...fixtureLook, mica: false }),
   listDevices: async () => fixtureDevices,

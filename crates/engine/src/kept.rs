@@ -23,7 +23,9 @@ type Open<'a> = Vec<(&'a Key, bool)>;
 impl KeptFolders {
     /// The kept folders when `sel` runs on the whole comparison.
     pub fn of(cmp: &Comparison, sel: &Selection) -> KeptFolders {
-        KeptFolders::among(cmp, &cmp.items, |_, item| sel.effective_action(item))
+        KeptFolders::among(cmp, &cmp.items, |key, item| {
+            sel.effective_action_at(key, item)
+        })
     }
 
     /// The kept folders among `items`, a run of `cmp.items` in key order, so

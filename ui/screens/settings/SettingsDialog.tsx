@@ -14,6 +14,7 @@ import { Button, Dialog } from "../../components/controls";
 import { Icon } from "../../components/Icon";
 import { settingsErrorText, settingsProblemText } from "../../lib/text";
 import "./settings.css";
+import WhatsNew from "./WhatsNew";
 
 export default function SettingsDialog(p: { onClose(): void }) {
   const api = useApi();
@@ -23,6 +24,7 @@ export default function SettingsDialog(p: { onClose(): void }) {
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [showBuiltIn, setShowBuiltIn] = useState(false);
+  const [showNews, setShowNews] = useState(false);
   const errorId = useId();
   const builtInId = useId();
 
@@ -110,84 +112,92 @@ export default function SettingsDialog(p: { onClose(): void }) {
   };
 
   return (
-    <Dialog title="Settings" onClose={p.onClose}>
-      <div className="settings" onKeyDown={ignoreHeldEnter}>
-        <h3>Always leave out</h3>
-        <p>
-          Folders and files with these names are skipped in every transfer. Use * as a wildcard.
-        </p>
-        {loadFailed && (
-          <p className="settings-error" role="alert">
-            Couldn't load your settings.
+    <>
+      <Dialog title="Settings" onClose={p.onClose}>
+        <div className="settings" onKeyDown={ignoreHeldEnter}>
+          <h3>Always leave out</h3>
+          <p>
+            Folders and files with these names are skipped in every transfer. Use * as a wildcard.
           </p>
-        )}
-        {problem && (
-          <p className="settings-error" role="alert">
-            {problem.strong}
-            {problem.rest}
-          </p>
-        )}
-        {settings && (
-          <>
-            {settings.alwaysLeaveOut.length > 0 && (
-              <ul ref={names} className="settings-names" aria-label="Always leave out">
-                {settings.alwaysLeaveOut.map((n, i) => (
-                  <li key={n}>
-                    <span title={n}>{n}</span>
-                    <button type="button" aria-label={`Remove ${n}`} onClick={() => remove(n, i)}>
-                      <Icon name="close" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <form className="settings-add" onSubmit={add}>
-              <input
-                ref={input}
-                type="text"
-                aria-label="Name to leave out"
-                aria-invalid={error !== null}
-                aria-describedby={error === null ? undefined : errorId}
-                placeholder="Name, such as node_modules"
-                spellCheck={false}
-                autoComplete="off"
-                value={name}
-                onChange={(e) => {
-                  setName(e.target.value);
-                  setError(null);
-                }}
-              />
-              <Button variant="secondary" type="submit">
-                Add
-              </Button>
-            </form>
-            {error && (
-              <p id={errorId} className="settings-error" role="alert">
-                {error}
-              </p>
-            )}
-            <p className="settings-note">Changes apply the next time you compare.</p>
-            <button
-              type="button"
-              className="settings-disclosure"
-              aria-expanded={showBuiltIn}
-              aria-controls={showBuiltIn ? builtInId : undefined}
-              onClick={() => setShowBuiltIn((open) => !open)}
-            >
-              <Icon name={showBuiltIn ? "chevronDown" : "chevronRight"} />
-              Show built-in names
-            </button>
-            {showBuiltIn && (
-              <ul id={builtInId} className="settings-builtin" aria-label="Built-in names">
-                {settings.builtIn.map((n) => (
-                  <li key={n}>{n}</li>
-                ))}
-              </ul>
-            )}
-          </>
-        )}
-        {version !== null && <p className="settings-version">FileSync {version}</p>}
-      </div>
-    </Dialog>
+          {loadFailed && (
+            <p className="settings-error" role="alert">
+              Couldn't load your settings.
+            </p>
+          )}
+          {problem && (
+            <p className="settings-error" role="alert">
+              {problem.strong}
+              {problem.rest}
+            </p>
+          )}
+          {settings && (
+            <>
+              {settings.alwaysLeaveOut.length > 0 && (
+                <ul ref={names} className="settings-names" aria-label="Always leave out">
+                  {settings.alwaysLeaveOut.map((n, i) => (
+                    <li key={n}>
+                      <span title={n}>{n}</span>
+                      <button type="button" aria-label={`Remove ${n}`} onClick={() => remove(n, i)}>
+                        <Icon name="close" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <form className="settings-add" onSubmit={add}>
+                <input
+                  ref={input}
+                  type="text"
+                  aria-label="Name to leave out"
+                  aria-invalid={error !== null}
+                  aria-describedby={error === null ? undefined : errorId}
+                  placeholder="Name, such as node_modules"
+                  spellCheck={false}
+                  autoComplete="off"
+                  value={name}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    setError(null);
+                  }}
+                />
+                <Button variant="secondary" type="submit">
+                  Add
+                </Button>
+              </form>
+              {error && (
+                <p id={errorId} className="settings-error" role="alert">
+                  {error}
+                </p>
+              )}
+              <p className="settings-note">Changes apply the next time you compare.</p>
+              <button
+                type="button"
+                className="settings-disclosure"
+                aria-expanded={showBuiltIn}
+                aria-controls={showBuiltIn ? builtInId : undefined}
+                onClick={() => setShowBuiltIn((open) => !open)}
+              >
+                <Icon name={showBuiltIn ? "chevronDown" : "chevronRight"} />
+                Show built-in names
+              </button>
+              {showBuiltIn && (
+                <ul id={builtInId} className="settings-builtin" aria-label="Built-in names">
+                  {settings.builtIn.map((n) => (
+                    <li key={n}>{n}</li>
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
+          <div className="settings-version">
+            {version !== null && <span>FileSync {version}</span>}
+            <Button variant="link" onClick={() => setShowNews(true)}>
+              What's new
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+      {showNews && <WhatsNew onClose={() => setShowNews(false)} />}
+    </>
   );
 }

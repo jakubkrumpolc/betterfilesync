@@ -53,6 +53,11 @@ export function relativeTime(thenMs: number, nowMs: number): string {
     : MONTH_DAY_YEAR.format(then);
 }
 
+const LONG_DAY = new Intl.DateTimeFormat("en-US", { dateStyle: "long", timeZone: "UTC" });
+
+/** `December 24, 2026`, from `2026-12-24`. */
+export const fmtDay = (day: string): string => LONG_DAY.format(new Date(`${day}T00:00:00Z`));
+
 /** `45 s`, `1 min 25 s`, `2 h 5 min`. */
 export function fmtSpan(seconds: number): string {
   // Round first, then branch, so 59.6 s is "1 min".

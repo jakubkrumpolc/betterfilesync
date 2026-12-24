@@ -6,6 +6,7 @@ import App from "../../App";
 import type { Api } from "../../api";
 import type { ActionView } from "../../bindings/ActionView";
 import type { Category } from "../../bindings/Category";
+import type { FolderPartView } from "../../bindings/FolderPartView";
 import type { FolderRowView } from "../../bindings/FolderRowView";
 import type { ItemPage } from "../../bindings/ItemPage";
 import type { ItemQueryView } from "../../bindings/ItemQueryView";
@@ -65,8 +66,12 @@ function item(path: string, more: Partial<ItemRowView> = {}): ItemRowView {
     note: null,
     resolution: null,
     included: true,
+    folderLeftOut: false,
     left: { size: 1000, modifiedMs: 0 },
     right: null,
+    depth: 0,
+    parent: null,
+    folder: null,
     ...more,
   };
 }
@@ -75,12 +80,14 @@ function item(path: string, more: Partial<ItemRowView> = {}): ItemRowView {
 function backend(rows: ItemRowView[] | number) {
   return vi.fn(async (q: ItemQueryView): Promise<ItemPage> => {
     if (typeof rows !== "number") {
-      return { rows: rows.slice(q.offset, q.offset + q.limit), total: rows.length };
+      const page = rows.slice(q.offset, q.offset + q.limit);
+      return { rows: page, total: rows.length, found: rows.length };
     }
     const n = Math.max(0, Math.min(q.limit, rows - q.offset));
     return {
       rows: Array.from({ length: n }, (_, i) => item(`f${q.offset + i}.txt`)),
       total: rows,
+      found: rows,
     };
   });
 }
@@ -104,7 +111,7 @@ async function show(api: Api, initial: AppState = files()) {
   return view;
 }
 
-const grid = () => screen.getByRole("grid");
+const grid = () => screen.getByRole("treegrid");
 const scroller = () => grid().querySelector<HTMLElement>(".file-scroll")!;
 /** The rows of the list, without the header. */
 const rows = () => within(grid()).queryAllByRole("row").slice(1);
@@ -139,6 +146,7 @@ function deferred<T>() {
 const page = (names: string[], total = names.length): ItemPage => ({
   rows: names.map((n) => item(n)),
   total,
+  found: total,
 });
 
 test("only visible pages are fetched", async () => {
@@ -146,7 +154,14 @@ test("only visible pages are fetched", async () => {
   await show(api);
 
   expect(offsets(api)).toEqual([0]);
-  expect(asked(api)[0]).toEqual({ categories: [], search: "", offset: 0, limit: 200 });
+  expect(asked(api)[0]).toEqual({
+    categories: [],
+    search: "",
+    open: true,
+    toggled: [],
+    offset: 0,
+    limit: 200,
+  });
   expect(screen.getByText("100,000 items")).toBeInTheDocument();
   expect(grid()).toHaveAttribute("aria-rowcount", "100001");
   expect(rows().length).toBeGreaterThan(10);
@@ -178,14 +193,13 @@ test("shows the columns of a row", async () => {
   expect(headers).toEqual([
     "",
     "Name",
-    "Folder",
     "Action",
     "Size",
     "Modified on Samsung T7",
     "Modified on HOMENAS",
   ]);
   const row = rowOf("hero.png");
-  expect(row).toHaveTextContent("assets\\img");
+  expect(within(row).getByTitle("assets\\img\\hero.png")).toBeInTheDocument();
   expect(row).toHaveTextContent("Replace on HOMENAS");
   expect(row).toHaveTextContent("2.5 MB");
   expect(row).toHaveTextContent("2026");
@@ -203,6 +217,8 @@ test("filter chip sets categories and refetches", async () => {
   expect(asked(api).at(-1)).toEqual({
     categories: ["changed", "replacesNewer"],
     search: "",
+    open: true,
+    toggled: [],
     offset: 0,
     limit: 200,
   });
@@ -364,17 +380,14 @@ const out = { included: false, action: { type: "nothing" } } as const;
 
 test("a file under a left-out folder can't be ticked here", async () => {
   const api = makeFakeApi({
-    queryItems: backend([item("Deps\\Lib\\x.js", out), item("docs\\a.txt", out)]),
-    folderRows: vi.fn(async (parent: string) =>
-      parent === "Deps"
-        ? [folder("Deps\\Lib", true)]
-        : [folder("Deps", true), folder("docs", false)],
-    ),
+    queryItems: backend([
+      item("Deps\\Lib\\x.js", { ...out, folderLeftOut: true }),
+      item("docs\\a.txt", out),
+    ]),
   });
   await show(api);
 
   const covered = box("x.js");
-  await waitFor(() => expect(box("a.txt")).not.toHaveAttribute("aria-disabled"));
   expect(covered).toHaveAttribute("aria-disabled", "true");
   expect(covered).toHaveAccessibleDescription(
     "Its folder is left out. Tick the folder to include it.",
@@ -387,6 +400,154 @@ test("a file under a left-out folder can't be ticked here", async () => {
   // Left out on its own: ticking it works.
   await userEvent.click(box("a.txt"));
   await waitFor(() => expect(api.setLeftOut).toHaveBeenCalledWith("docs/a.txt", false, [""]));
+});
+
+const part = (more: Partial<FolderPartView> = {}): FolderPartView => ({
+  open: true,
+  matches: false,
+  files: 2,
+  folders: 1,
+  bytes: 3_000_000,
+  partlyLeftOut: false,
+  ...more,
+});
+const same = { category: "same", action: { type: "nothing" }, kind: "dir" } as const;
+
+/** docs (in (a.txt), b.txt) and c.txt, which close as in the engine. */
+function treeBackend() {
+  return vi.fn(async (q: ItemQueryView): Promise<ItemPage> => {
+    const isOpen = (key: string) => q.open !== q.toggled.includes(key);
+    const [docs, inner] = [isOpen("docs"), isOpen("docs/in")];
+    const rows = [
+      item("docs", { ...same, folder: part({ open: docs }) }),
+      ...(docs
+        ? [
+            item("docs\\in", {
+              kind: "dir",
+              depth: 1,
+              parent: 0,
+              folder: part({ open: inner, matches: true, files: 1, folders: 0, bytes: 1000 }),
+            }),
+            ...(inner ? [item("docs\\in\\a.txt", { depth: 2, parent: 1 })] : []),
+            item("docs\\b.txt", { depth: 1, parent: 0 }),
+          ]
+        : []),
+      item("c.txt"),
+    ];
+    return { rows, total: rows.length, found: 4 };
+  });
+}
+const names = () =>
+  rows().map((r) => r.querySelector(".file-name")!.textContent);
+
+test("folders say what is in them", async () => {
+  await show(makeFakeApi({ queryItems: treeBackend() }));
+  expect(names()).toEqual(["docs", "in", "a.txt", "b.txt", "c.txt"]);
+  expect(screen.getByText("4 items")).toBeInTheDocument();
+  const docs = rowOf("docs");
+  expect(docs).toHaveAttribute("aria-expanded", "true");
+  expect(docs).toHaveAttribute("aria-level", "1");
+  expect(docs).toHaveTextContent("2 files");
+  expect(docs).toHaveTextContent("3 MB");
+  // It is on both sides, so nothing happens to the folder itself.
+  expect(docs).not.toHaveTextContent("Same");
+  expect(rowOf("in")).toHaveTextContent("Copy to HOMENAS, 1 file");
+  expect(rowOf("a.txt")).toHaveAttribute("aria-level", "3");
+  expect(rowOf("a.txt")).not.toHaveAttribute("aria-expanded");
+});
+
+test("a folder closes and opens", async () => {
+  const api = makeFakeApi({ queryItems: treeBackend() });
+  await show(api);
+  await userEvent.click(screen.getByRole("button", { name: "Collapse in" }));
+  await waitFor(() => expect(names()).toEqual(["docs", "in", "b.txt", "c.txt"]));
+  expect(rowOf("in")).toHaveAttribute("aria-expanded", "false");
+  expect(asked(api).at(-1)).toMatchObject({ open: true, toggled: ["docs/in"] });
+  await userEvent.click(screen.getByRole("button", { name: "Expand in" }));
+  await waitFor(() => expect(names()).toContain("a.txt"));
+
+  // Its name does the same.
+  await userEvent.click(within(rowOf("docs")).getByText("docs"));
+  await waitFor(() => expect(names()).toEqual(["docs", "c.txt"]));
+});
+
+test("collapse all and expand all", async () => {
+  await show(makeFakeApi({ queryItems: treeBackend() }));
+  await userEvent.click(screen.getByRole("button", { name: "Collapse all" }));
+  await waitFor(() => expect(names()).toEqual(["docs", "c.txt"]));
+  await userEvent.click(screen.getByRole("button", { name: "Expand docs" }));
+  await waitFor(() => expect(names()).toEqual(["docs", "in", "b.txt", "c.txt"]));
+  await userEvent.click(screen.getByRole("button", { name: "Expand all" }));
+  await waitFor(() => expect(names()).toHaveLength(5));
+});
+
+test("a search opens the folders, and leaves them as they were", async () => {
+  vi.useFakeTimers();
+  const api = makeFakeApi({ queryItems: treeBackend() });
+  await show(api);
+  fireEvent.click(screen.getByRole("button", { name: "Collapse all" }));
+  await act(async () => {});
+  const search = screen.getByPlaceholderText("Search by name");
+  fireEvent.change(search, { target: { value: "a" } });
+  await act(() => vi.advanceTimersByTimeAsync(250));
+  expect(asked(api).at(-1)).toMatchObject({ search: "a", open: true, toggled: [] });
+  fireEvent.click(screen.getByRole("button", { name: "Collapse docs" }));
+  await act(async () => {});
+  expect(asked(api).at(-1)).toMatchObject({ search: "a", toggled: ["docs"] });
+  fireEvent.change(search, { target: { value: "" } });
+  await act(() => vi.advanceTimersByTimeAsync(250));
+  expect(asked(api).at(-1)).toMatchObject({ search: "", open: false, toggled: [] });
+});
+
+test("folders are used from the keyboard", async () => {
+  await show(makeFakeApi({ queryItems: treeBackend() }));
+  const user = userEvent.setup();
+  rowOf("a.txt").focus();
+  // To its folder, close it, and on to the one around it.
+  await user.keyboard("{ArrowLeft}");
+  expect(rowOf("in")).toHaveFocus();
+  await user.keyboard("{ArrowLeft}");
+  await waitFor(() => expect(names()).not.toContain("a.txt"));
+  expect(rowOf("in")).toHaveFocus();
+  await user.keyboard("{ArrowRight}");
+  await waitFor(() => expect(names()).toContain("a.txt"));
+  await user.keyboard("{ArrowRight}");
+  expect(rowOf("a.txt")).toHaveFocus();
+  await user.keyboard("{ArrowLeft}{ArrowLeft}");
+  await waitFor(() => expect(names()).not.toContain("a.txt"));
+  await user.keyboard("{ArrowLeft}");
+  expect(rowOf("docs")).toHaveFocus();
+});
+
+test("a folder is ticked as a whole", async () => {
+  const list = [item("docs", { ...same, folder: part({ partlyLeftOut: true }) })];
+  const api = makeFakeApi({ queryItems: backend(list) });
+  await show(api);
+  expect(box("docs")).toBePartiallyChecked();
+  await userEvent.click(box("docs"));
+  await waitFor(() => expect(api.setLeftOut).toHaveBeenCalledWith("docs", true, [""]));
+});
+
+test("a left-out folder says so", async () => {
+  const list = [item("docs", { ...same, included: false, folder: part() })];
+  await show(makeFakeApi({ queryItems: backend(list) }));
+  expect(rowOf("docs")).toHaveTextContent("Left out, 2 files");
+  expect(box("docs")).not.toBeChecked();
+});
+
+test("the header names the folder that was scrolled into", async () => {
+  const api = makeFakeApi({
+    queryItems: vi.fn(async (q: ItemQueryView) => ({
+      rows: Array.from({ length: q.limit }, (_, i) =>
+        item(`docs\\in\\f${q.offset + i}.txt`, { depth: 2, parent: 1 }),
+      ),
+      total: 1000,
+      found: 1000,
+    })),
+  });
+  await show(api);
+  await scrollToRow(300);
+  expect(screen.getByRole("columnheader", { name: /^Name/ })).toHaveTextContent("Name in docs\\in");
 });
 
 const conflict = (more: Partial<ItemRowView> = {}) =>
@@ -476,6 +637,7 @@ test("a reply from before a selection change never lands", async () => {
       return Promise.resolve({
         rows: Array.from({ length: 200 }, (_, i) => item(`${q.offset + i}-${name}`)),
         total: 1000,
+        found: 1000,
       });
     }),
   });

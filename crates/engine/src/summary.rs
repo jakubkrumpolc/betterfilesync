@@ -2,8 +2,8 @@
 
 use crate::compare::{Action, Comparison, Item, Note, Way};
 use crate::kept::KeptFolders;
-use crate::model::{Kind, Meta, PerSide, Side};
-use crate::paths::{Key, RelPath, fold};
+use crate::model::{Kind, PerSide, Side};
+use crate::paths::{Key, RelPath};
 use crate::scan::Blocked;
 use crate::selection::{Selection, is_file_on, item_is_file, present, subtree};
 use serde::{Deserialize, Serialize};
@@ -254,7 +254,7 @@ pub fn summarize(cmp: &Comparison, sel: &Selection) -> Summary {
             continue;
         }
         let is_file = item_is_file(item);
-        let action = kept.apply(key, sel.effective_action(item));
+        let action = kept.apply(key, sel.effective_action_at(key, item));
         let work = work(item, action);
         for side in [Side::Left, Side::Right] {
             if *work.removes_file.get(side) {
@@ -505,74 +505,6 @@ pub fn folder_rows(cmp: &Comparison, sel: &Selection, parent: &RelPath) -> Vec<F
     rows
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ItemQuery {
-    /// Empty means everything except `Same`.
-    pub categories: Vec<Category>,
-    /// Case-insensitive substring of the path.
-    pub search: String,
-    pub offset: usize,
-    pub limit: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ItemRow {
-    pub path: RelPath,
-    /// The item's key, for [`Selection`]'s sets as it is.
-    pub key: Key,
-    pub kind: Kind,
-    pub category: Category,
-    /// What will run once the selection is applied.
-    pub action: Action,
-    pub note: Option<Note>,
-    /// False when left out, or deleted on the right and not opted in.
-    pub included: bool,
-    pub left: Option<Meta>,
-    pub right: Option<Meta>,
-}
-
-/// One page of matching items, and the total number of matches.
-pub fn query_items(cmp: &Comparison, sel: &Selection, q: &ItemQuery) -> (Vec<ItemRow>, usize) {
-    let needle = fold(&q.search);
-    let kept = KeptFolders::of(cmp, sel);
-    let mut total = 0;
-    let mut page = Vec::new();
-    for (key, item) in &cmp.items {
-        let action = sel.effective_action(item);
-        let runs = kept.apply(key, action);
-        let cat = if runs == action {
-            category(item, sel)
-        } else {
-            Category::LeftAlone
-        };
-        let wanted = if q.categories.is_empty() {
-            cat != Category::Same
-        } else {
-            q.categories.contains(&cat)
-        };
-        if !wanted || !(needle.is_empty() || key.as_str().contains(&needle)) {
-            continue;
-        }
-        if total >= q.offset && page.len() < q.limit {
-            page.push(ItemRow {
-                path: item.path.clone(),
-                key: key.clone(),
-                kind: item.left.or(item.right).map_or(Kind::Dir, |p| p.kind),
-                category: cat,
-                action: runs,
-                note: item.note.clone(),
-                included: !sel.is_left_out(key) && cat != Category::DeletedOnRight,
-                left: item.left.map(|p| p.meta),
-                right: item.right.map(|p| p.meta),
-            });
-        }
-        total += 1;
-    }
-    (page, total)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -581,6 +513,7 @@ mod tests {
     use crate::paths::RelPath;
     use crate::selection::Selection;
     use crate::testutil::*;
+    use crate::tree::find_items;
 
     fn base() -> Comparison {
         compare(
@@ -1138,15 +1071,11 @@ mod tests {
         // The rows and the file list agree.
         assert_eq!(row(&c, &sel, "", "old", false).remove_folders, 0);
         assert_eq!(row(&c, &sel, "", "gone", false).remove_folders, 1);
-        let q = ItemQuery {
-            categories: vec![Category::Remove],
-            search: String::new(),
-            offset: 0,
-            limit: 10,
-        };
         let paths = |c: &Comparison, sel: &Selection| -> Vec<String> {
-            let (rows, _) = query_items(c, sel, &q);
-            rows.iter().map(|r| r.path.as_str().to_string()).collect()
+            find_items(c, sel, &[Category::Remove], "")
+                .iter()
+                .map(|f| f.item.path.as_str().to_string())
+                .collect()
         };
         assert_eq!(paths(&c, &sel), ["gone", "old/a", "old/in/b"]);
         // A row that is left out itself shows what it would do if put back.
@@ -1274,24 +1203,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("Photos", key("photos")), ("", key(""))]
         );
-        let q = ItemQuery {
-            categories: vec![],
-            search: String::new(),
-            offset: 0,
-            limit: 10,
-        };
-        let (items, _) = query_items(&c, &Selection::default(), &q);
-        assert_eq!(
-            items
-                .iter()
-                .map(|r| (r.path.as_str(), r.key.clone()))
-                .collect::<Vec<_>>(),
-            [
-                ("Photos", key("photos")),
-                ("Photos/x", key("photos/x")),
-                ("Top.txt", key("top.txt"))
-            ]
-        );
         // The interface sends a row's key back as it got it.
         let json = serde_json::to_value(&rows[0]).unwrap();
         assert_eq!(json["key"], "photos");
@@ -1299,96 +1210,5 @@ mod tests {
         sel.left_out
             .insert(serde_json::from_value(json["key"].clone()).unwrap());
         assert!(sel.is_left_out(&key("photos/x")));
-        assert_eq!(serde_json::to_value(&items[2]).unwrap()["key"], "top.txt");
-    }
-
-    #[test]
-    fn query_filters_searches_and_pages() {
-        let names: Vec<(String, u64, i64)> = (0..10)
-            .map(|i| (format!("f{i}"), 1, 100))
-            .chain([("same".to_string(), 1, 100)])
-            .collect();
-        let c = compare(
-            Mode::Mirror,
-            tree_owned(&names),
-            tree(&[("same", 1, 100)]),
-            None,
-        );
-        let q = |categories: Vec<Category>, search: &str, offset, limit| {
-            query_items(
-                &c,
-                &Selection::default(),
-                &ItemQuery {
-                    categories,
-                    search: search.into(),
-                    offset,
-                    limit,
-                },
-            )
-        };
-        assert_eq!(q(vec![], "", 0, 100).1, 10);
-        let (rows, total) = q(vec![Category::New], "F1", 0, 5);
-        assert_eq!((rows.len(), total, rows[0].path.as_str()), (1, 1, "f1"));
-        let (rows, total) = q(vec![], "", 5, 3);
-        assert_eq!((rows[0].path.as_str(), rows.len(), total), ("f5", 3, 10));
-        assert_eq!(q(vec![Category::Same], "", 0, 10).1, 1);
-    }
-
-    #[test]
-    fn search_ignores_case_and_unicode_form() {
-        let c = compare(
-            Mode::Mirror,
-            tree(&[("Caf\u{e9}/Notes.TXT", 1, 100), ("Other/a.txt", 1, 100)]),
-            tree(&[]),
-            None,
-        );
-        let q = |search: &str| {
-            let (rows, total) = query_items(
-                &c,
-                &Selection::default(),
-                &ItemQuery {
-                    categories: vec![],
-                    search: search.into(),
-                    offset: 0,
-                    limit: 10,
-                },
-            );
-            (rows, total)
-        };
-        // The folder "Caf\u{e9}" is an item too, so the NFD needle includes the file name.
-        let (rows, total) = q("CAFE\u{301}/NOTES");
-        assert_eq!(total, 1);
-        assert_eq!(rows[0].path.as_str(), "Caf\u{e9}/Notes.TXT");
-        assert_eq!(q("notes.txt").1, 1);
-    }
-
-    #[test]
-    fn query_rows_say_whether_they_are_included() {
-        let c = compare(
-            Mode::Update,
-            tree(&[("a", 1, 100), ("b", 1, 100)]),
-            tree(&[]),
-            Some(&state_of(&[("a", 1, 100)])),
-        );
-        let mut sel = Selection::default();
-        sel.left_out.insert(key("b"));
-        let q = ItemQuery {
-            categories: vec![],
-            search: String::new(),
-            offset: 0,
-            limit: 10,
-        };
-        let (rows, _) = query_items(&c, &sel, &q);
-        let got: Vec<_> = rows
-            .iter()
-            .map(|r| (r.path.as_str(), r.category, r.included))
-            .collect();
-        assert_eq!(
-            got,
-            [
-                ("a", Category::DeletedOnRight, false),
-                ("b", Category::New, false)
-            ]
-        );
     }
 }

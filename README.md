@@ -44,7 +44,7 @@ If Cargo reports a missing `dist` folder, run `npm run build` once.
 npm run tauri build
 ```
 
-The installer lands in `target\release\bundle\nsis\FileSync_0.1.0_x64-setup.exe`. It installs for the current user only, by default into `%LOCALAPPDATA%\FileSync`, and isn't signed. The first build downloads NSIS, the installer builder.
+The installer lands in `target\release\bundle\nsis\FileSync_0.2.0_x64-setup.exe`. It installs for the current user only, by default into `%LOCALAPPDATA%\FileSync`, and isn't signed. The first build downloads NSIS, the installer builder.
 
 ## Command-line tool
 

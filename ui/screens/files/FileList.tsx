@@ -19,13 +19,14 @@ import { resolveRow, tickRow } from "./changes";
 import FileRow, { ROW_HEIGHT } from "./FileRow";
 import "./files.css";
 import { filtersFor, isShown } from "./filters";
-import { PAGE_SIZE, useItemPages } from "./useItemPages";
-import { useLeftOutFolders } from "./useLeftOutFolders";
+import { type Folds, PAGE_SIZE, useItemPages } from "./useItemPages";
 
 const SEARCH_DELAY_MS = 200;
 const OVERSCAN = 10;
 /** Room a row's menu needs below it. */
 const MENU_HEIGHT = 160;
+const ALL_OPEN: Folds = { open: true, toggled: [] };
+const ALL_CLOSED: Folds = { open: false, toggled: [] };
 
 export default function FileList(p: {
   state: AppState;
@@ -39,10 +40,15 @@ export default function FileList(p: {
   const [categories, setCategories] = useState(preset.categories);
   const [text, setText] = useState("");
   const [search, setSearch] = useState("");
+  // A search opens every folder, so no match is hidden, and has folds of its own.
+  const [browseFolds, setBrowseFolds] = useState(ALL_OPEN);
+  const [searchFolds, setSearchFolds] = useState(ALL_OPEN);
+  const [folds, setFolds] =
+    search === "" ? [browseFolds, setBrowseFolds] : [searchFolds, setSearchFolds];
 
   // `view` is a new object after a compare and after every answered change of
   // the selection, so rows fetched for an earlier one are never kept.
-  const pages = useItemPages(categories, search, view);
+  const pages = useItemPages(categories, search, folds, view);
   const count = pages.total ?? 0;
 
   /** The row the keyboard is on; it stays mounted when scrolled away. */
@@ -77,12 +83,7 @@ export default function FileList(p: {
   if (pages.total === null) wanted.add(0);
   useEffect(() => pages.load(wanted));
 
-  const covered = useLeftOutFolders(
-    items.map((i) => pages.row(i.index)).filter((r): r is ItemRowView => r !== undefined),
-    view,
-  );
-
-  /** For another filter or search. */
+  /** For another filter or search, or when all folders open or close. */
   const toTop = () => {
     setActive(null);
     virtualizer.scrollToOffset(0);
@@ -93,6 +94,7 @@ export default function FileList(p: {
     if (next === search) return;
     const timer = setTimeout(() => {
       setSearch(next);
+      setSearchFolds(ALL_OPEN);
       toTop();
     }, SEARCH_DELAY_MS);
     return () => clearTimeout(timer);
@@ -127,13 +129,31 @@ export default function FileList(p: {
   const tick = (row: ItemRowView, checked: boolean) =>
     tickRow(api, dispatch, state, row, checked);
 
-  // `row` and `rowCovered` are what is on screen. The page store can be ahead
-  // of it, and a key must never act on a file the user can't see yet.
-  const onKeyDown = (
-    index: number,
-    row: ItemRowView | undefined,
-    rowCovered: "yes" | "no" | "checking",
-  ) => (e: KeyboardEvent<HTMLDivElement>) => {
+  const toggle = (row: ItemRowView, open: boolean) =>
+    setFolds((f) => {
+      const others = f.toggled.filter((key) => key !== row.key);
+      return { ...f, toggled: open === f.open ? others : [...others, row.key] };
+    });
+  const toggleAll = (to: Folds) => {
+    setFolds(to);
+    toTop();
+  };
+
+  const moveTo = (index: number) => {
+    const to = Math.max(0, Math.min(index, count - 1));
+    // A mounted row takes the focus now: nothing may render again to do it.
+    const mounted = elements.current.get(to);
+    if (mounted) mounted.focus({ preventScroll: true });
+    else toFocus.current = { index: to, from: document.activeElement };
+    setActive(to);
+    virtualizer.scrollToIndex(to);
+  };
+
+  // `row` is what is on screen. The page store can be ahead of it, and a key
+  // must never act on a file the user can't see yet.
+  const onKeyDown = (index: number, row: ItemRowView | undefined) => (
+    e: KeyboardEvent<HTMLDivElement>,
+  ) => {
     // A menu inside the row has used the key.
     if (e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
     const perScreen = Math.max(1, endIndex - startIndex);
@@ -146,17 +166,20 @@ export default function FileList(p: {
       End: count - 1,
     };
     if (e.key in moves) {
-      const to = Math.max(0, Math.min(moves[e.key], count - 1));
-      // A mounted row takes the focus now: nothing may render again to do it.
-      const mounted = elements.current.get(to);
-      if (mounted) mounted.focus({ preventScroll: true });
-      else toFocus.current = { index: to, from: document.activeElement };
-      setActive(to);
-      virtualizer.scrollToIndex(to);
+      moveTo(moves[e.key]);
+    } else if (e.key === "ArrowRight") {
+      if (row?.folder && !row.folder.open) toggle(row, true);
+      else if (row?.folder) moveTo(index + 1);
+    } else if (e.key === "ArrowLeft") {
+      if (row?.folder?.open) {
+        toggle(row, false);
+        // The key may have come from a control inside the row.
+        moveTo(index);
+      } else if (row && row.parent !== null) moveTo(row.parent);
     } else if (e.key === " " && e.target === e.currentTarget) {
       // Nothing is ticked out of sight.
       virtualizer.scrollToIndex(index);
-      if (row && !e.repeat && row.category !== "skipped" && rowCovered === "no") {
+      if (row && !e.repeat && row.category !== "skipped" && !row.folderLeftOut) {
         tick(row, !row.included);
       }
     } else return;
@@ -168,6 +191,9 @@ export default function FileList(p: {
   const tabStop = activeIndex ?? startIndex;
   const viewport = virtualizer.scrollRect?.height ?? 0;
   const scrolled = virtualizer.scrollOffset ?? 0;
+  /** The folder the list is scrolled into, whose own row may be far above. */
+  const topPath = scrolled > 0 ? (pages.row(startIndex)?.path ?? "") : "";
+  const inFolder = topPath.slice(0, Math.max(0, topPath.lastIndexOf("\\")));
 
   return (
     <div className="files">
@@ -182,7 +208,15 @@ export default function FileList(p: {
         </button>
         <h1>{title}</h1>
         <span className="files-count">
-          {pages.total !== null && plural(pages.total, "item", "items")}
+          {pages.found !== null && plural(pages.found, "item", "items")}
+        </span>
+        <span className="files-folds">
+          <Button variant="link" onClick={() => toggleAll(ALL_OPEN)}>
+            Expand all
+          </Button>
+          <Button variant="link" onClick={() => toggleAll(ALL_CLOSED)}>
+            Collapse all
+          </Button>
         </span>
       </header>
 
@@ -232,15 +266,16 @@ export default function FileList(p: {
 
       <div
         className="file-grid"
-        role="grid"
+        role="treegrid"
         aria-label={title}
         aria-rowcount={pages.total === null ? -1 : count + 1}
       >
         <div role="rowgroup" className="file-head">
           <div role="row" aria-rowindex={1} className="file-cols">
             <span role="columnheader" aria-label="Included" />
-            <span role="columnheader">Name</span>
-            <span role="columnheader">Folder</span>
+            <span role="columnheader" className="cut" title={inFolder || undefined}>
+              Name{inFolder && <span className="path"> in {inFolder}</span>}
+            </span>
             <span role="columnheader">Action</span>
             <span role="columnheader" className="file-size">
               Size
@@ -262,7 +297,6 @@ export default function FileList(p: {
           <div role="presentation" style={{ height: virtualizer.getTotalSize() }}>
             {items.map((item) => {
               const row = pages.row(item.index);
-              const rowCovered = row ? covered(row) : "no";
               return (
                 <FileRow
                   key={item.index}
@@ -272,7 +306,6 @@ export default function FileList(p: {
                   failed={pages.failed}
                   names={names}
                   twoWay={view.mode === "twoWay"}
-                  covered={rowCovered}
                   tabIndex={item.index === tabStop ? 0 : -1}
                   low={
                     item.end - scrolled > viewport - MENU_HEIGHT &&
@@ -283,8 +316,9 @@ export default function FileList(p: {
                     else elements.current.delete(item.index);
                   }}
                   onFocus={() => setActive(item.index)}
-                  onKeyDown={onKeyDown(item.index, row, rowCovered)}
+                  onKeyDown={onKeyDown(item.index, row)}
                   onTick={(checked) => row && tick(row, checked)}
+                  onToggle={(open) => row && toggle(row, open)}
                   onResolve={(resolution) =>
                     row && resolveRow(api, dispatch, state, row, resolution)
                   }

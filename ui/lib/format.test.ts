@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import {
   fmtBytes,
   fmtCount,
+  fmtDay,
   fmtSpan,
   fmtTimeLeft,
   fmtTime,
@@ -106,4 +107,8 @@ describe("middleTruncate", () => {
 
 test("fmtTime gives a medium date", () => {
   expect(fmtTime(Date.UTC(2026, 11, 9, 13, 5), "en-US")).toContain("Dec 9, 2026");
+});
+
+test("fmtDay is the same day in every time zone", () => {
+  expect(fmtDay("2026-12-24")).toBe("December 24, 2026");
 });

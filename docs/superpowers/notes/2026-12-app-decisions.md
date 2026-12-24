@@ -72,7 +72,7 @@ Each is listed with what it costs if wrong.
 - One failed page in the file list hides "Loading…" elsewhere; a failed folder lookup leaves a tick box that may do nothing; a quick untick after a folder opt-out is saved on its own as well.
 - Children of an "Always left out" folder say "Left out this time"; no message when every folder is unchanged.
 - No right-click Paste; no feedback in the chooser while a picker is open; a drive with unreadable space says "Network"; the network path hint isn't linked to its input.
-- Recent paths can't be selected and have no full-path tooltip. The gear icon looks like a sun, and there is no laptop icon.
+- Recent paths can't be selected and have no full-path tooltip. There is no laptop icon.
 - "1 file … because they were" grammar.
 - A folder check that loses its thread reads as timed out; unknown Windows codes skip the general fallback; a failed thread start panics.
 - Settings and Recent: the file version isn't checked, stored names aren't validated on load, unknown ids are ignored, and the temporary file name is fixed.
@@ -90,3 +90,14 @@ Each is listed with what it costs if wrong.
 - "About X after" leaves out what is replaced or removed, because that stays in the restore folder on the same drive. It is not shown when files go both ways, as both folders may share a drive.
 - After a sync that broke off, the big size is hidden until the next compare, because it no longer holds.
 - The settings icon is a toothed gear. The old one, a circle with loose rays, read as a light/dark theme switch.
+
+## Folders in the file list, and What's new (2026-12-24, owner's request)
+
+- The full list is a tree. In each folder its subfolders come first, then its files. All folders start open, so nothing is hidden until someone closes it; Collapse all and Expand all are above the list.
+- Searching has its own open and closed folders, all open at first, so a match is never hidden by a folder closed while browsing.
+- A folder's row counts the files and bytes of the rows that match the current filter and search, not of the whole folder.
+- A folder whose shown items are all left out has a mixed tick, not a full one.
+- The core builds the tree and sends only the rows on screen. One request on 1,000,000 files takes about 0.1 s; the test's limit is 1 s.
+- Indents stop at 8 levels, and the header names the folder while its row is scrolled away.
+- "Version history" means what is new in each version of FileSync. It is in Settings, next to the version, and comes from `ui/lib/releases.ts`. A test fails when the app's version has no entry there.
+- The version is 0.2.0: the owner has 0.1.0 installed.
