@@ -4,6 +4,7 @@ import { StrictMode } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "../../App";
 import type { Api } from "../../api";
+import type { ActiveFileView } from "../../bindings/ActiveFileView";
 import type { ProgressView } from "../../bindings/ProgressView";
 import type { SyncOutcome } from "../../bindings/SyncOutcome";
 import { fixtureReport } from "../../demo/fixtures";
@@ -23,15 +24,29 @@ afterEach(() => {
 });
 
 const GB = 1e9;
-const progress = (p: Partial<ProgressView> = {}): ProgressView => ({
-  state: { type: "running" },
-  bytesDone: 8.8 * GB,
-  bytesTotal: 18.3 * GB,
-  opsDone: 1,
-  opsTotal: 10,
-  current: "assets\\video\\intro-4k.mp4",
-  ...p,
-});
+const video: ActiveFileView = {
+  slot: 0,
+  path: "assets\\video\\intro-4k.mp4",
+  action: "copy",
+  done: 1.2 * GB,
+  size: 4.8 * GB,
+};
+const progress = (p: Partial<ProgressView> = {}): ProgressView => {
+  const all = {
+    state: { type: "running" as const },
+    bytesDone: 8.8 * GB,
+    bytesTotal: 18.3 * GB,
+    opsDone: 1,
+    opsTotal: 10,
+    filesDone: 1,
+    filesTotal: 10,
+    problems: 0,
+    seconds: 80,
+    active: [video],
+    ...p,
+  };
+  return { bytesLeft: all.bytesTotal - all.bytesDone, ...all };
+};
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -63,8 +78,15 @@ const main = () => screen.getByRole("main");
 const button = (name: string) => screen.getByRole("button", { name });
 const queryButton = (name: string) => screen.queryByRole("button", { name });
 const heading = () => screen.getByRole("heading", { level: 1 }).textContent;
-const bar = () => screen.getByRole("progressbar").getAttribute("aria-valuenow");
-const stats = () => document.querySelector(".pstats")?.textContent;
+const bar = () =>
+  screen.getByRole("progressbar", { name: "Whole transfer" }).getAttribute("aria-valuenow");
+/** A number tile, as "value | the line below it"; undefined when there is none. */
+const tile = (label: string) => {
+  const box = [...document.querySelectorAll(".stat")].find(
+    (el) => el.querySelector("dt")?.textContent === label,
+  );
+  return box && [...box.querySelectorAll("dd")].map((el) => el.textContent).join(" | ");
+};
 const emit = async (api: ReturnType<typeof makeFakeApi>, p: ProgressView) =>
   act(async () => api.emit.syncProgress(p));
 const close = async (api: ReturnType<typeof makeFakeApi>) => {
@@ -88,17 +110,85 @@ test("shows progress stats", async () => {
   }
   expect(heading()).toBe("Copying to HOMENAS");
   expect(bar()).toBe("48");
-  expect(stats()).toBe("8.8 GB of 18.3 GB112 MB/sAbout 1 min 25 s left");
-  expect(screen.getByText("assets\\video\\intro-4k.mp4")).toHaveClass("pnow");
+  expect(screen.getByText("48%")).toBeInTheDocument();
+  expect(tile("Copied")).toBe("8.8 GB | of 18.3 GB");
+  expect(tile("Files")).toBe("1 | of 10");
+  expect(tile("Speed")).toBe("112 MB/s | 110 MB/s on average");
+  expect(tile("Time left")).toBe("1 min 25 s | 1 min 20 s so far");
 });
 
-test("the bar goes by ops when there are no bytes, and never shows NaN", async () => {
+test("time left counts the files as well as the bytes", async () => {
   const { api } = await start();
-  await emit(api, progress({ bytesDone: 0, bytesTotal: 0, opsDone: 1, opsTotal: 4 }));
+  // 10 small files a second, and next to no bytes.
+  for (let i = 0; i <= 30; i++) {
+    const p = { bytesDone: i * 100, bytesTotal: 100_000, opsDone: i, opsTotal: 1000 };
+    await emit(api, progress(p));
+    now += 100;
+  }
+  // 970 files at 10 a second. By bytes alone it would be the same only here.
+  expect(tile("Time left")).toContain("1 min 35 s");
+  await emit(api, progress({ bytesDone: 100_000, bytesTotal: 100_000, opsDone: 31, opsTotal: 1000 }));
+  expect(tile("Time left")).toContain("1 min 35 s");
+  expect(bar()).toBe("3");
+});
+
+test("a run without bytes shows files only", async () => {
+  const { api } = await start();
+  const none = { bytesDone: 0, bytesTotal: 0 };
+  await emit(api, progress({ ...none, opsDone: 1, opsTotal: 4, filesDone: 1, filesTotal: 4 }));
   expect(bar()).toBe("25");
-  await emit(api, progress({ bytesDone: 0, bytesTotal: 0, opsDone: 0, opsTotal: 0 }));
+  expect(tile("Files")).toBe("1 | of 4");
+  expect(tile("Copied")).toBeUndefined();
+  expect(tile("Speed")).toBeUndefined();
+  expect(screen.queryByRole("heading", { name: "Speed" })).not.toBeInTheDocument();
+  // Only folders and renames: nothing that counts as a file.
+  await emit(api, progress({ ...none, opsDone: 2, opsTotal: 4, filesDone: 0, filesTotal: 0 }));
+  expect(tile("Files")).toBeUndefined();
+  expect(tile("Changes")).toBe("2 | of 4");
+  await emit(api, progress({ ...none, opsDone: 0, opsTotal: 0, filesTotal: 0, filesDone: 0 }));
   expect(bar()).toBe("0");
   expect(main()).not.toHaveTextContent("NaN");
+});
+
+test("a standstill shows: the speed drops and the clock goes on without news", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const { api } = await start();
+    for (let i = 0; i <= 30; i++) {
+      await emit(api, progress({ bytesDone: 1e9 + i * 1e6 }));
+      now += 100;
+    }
+    expect(tile("Speed")).toContain("10 MB/s");
+    now += 9000;
+    await act(async () => void vi.advanceTimersByTime(1000));
+    now += 1000;
+    await act(async () => void vi.advanceTimersByTime(1000));
+    now += 1000;
+    await act(async () => void vi.advanceTimersByTime(1000));
+    expect(tile("Speed")).toContain("0 B/s");
+    expect(tile("Time left")).toContain("1 min 31 s so far");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("files being copied keep their place", async () => {
+  const { api } = await start();
+  const second = { ...video, slot: 1, path: "docs\\plan.pdf", done: 5e6, size: 10e6 };
+  await emit(api, progress({ active: [video, second] }));
+  const places = () =>
+    [...document.querySelectorAll(".now li")].map((li) => li.textContent);
+  expect(places()).toEqual(["intro-4k.mp41.2 GB of 4.8 GB", "plan.pdf5 MB of 10 MB"]);
+  expect(screen.getByTitle("docs\\plan.pdf")).toBeInTheDocument();
+  expect(
+    screen.getByRole("progressbar", { name: "plan.pdf" }).getAttribute("aria-valuenow"),
+  ).toBe("50");
+  // The first is done: the second stays where it is.
+  await emit(api, progress({ active: [second] }));
+  expect(places()).toEqual(["", "plan.pdf5 MB of 10 MB"]);
+  const removal = { slot: 0, path: "docs\\old.pdf", action: "remove" as const, done: 0, size: 0 };
+  await emit(api, progress({ active: [removal, second] }));
+  expect(places()).toEqual(["old.pdfRemoving", "plan.pdf5 MB of 10 MB"]);
 });
 
 test("pause toggles to resume", async () => {
@@ -113,7 +203,9 @@ test("pause toggles to resume", async () => {
 
   await emit(api, progress({ state: { type: "paused" } }));
   expect(heading()).toBe("Paused");
-  expect(stats()).toBe("8.8 GB of 18.3 GB0 B/sPaused");
+  expect(tile("Copied")).toBe("8.8 GB | of 18.3 GB");
+  expect(tile("Speed")).toContain("0 B/s");
+  expect(tile("Time left")).toBe("Paused | 1 min 20 s so far");
   await userEvent.click(button("Resume"));
   expect(api.resumeSync).toHaveBeenCalledTimes(1);
   expect(button("Resume")).toBeDisabled();
@@ -135,13 +227,13 @@ test("the speed starts again after a pause", async () => {
     }
   };
   await feed(1e9);
-  expect(stats()).toContain("10 MB/s");
+  expect(tile("Speed")).toContain("10 MB/s");
   await emit(api, progress({ state: { type: "paused" }, bytesDone: 1.02e9 }));
   now += 1000;
   await emit(api, progress({ bytesDone: 1.02e9 }));
-  expect(stats()).toContain("0 B/s");
+  expect(tile("Speed")).toContain("0 B/s");
   await feed(1.02e9);
-  expect(stats()).toContain("10 MB/s");
+  expect(tile("Speed")).toContain("10 MB/s");
 });
 
 test("a rejected pause frees the button and says so", async () => {
@@ -240,7 +332,7 @@ test("progress of an earlier sync does not show in the next one", async () => {
   const { api } = await start({ startSync });
   await emit(api, progress());
   await settle(() => first.resolve({ type: "cancelledBeforeStart" }));
-  await emit(api, progress({ current: "late.txt" }));
+  await emit(api, progress({ active: [{ ...video, path: "late.txt" }] }));
   await userEvent.click(button("Sync"));
   expect(main()).not.toHaveTextContent("late.txt");
   expect(bar()).toBe("0");

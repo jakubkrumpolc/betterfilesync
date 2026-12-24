@@ -3,6 +3,7 @@ import type { CompareView } from "../bindings/CompareView";
 import type { FolderRowView } from "../bindings/FolderRowView";
 import type { GuardView } from "../bindings/GuardView";
 import type { ItemRowView } from "../bindings/ItemRowView";
+import type { LogRowView } from "../bindings/LogRowView";
 import type { Mode } from "../bindings/Mode";
 import type { ProblemKind } from "../bindings/ProblemKind";
 import type { ProblemView } from "../bindings/ProblemView";
@@ -435,6 +436,57 @@ function problemText(kind: ProblemKind, n: number): string {
       return `${skipped} the disk is full`;
     case "other":
       return `${skipped} of an error`;
+  }
+}
+
+const SKIP_REASONS: Record<ProblemKind, string> = {
+  inUse: "another program is using it",
+  accessDenied: "access was denied",
+  sourceChanged: "it changed during the sync",
+  verifyFailed: "the copy didn't match the original",
+  notEmpty: "it still holds files",
+  inTheWay: "something with the same name is in the way",
+  diskFull: "the disk is full",
+  other: "there was an error",
+};
+
+/** What the log says about an entry. */
+export function logText(row: LogRowView, names: Sides<string>): string {
+  const { action, result } = row;
+  const on = names[row.to];
+  switch (result.type) {
+    case "skipped":
+      return `Skipped: ${SKIP_REASONS[result.kind]}`;
+    case "kept":
+      return "Folder kept: it still holds something";
+    case "done":
+      switch (action) {
+        case "copy":
+          return `Copied to ${on}`;
+        case "replace":
+          return `Replaced on ${on}`;
+        case "remove":
+          return `Removed from ${on}`;
+        case "removeFolder":
+          return `Empty folder removed from ${on}`;
+        case "createFolder":
+          return `Folder created on ${on}`;
+        case "rename":
+          return `Renamed on ${on}`;
+      }
+    case "notDone":
+      switch (action) {
+        case "copy":
+        case "replace":
+          return "Not copied";
+        case "remove":
+        case "removeFolder":
+          return "Not removed";
+        case "createFolder":
+          return "Not created";
+        case "rename":
+          return "Not renamed";
+      }
   }
 }
 

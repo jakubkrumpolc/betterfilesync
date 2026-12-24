@@ -1,70 +1,277 @@
-/* The bottom half of compare-and-progress.html. */
+/* A sync, from its start to its summary. */
 
-.sync {
+.transfer {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.transfer-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  min-height: 0;
+  padding: 20px 32px 22px;
+  overflow: auto;
+}
+.sync,
+.details {
   box-sizing: border-box;
-  max-width: 620px;
-  margin: 0 auto;
-  padding: 48px 32px 28px;
+  width: 100%;
+  max-width: 920px;
+}
+.sync {
+  flex-shrink: 0;
+}
+
+.sync-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 34px;
 }
 .sync h1 {
-  margin-bottom: 14px;
+  flex: 1;
+  min-width: 0;
   font-size: 20px;
   line-height: 28px;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
-.pstats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 24px;
-  min-height: 20px;
-  margin: 10px 0 4px;
-  color: var(--text-2);
-}
-.pstats b {
-  font-weight: 600;
-  color: var(--text);
-}
-.pnow {
-  overflow: hidden;
-  min-height: 20px;
-  font-size: 13px;
-  color: var(--text-3);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-/* As tall as the stats and the path, so the buttons don't move. */
-.sync-lost {
-  min-height: 44px;
-  margin: 10px 0 0;
-  color: var(--text-2);
-}
-.sync-error {
-  margin: 12px 0 0;
-  color: var(--danger);
-}
 .sync-actions {
   display: flex;
+  flex-shrink: 0;
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 18px;
 }
 .sync-actions .btn {
   min-height: 34px;
   padding: 0 18px;
+}
+.sync-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+.sync-bar .bar {
+  flex: 1;
+}
+.sync-bar span {
+  width: 36px;
+  font-weight: 600;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.sync-error {
+  margin: 12px 0 0;
+  color: var(--danger);
 }
 /* The question asked on closing the window. */
 .sync .dialog-body p {
   margin: 0 0 12px;
 }
 
+/* The big numbers */
+.stats {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  margin: 14px 0 0;
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: var(--r-card);
+}
+.stat {
+  min-width: 0;
+  padding: 10px 16px;
+}
+.stat + .stat {
+  border-left: 1px solid var(--divider);
+}
+.stat dt,
+.stat-sub {
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-3);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.stat dd {
+  margin: 0;
+}
+.stat-n {
+  overflow: hidden;
+  font-family: var(--font-display);
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  /* So that the numbers don't jitter as they change. */
+  font-variant-numeric: tabular-nums;
+}
+.stat-n.words {
+  font-size: 16px;
+}
+
+/* What is copied now, and the speed */
+.panels {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+.panel {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  /* Room for four files, so nothing below moves as they come and go. */
+  height: 176px;
+  padding: 10px 16px 12px;
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: var(--r-card);
+}
+.done > .panel {
+  height: 150px;
+  margin-top: 12px;
+}
+.panel h2 {
+  margin-bottom: 6px;
+  font-family: var(--font-text);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+}
+.panel-none,
+.panel-note {
+  margin: 0;
+  color: var(--text-3);
+}
+.panel-note {
+  color: var(--text-2);
+}
+.now ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.now li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 12px;
+  align-content: start;
+  height: 32px;
+  font-size: 13px;
+  line-height: 18px;
+}
+.now .path {
+  white-space: nowrap;
+}
+.now-n {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.now .bar {
+  grid-column: 1 / -1;
+  margin-top: 3px;
+}
+
+.plot {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  /* The grid: the scale's end, its middle and zero. */
+  background:
+    linear-gradient(var(--divider), var(--divider)) 0 0 / 100% 1px no-repeat,
+    linear-gradient(var(--divider), var(--divider)) 0 50% / 100% 1px no-repeat,
+    linear-gradient(var(--divider), var(--divider)) 0 100% / 100% 1px no-repeat;
+}
+.plot svg {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.plot-area {
+  fill: var(--accent);
+  opacity: 0.1;
+}
+.plot-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.plot-scale {
+  position: absolute;
+  left: 0;
+  padding: 1px 4px 0 0;
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--text-3);
+  pointer-events: none;
+}
+.plot-cross {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--text-3);
+  pointer-events: none;
+}
+.plot-dot {
+  position: absolute;
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  background: var(--accent);
+  border: 2px solid var(--card);
+  border-radius: 50%;
+  pointer-events: none;
+}
+.plot-tip {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  z-index: 1;
+  padding: 4px 8px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-2);
+  white-space: nowrap;
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: var(--r-control);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.2);
+  pointer-events: none;
+}
+.plot-tip b {
+  color: var(--text);
+}
+.plot-times {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--text-3);
+}
+
 /* Done */
-.done h1 {
-  margin-bottom: 0;
+.transfer .foot .sync-error {
+  margin: 0;
 }
 .problem {
-  margin-top: 16px;
+  margin-top: 12px;
   padding: 12px 16px;
   background: var(--card);
   border: 1px solid var(--card-border);

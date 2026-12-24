@@ -184,9 +184,19 @@ export const fixtureProgress: ProgressView = {
   state: { type: "running" },
   bytesDone: 8.8 * GB,
   bytesTotal: 18.3 * GB,
+  bytesLeft: 9.5 * GB,
   opsDone: 574,
   opsTotal: 1191,
-  current: "assets\\video\\intro-4k.mp4",
+  filesDone: 574,
+  filesTotal: 1191,
+  problems: 0,
+  seconds: 80,
+  active: [
+    { slot: 0, path: "assets\\video\\intro-4k.mp4", action: "copy", done: 3.1 * GB, size: 4.8 * GB },
+    { slot: 1, path: "assets\\img\\hero-banner.png", action: "copy", done: 9 * MB, size: 24 * MB },
+    { slot: 2, path: "assets\\video\\outro.mp4", action: "replace", done: 210 * MB, size: 820 * MB },
+    { slot: 3, path: "src\\lib\\format.ts", action: "copy", done: 0, size: 6_200 },
+  ],
 };
 
 /** The end of the mockup's sync, with a few files that could not be copied. */
@@ -196,6 +206,7 @@ export const fixtureReport: ReportView = {
   problems: [],
   bytesCopied: 18.3 * GB,
   seconds: 164,
+  activeSeconds: 164,
   hasLog: true,
   restoreSides: ["right"],
   stateError: null,

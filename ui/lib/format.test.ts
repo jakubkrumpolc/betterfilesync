@@ -2,7 +2,8 @@ import { describe, expect, test } from "vitest";
 import {
   fmtBytes,
   fmtCount,
-  fmtDuration,
+  fmtSpan,
+  fmtTimeLeft,
   fmtTime,
   middleTruncate,
   plural,
@@ -56,20 +57,36 @@ describe("relativeTime", () => {
   });
 });
 
-describe("fmtDuration", () => {
+describe("fmtSpan", () => {
   test.each([
-    [45, "About 45 s left"],
-    [85, "About 1 min 25 s left"],
-    [83, "About 1 min 25 s left"],
-    [3725, "About 1 h 2 min left"],
-    [Infinity, "Working out time left…"],
-    [59.6, "About 1 min left"],
-    [3598, "About 1 h left"],
-    [3599, "About 1 h left"],
-    [3600, "About 1 h left"],
-    [7199, "About 2 h left"],
+    [0, "0 s"],
+    [45.4, "45 s"],
+    [59.6, "1 min"],
+    [83, "1 min 23 s"],
+    [120, "2 min"],
+    [3599, "59 min 59 s"],
+    [3600, "1 h"],
+    [7199, "2 h"],
+    [7500, "2 h 5 min"],
+    [-1, "0 s"],
+    [NaN, "0 s"],
   ])("%d -> %s", (s, out) => {
-    expect(fmtDuration(s)).toBe(out);
+    expect(fmtSpan(s)).toBe(out);
+  });
+});
+
+describe("fmtTimeLeft", () => {
+  test.each([
+    [45, "45 s"],
+    [83, "1 min 25 s"],
+    [3725, "1 h 2 min"],
+    [59.6, "1 min"],
+    [3598, "1 h"],
+  ])("%d -> %s", (s, out) => {
+    expect(fmtTimeLeft(s)).toBe(out);
+  });
+  test("is null while it isn't known", () => {
+    expect(fmtTimeLeft(Infinity)).toBeNull();
   });
 });
 

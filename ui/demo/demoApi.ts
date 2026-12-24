@@ -4,6 +4,7 @@ import type { Api } from "../api";
 import type { AppState } from "../state";
 import { initialState } from "../state";
 import { demoItems } from "./demoItems";
+import { demoFolders, demoLog, demoSpeed, setThrough } from "./demoTransfer";
 import {
   fixtureAssetRows,
   fixtureCompare,
@@ -51,6 +52,9 @@ export const demoApi: Api = {
   resumeSync: async () => {},
   cancelSync: async () => {},
   retrySyncNow: async () => {},
+  syncFolders: async (expanded, offset, limit) => demoFolders(expanded, offset, limit),
+  syncLog: async (query) => demoLog(query),
+  syncSpeed: async () => demoSpeed(),
   openLog: async () => {},
   openRestoreFolder: async () => {},
   recentList: async () => fixtureRecent,
@@ -64,7 +68,15 @@ export const demoApi: Api = {
     let step = 30;
     const timer = setInterval(() => {
       step -= 1;
-      cb({ ...fixtureProgress, bytesDone: fixtureProgress.bytesDone - step * 11.2e6 });
+      const missing = step * 11.2e6;
+      const { bytesDone, bytesLeft, seconds, active } = fixtureProgress;
+      cb({
+        ...fixtureProgress,
+        bytesDone: bytesDone - missing,
+        bytesLeft: bytesLeft + missing,
+        seconds: seconds - step / 10,
+        active: active.map((f) => (f.slot === 0 ? { ...f, done: f.done - missing } : f)),
+      });
       if (step === 0) clearInterval(timer);
     }, 100);
     return () => clearInterval(timer);
@@ -126,13 +138,14 @@ export function demoState(screen: string): AppState {
     case "syncing":
       return { ...demoState("compare"), view: { name: "syncing" } };
     case "done":
+      setThrough(1);
       return {
         ...demoState("compare"),
         view: { name: "done" },
         report: {
           ...fixtureReport,
           problems: Array.from({ length: 7 }, (_, i) => ({
-            path: `assets\\video\\take-${i + 1}.mp4`,
+            path: `assets\\video\\clip-00${i + 1}.mp4`,
             kind: "inUse" as const,
             detail: "The process cannot access the file.",
           })),

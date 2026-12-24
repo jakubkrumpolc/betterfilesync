@@ -502,6 +502,7 @@ const report = (
   problems,
   bytesCopied: 0,
   seconds: 1,
+  activeSeconds: 1,
   hasLog: true,
   restoreSides: [],
   stateError: null,

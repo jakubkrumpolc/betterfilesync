@@ -343,10 +343,13 @@ fn the_log_can_be_searched_and_filtered_while_it_grows() {
         paths(&p.log("", LogFilter::Problems).rows),
         ["readme.md", r"docs\b.txt"]
     );
-    assert_eq!(
-        paths(&p.log("read", LogFilter::Problems).rows),
-        ["readme.md"]
-    );
+    for _ in 0..2 {
+        // Asked again, it finds the same and not everything twice.
+        assert_eq!(
+            paths(&p.log("read", LogFilter::Problems).rows),
+            ["readme.md"]
+        );
+    }
     let page = p.live.log(&LogQuery {
         search: "docs".into(),
         filter: LogFilter::All,

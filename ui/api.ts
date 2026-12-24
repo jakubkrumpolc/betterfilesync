@@ -12,6 +12,9 @@ import type { FolderStatus } from "./bindings/FolderStatus";
 import type { ItemPage } from "./bindings/ItemPage";
 import type { ItemQueryView } from "./bindings/ItemQueryView";
 import type { Mode } from "./bindings/Mode";
+import type { LiveFolderPage } from "./bindings/LiveFolderPage";
+import type { LogPage } from "./bindings/LogPage";
+import type { LogQuery } from "./bindings/LogQuery";
 import type { ProgressView } from "./bindings/ProgressView";
 import type { RecentView } from "./bindings/RecentView";
 import type { Resolution } from "./bindings/Resolution";
@@ -20,6 +23,7 @@ import type { SelectionResult } from "./bindings/SelectionResult";
 import type { SettingsResult } from "./bindings/SettingsResult";
 import type { SettingsView } from "./bindings/SettingsView";
 import type { Side } from "./bindings/Side";
+import type { SpeedView } from "./bindings/SpeedView";
 import type { SyncOutcome } from "./bindings/SyncOutcome";
 import type { WindowLook } from "./bindings/WindowLook";
 
@@ -60,6 +64,11 @@ export interface Api {
   resumeSync(): Promise<void>;
   cancelSync(): Promise<void>;
   retrySyncNow(): Promise<void>;
+  /** A page of the running or last sync's folders; `expanded` are display paths. */
+  syncFolders(expanded: string[], offset: number, limit: number): Promise<LiveFolderPage>;
+  /** A page of its log, oldest first. */
+  syncLog(query: LogQuery): Promise<LogPage>;
+  syncSpeed(): Promise<SpeedView>;
   openLog(): Promise<void>;
   openRestoreFolder(side: Side): Promise<void>;
   recentList(): Promise<RecentView[]>;
@@ -116,6 +125,9 @@ export const realApi: Api = {
   resumeSync: () => invoke("resume_sync"),
   cancelSync: () => invoke("cancel_sync"),
   retrySyncNow: () => invoke("retry_sync_now"),
+  syncFolders: (expanded, offset, limit) => invoke("sync_folders", { expanded, offset, limit }),
+  syncLog: (query) => invoke("sync_log", { query }),
+  syncSpeed: () => invoke("sync_speed"),
   openLog: () => invoke("open_log"),
   openRestoreFolder: (side) => invoke("open_restore_folder", { side }),
   recentList: () => invoke("recent_list"),

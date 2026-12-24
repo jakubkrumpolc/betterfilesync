@@ -1,11 +1,13 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "../../App";
 import type { Api } from "../../api";
+import type { LiveFolderView } from "../../bindings/LiveFolderView";
 import type { ProblemView } from "../../bindings/ProblemView";
 import type { ReportView } from "../../bindings/ReportView";
+import type { SyncOutcome } from "../../bindings/SyncOutcome";
 import { fixtureReport } from "../../demo/fixtures";
 import type { AppState } from "../../state";
 import { makeFakeApi } from "../../test/fakeApi";
@@ -73,6 +75,85 @@ test("shows line, problems and buttons", async () => {
   await userEvent.click(button("Open restore folder"));
   expect(api.openRestoreFolder).toHaveBeenCalledWith("right");
   expect(button("New transfer")).toHaveClass("btn-primary");
+});
+
+/** The number tiles, as "label: value, the line below it". */
+const tiles = () =>
+  [...document.querySelectorAll(".stat")].map((el) => {
+    const [label, ...rest] = [...el.children].map((c) => c.textContent);
+    return `${label}: ${rest.join(", ")}`;
+  });
+
+test("sums up size, files, time and speed", async () => {
+  await show(finished({ bytesCopied: 18.3e9, seconds: 164.2, activeSeconds: 164 }));
+  expect(tiles()).toEqual([
+    "Copied: 18.3 GB",
+    "Files copied: 1,185",
+    "Time taken: 2 min 44 s",
+    "Average speed: 112 MB/s",
+  ]);
+});
+
+test("a time that leaves out pauses says so", async () => {
+  await show(finished({ bytesCopied: 1e9, seconds: 600, activeSeconds: 100 }));
+  expect(tiles()).toContain("Time taken: 1 min 40 s, without pauses");
+  expect(tiles()).toContain("Average speed: 10 MB/s");
+});
+
+test("a sync that copied nothing shows no size or speed", async () => {
+  const counts = { copied: 0, replaced: 0, removed: 3, removedFolders: 0, renamed: 0, skipped: 0 };
+  await show(finished({ counts, bytesCopied: 0, seconds: 0.2, activeSeconds: 0.2 }));
+  expect(tiles()).toEqual(["Time taken: Under 1 s"]);
+});
+
+test("the graph shows once there is a curve", async () => {
+  const speed = (bytes: number[]) => ({
+    syncSpeed: vi.fn(async () => ({ bucketSeconds: 1, bytes })),
+  });
+  await show(finished(), speed([1e6, 2e6]));
+  expect(screen.queryByRole("img", { name: /^Speed over/ })).not.toBeInTheDocument();
+  cleanup();
+  await show(finished(), speed([1e6, 2e6, 3e6]));
+  expect(screen.getByRole("img", { name: /^Speed over 3 s/ })).toBeInTheDocument();
+});
+
+test("the tab and the open folders stay when the sync ends", async () => {
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(300);
+  let end!: (o: SyncOutcome) => void;
+  const row = (path: string, level: number, open: boolean): LiveFolderView => ({
+    path,
+    name: path.slice(path.lastIndexOf("\\") + 1),
+    level,
+    looseFiles: false,
+    hasSubfolders: level === 1,
+    open,
+    files: 1,
+    filesDone: 1,
+    bytes: 1,
+    bytesDone: 1,
+    problems: 0,
+    state: "done",
+  });
+  const syncFolders = vi.fn(async (expanded: string[]) => {
+    const open = expanded.includes("assets");
+    const rows = [row("assets", 1, open), ...(open ? [row("assets\\img", 2, false)] : [])];
+    return { rows, total: rows.length };
+  });
+  await show(compared(), {
+    syncFolders,
+    startSync: vi.fn(() => new Promise<SyncOutcome>((resolve) => (end = resolve))),
+  });
+  await userEvent.click(button("Sync"));
+  await act(async () => {});
+  await userEvent.click(button("Expand assets"));
+  await act(async () => {});
+  const folders = screen.getByRole("table", { name: "Folders" });
+  expect(within(folders).getByText("img")).toBeInTheDocument();
+  await act(async () => end({ type: "done", report: { ...fixtureReport } }));
+  expect(main()).toHaveAttribute("data-view", "done");
+  // The same list, not one that starts over.
+  expect(screen.getByRole("table", { name: "Folders" })).toBe(folders);
+  expect(within(folders).getByText("img")).toBeInTheDocument();
 });
 
 test("no log and nothing restorable: only New transfer", async () => {

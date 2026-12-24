@@ -2,46 +2,65 @@ import { type Dispatch, useEffect, useLayoutEffect, useRef, useState } from "rea
 import { useApi } from "../../api";
 import type { CompareView } from "../../bindings/CompareView";
 import type { ProgressView } from "../../bindings/ProgressView";
+import type { SpeedView } from "../../bindings/SpeedView";
 import { Bar, Button, Dialog } from "../../components/controls";
-import { fmtBytes, fmtDuration } from "../../lib/format";
-import { RateMeter } from "../../lib/rate";
+import { fmtBytes, fmtCount, fmtSpan, fmtTimeLeft, plural } from "../../lib/format";
+import { workFraction } from "../../lib/rate";
 import { CLOSE_WHILE_SYNCING, lostConnectionText, syncHeading } from "../../lib/text";
 import { type Action, type AppState, sideNames } from "../../state";
-import "./sync.css";
+import CopyingNow from "./CopyingNow";
+import SpeedGraph from "./SpeedGraph";
+import Stats, { type Stat } from "./Stats";
+import { useSpeed } from "./useSpeed";
 
 /** How long a button that just took another's place ignores presses. */
 const SWAP_GUARD_MS = 400;
 
-/** By bytes, or by ops when there are no bytes to copy. */
+/** By the same work as the time left, so that the two agree. */
 function fractionDone(p: ProgressView | null): number {
   if (p === null) return 0;
-  if (p.bytesTotal > 0) return p.bytesDone / p.bytesTotal;
-  return p.opsTotal > 0 ? p.opsDone / p.opsTotal : 0;
+  // What a skipped file didn't write won't come, so it counts as done.
+  const done = { bytes: p.bytesTotal - p.bytesLeft, ops: p.opsDone };
+  return workFraction(done, { bytes: p.bytesTotal, ops: p.opsTotal });
 }
 
-/** The speed and time left as of `progress`. Only time spent copying counts. */
-function useSpeed(progress: ProgressView | null) {
-  const meter = useRef(new RateMeter());
-  const [speed, setSpeed] = useState({ rate: 0, secondsLeft: Infinity });
-  useEffect(() => {
-    if (progress === null) return;
-    if (progress.state.type === "running") {
-      meter.current.add(progress.bytesDone, performance.now());
-    } else {
-      meter.current.reset();
-    }
-    const remaining = Math.max(0, progress.bytesTotal - progress.bytesDone);
-    setSpeed({
-      rate: meter.current.rate(),
-      secondsLeft: meter.current.secondsLeft(remaining),
-    });
-  }, [progress]);
-  return speed;
+/** The tile for files, or for whatever is done when no files are. */
+function filesStat(p: ProgressView): Stat {
+  const files = p.filesTotal > 0;
+  const [done, total] = files ? [p.filesDone, p.filesTotal] : [p.opsDone, p.opsTotal];
+  const problems = p.problems > 0 ? `, ${plural(p.problems, "problem", "problems")}` : "";
+  return {
+    label: files ? "Files" : "Changes",
+    value: fmtCount(done),
+    sub: `of ${fmtCount(total)}${problems}`,
+  };
+}
+
+function statsOf(p: ProgressView, speed: ReturnType<typeof useSpeed>): Stat[] {
+  const time: Stat = {
+    label: "Time left",
+    value: { paused: "Paused", waiting: "Waiting" }[p.state.type as string] ??
+      fmtTimeLeft(speed.secondsLeft) ?? "Working it out",
+    sub: `${fmtSpan(speed.seconds)} so far`,
+  };
+  if (p.bytesTotal === 0) return [filesStat(p), time];
+  const average = speed.seconds >= 1 ? p.bytesDone / speed.seconds : 0;
+  return [
+    { label: "Copied", value: fmtBytes(p.bytesDone), sub: `of ${fmtBytes(p.bytesTotal)}` },
+    filesStat(p),
+    {
+      label: "Speed",
+      value: `${fmtBytes(speed.rate)}/s`,
+      sub: `${fmtBytes(average)}/s on average`,
+    },
+    time,
+  ];
 }
 
 export default function SyncScreen(p: {
   state: AppState;
   view: CompareView;
+  speed: SpeedView | null;
   dispatch: Dispatch<Action>;
 }) {
   const { state, view, dispatch } = p;
@@ -124,70 +143,66 @@ export default function SyncScreen(p: {
     void sendCancel();
   }, [heard]);
 
-  const total = progress?.bytesTotal ?? 0;
+  const fraction = fractionDone(progress);
+  // Before it runs, there is nothing to count yet.
+  const under = progress !== null && run.type !== "connecting" ? progress : null;
   const paused = run.type === "paused";
 
   return (
     <div className="sync">
-      <h1>{syncHeading(view.mode, run, names)}</h1>
-      <Bar height={8} fraction={fractionDone(progress)} />
-      {run.type === "waiting" ? (
-        <p className="sync-lost" role="status">
-          {lostConnectionText(names[run.side])}
-        </p>
-      ) : (
-        <>
-          <div className="pstats">
-            {progress !== null && total > 0 && (
-              <>
-                <span>
-                  <b>{fmtBytes(progress.bytesDone)}</b> of {fmtBytes(total)}
-                </span>
-                <span>
-                  <b>{fmtBytes(speed.rate)}/s</b>
-                </span>
-                <span>{paused ? "Paused" : fmtDuration(speed.secondsLeft)}</span>
-              </>
-            )}
-          </div>
-          <div className="pnow path" title={progress?.current ?? undefined}>
-            {progress?.current}
-          </div>
-        </>
-      )}
+      <header className="sync-head">
+        <h1>{syncHeading(view.mode, run, names)}</h1>
+        <div className="sync-actions" ref={actions}>
+          {waiting ? (
+            <Button
+              key="retry"
+              variant="secondary"
+              disabled={stopping}
+              onClick={retry}
+              {...swapProps}
+            >
+              Retry
+            </Button>
+          ) : (
+            <Button
+              key="pause"
+              variant="secondary"
+              {...swapProps}
+              disabled={
+                stopping || asked !== null || run.type === "connecting" || run.type === "finished"
+              }
+              onClick={togglePause}
+            >
+              {paused ? "Resume" : "Pause"}
+            </Button>
+          )}
+          <Button variant="secondary" disabled={stopping || run.type === "finished"} onClick={cancel}>
+            {stopping ? "Stopping…" : "Cancel"}
+          </Button>
+        </div>
+      </header>
+      <div className="sync-bar">
+        <Bar label="Whole transfer" height={8} fraction={fraction} />
+        <span>{Math.floor(fraction * 100)}%</span>
+      </div>
       {error !== null && (
         <p className="sync-error" role="alert">
           {error}
         </p>
       )}
-      <div className="sync-actions" ref={actions}>
-        {waiting ? (
-          <Button
-            key="retry"
-            variant="secondary"
-            disabled={stopping}
-            onClick={retry}
-            {...swapProps}
-          >
-            Retry
-          </Button>
-        ) : (
-          <Button
-            key="pause"
-            variant="secondary"
-            {...swapProps}
-            disabled={
-              stopping || asked !== null || run.type === "connecting" || run.type === "finished"
-            }
-            onClick={togglePause}
-          >
-            {paused ? "Resume" : "Pause"}
-          </Button>
-        )}
-        <Button variant="secondary" disabled={stopping || run.type === "finished"} onClick={cancel}>
-          {stopping ? "Stopping…" : "Cancel"}
-        </Button>
-      </div>
+      {under !== null && (
+        <>
+          <Stats stats={statsOf(under, speed)} />
+          <div className="panels">
+            <CopyingNow
+              title={under.bytesTotal > 0 ? "Copying now" : "Working on now"}
+              active={under.active}
+              note={run.type === "waiting" ? lostConnectionText(names[run.side]) : null}
+            />
+            {under.bytesTotal > 0 && <SpeedGraph speed={p.speed} />}
+          </div>
+        </>
+      )}
 
       {closeAsk && (
         <Dialog

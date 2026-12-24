@@ -25,6 +25,19 @@ test("inspectFolder sends the path as typed", async () => {
   expect(calls).toEqual([{ cmd: "inspect_folder", args: { path: "C:\\x" } }]);
 });
 
+test("the live requests send what the backend takes", async () => {
+  const calls = record();
+  const query = { search: "a", filter: "problems", offset: null, limit: 5 } as const;
+  await realApi.syncFolders(["docs"], 10, 40);
+  await realApi.syncLog(query);
+  await realApi.syncSpeed();
+  expect(calls).toEqual([
+    { cmd: "sync_folders", args: { expanded: ["docs"], offset: 10, limit: 40 } },
+    { cmd: "sync_log", args: { query } },
+    { cmd: "sync_speed", args: {} },
+  ]);
+});
+
 test("startSync sends the confirmation", async () => {
   const calls = record();
   await realApi.startSync(true);

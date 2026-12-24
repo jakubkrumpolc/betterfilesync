@@ -99,12 +99,21 @@ export function Checkbox(p: {
   );
 }
 
-export function Bar({ fraction, height = 6 }: { fraction: number; height?: number }) {
+export function Bar({
+  fraction,
+  height = 6,
+  label,
+}: {
+  fraction: number;
+  height?: number;
+  label?: string;
+}) {
   const f = Number.isFinite(fraction) ? Math.min(1, Math.max(0, fraction)) : 0;
   return (
     <div
       className="bar"
       role="progressbar"
+      aria-label={label}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round(f * 100)}

@@ -8,8 +8,7 @@ import Scanning from "./screens/compare/Scanning";
 import FileList from "./screens/files/FileList";
 import SettingsDialog from "./screens/settings/SettingsDialog";
 import StartScreen from "./screens/start/StartScreen";
-import DoneScreen from "./screens/sync/DoneScreen";
-import SyncScreen from "./screens/sync/SyncScreen";
+import TransferScreen from "./screens/sync/TransferScreen";
 import { type AppState, initialState, reducer } from "./state";
 
 type Props = {
@@ -109,16 +108,10 @@ export default function App({ api = realApi, initial = initialState, theme }: Pr
           )
         );
       case "syncing":
-        return (
-          state.compare && (
-            <SyncScreen state={state} view={state.compare} dispatch={dispatch} />
-          )
-        );
       case "done":
         return (
-          state.compare &&
-          state.report && (
-            <DoneScreen view={state.compare} report={state.report} dispatch={dispatch} />
+          state.compare && (
+            <TransferScreen state={state} view={state.compare} dispatch={dispatch} />
           )
         );
     }

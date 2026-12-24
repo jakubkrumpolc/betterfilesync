@@ -41,3 +41,19 @@ export class RateMeter {
     return rate > 0 ? remaining / rate : Infinity;
   }
 }
+
+/**
+ * What one item costs besides its bytes, in bytes. Opening, closing and
+ * renaming a small file takes a NAS or an SSD about as long as copying 1 MB.
+ */
+const OP_WORK = 1e6;
+
+type Work = { bytes: number; ops: number };
+
+export const workOf = (w: Work): number => w.bytes + w.ops * OP_WORK;
+
+/** How much of `all` is done, from 0 to 1. */
+export function workFraction(done: Work, all: Work): number {
+  const total = workOf(all);
+  return total > 0 ? Math.min(1, workOf(done) / total) : 0;
+}

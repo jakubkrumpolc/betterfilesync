@@ -53,21 +53,22 @@ export function relativeTime(thenMs: number, nowMs: number): string {
     : MONTH_DAY_YEAR.format(then);
 }
 
-export function fmtDuration(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return "Working out time left…";
-  let s = Math.round(seconds);
-  // Round first, then branch, so 3598 s carries into the hour branch.
-  if (s >= 60 && s < 3600) s = Math.round(s / 5) * 5;
-  if (s < 60) return `About ${s} s left`;
-  if (s < 3600) {
-    const min = Math.floor(s / 60);
-    const sec = s % 60;
-    return sec === 0 ? `About ${min} min left` : `About ${min} min ${sec} s left`;
-  }
-  const totalMin = Math.round(s / 60);
-  const h = Math.floor(totalMin / 60);
-  const min = totalMin % 60;
-  return min === 0 ? `About ${h} h left` : `About ${h} h ${min} min left`;
+/** `45 s`, `1 min 25 s`, `2 h 5 min`. */
+export function fmtSpan(seconds: number): string {
+  // Round first, then branch, so 59.6 s is "1 min".
+  const s = seconds > 0 ? Math.round(seconds) : 0;
+  if (s < 60) return `${s} s`;
+  const two = (big: number, unit: string, small: number, smallUnit: string) =>
+    small === 0 ? `${big} ${unit}` : `${big} ${unit} ${small} ${smallUnit}`;
+  if (s < 3600) return two(Math.floor(s / 60), "min", s % 60, "s");
+  const min = Math.round(s / 60);
+  return two(Math.floor(min / 60), "h", min % 60, "min");
+}
+
+/** A guess, so from a minute up in steps of 5 s. Null while there is none. */
+export function fmtTimeLeft(seconds: number): string | null {
+  if (!Number.isFinite(seconds)) return null;
+  return fmtSpan(seconds < 59.5 ? seconds : Math.round(seconds / 5) * 5);
 }
 
 /** Shortens a path in the middle, keeping the start and the last segment. */
