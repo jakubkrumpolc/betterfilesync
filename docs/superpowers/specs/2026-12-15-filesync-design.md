@@ -151,6 +151,8 @@ Matches `compare-and-progress`. From top to bottom:
 
 ### 5.5 Syncing
 
+Extended by `2026-12-24-live-progress-design.md`: numbers, folders, the log and the speed graph, during the sync and on Done.
+
 - The heading names what's happening ("Copying to HOMENAS"; for Two-way, "Syncing Samsung T7 and HOMENAS").
 - One progress bar, then:
   - amount done of the total

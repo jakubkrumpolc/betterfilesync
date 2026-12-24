@@ -74,3 +74,5 @@ Run these in the app, with test folders only, as in Setup above.
 | A15 | A full destination stops with "Stopped: … is full." | pending (owner) | |
 | A16 | The folder picker opens at the chosen drive. | pending (owner) | |
 | A17 | On Windows 10 the window has a plain background, if a Windows 10 PC is at hand. | pending (owner) | |
+| A18 | A long transfer to the NAS and to the SSD: speed, time left, folders and the log look right, and the time left settles. | pending (owner) | |
+| A19 | Pausing or losing the connection stops the clock; the summary's time says "without pauses". | pending (owner) | |

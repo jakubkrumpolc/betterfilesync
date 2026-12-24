@@ -33,6 +33,15 @@ Each is listed with what it costs if wrong.
 - **P31.** A file that makes way for a folder counts as a removal, not as changed: in the totals, the warning, the large-removal check and the folder rows. *Cost: none.*
 - **P32.** If `settings.json` can't be read, it is tried again at every compare, and when Settings opens or changes. While the names are missing, or after a damaged file, the Compare screen and Settings say so; Sync stays available. After a damaged file this ends when a name is saved or FileSync restarts. *Cost: a sync can still be run without the names, after the warning.*
 
+**Live progress and the log** (see `2026-12-24-live-progress-design.md`)
+- **P33.** The bar, its percentage and the time left all count one item as 1 MB of work besides its bytes. By bytes alone the bar stands at 100% while thousands of removals or tiny files are left. *Cost: the percentage can differ slightly from the size shown.*
+- **P34.** The numbers are looked at again every second without news, so a share that hangs shows 0 B/s after a few seconds. *Cost: none.*
+- **P35.** The Done buttons are in a bar at the bottom, not where Pause and Cancel were: a late press on Cancel must not start a new transfer. *Cost: layout only.*
+- **P36.** A folder that is through shows a full bar even if files in it were skipped; its status names the problems. *Cost: none.*
+- **P37.** Time left is rounded: to 5 s from a minute up, to a minute from ten minutes up. *Cost: none.*
+- **P38.** The log can be asked for its newest rows, so following it takes one request. *Cost: one optional field.*
+- **P39.** The search and filter outlast a look at the other tab; the place in the log doesn't. *Cost: none.*
+
 **Build and code**
 - **P22.** The app installs into `%LOCALAPPDATA%\FileSync` by default, which is also the data folder. Uninstalling leaves the data. *Cost: files left behind.*
 - **P23.** Mica is decided from the Windows build number. *Cost: a see-through window if Mica fails on Windows 11.*
@@ -53,7 +62,7 @@ Each is listed with what it costs if wrong.
 - After Cancel and then Compare, the old scan's counts can show briefly.
 - A second click on a tick before the first is answered repeats the first.
 - A fast double-click on a remove button in Settings can remove two names; a failed removal marks the input as invalid.
-- Finishing shows "0 B/s"; the speed goes stale if a share hangs without an error; Pause drops keyboard focus.
+- Finishing shows "0 B/s"; Pause drops keyboard focus.
 - One failed page in the file list hides "Loading…" elsewhere; a failed folder lookup leaves a tick box that may do nothing; a quick untick after a folder opt-out is saved on its own as well.
 - Children of an "Always left out" folder say "Left out this time"; no message when every folder is unchanged.
 - No right-click Paste; no feedback in the chooser while a picker is open; a drive with unreadable space says "Network"; the network path hint isn't linked to its input.
@@ -66,4 +75,4 @@ Each is listed with what it costs if wrong.
 
 **Tests and tidy-up**
 - Thin tests: view conversions, folder error branches, left-out seeds from Recent, `set_resolution` outside Two-way, progress ordering across threads, one test that would hang instead of fail, one empty assertion, close-request and event names, Segmented and Menu keys, time boundaries, UNC edge cases, the focus guard on Start, closing after a failed close or after Cancel, a rejected settings removal.
-- Tidy-up: the duplicate "same folder" check and `let lost` in `exec.rs`; dependency order and a test closure in the engine; `directories` in `package.json`; the join match in `start_sync`; the Recent lock held while locating drives; the lock-order note in `core.rs`; an old comment in `state.ts`; the unused Checkbox guard; `Bar`'s missing name; Menu's Home/End, ArrowUp and keys; Dialog's first focus; duplicate demo fixtures; the drop event cast and comment; a late theme reply; `busy` in BottomBar; repeated button-row styles.
+- Tidy-up: the duplicate "same folder" check and `let lost` in `exec.rs`; dependency order and a test closure in the engine; `directories` in `package.json`; the join match in `start_sync`; the Recent lock held while locating drives; the lock-order note in `core.rs`; an old comment in `state.ts`; the unused Checkbox guard; Menu's Home/End, ArrowUp and keys; Dialog's first focus; duplicate demo fixtures; the drop event cast and comment; a late theme reply; `busy` in BottomBar; repeated button-row styles.
