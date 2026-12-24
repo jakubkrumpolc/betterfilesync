@@ -57,6 +57,19 @@ fn records_leftover_temp_files() {
 }
 
 #[test]
+fn records_folders_that_hold_excluded_names() {
+    let d = tempfile::tempdir().unwrap();
+    write_file(d.path(), "A/Thumbs.db", b"t", T0);
+    write_file(d.path(), "b/in/@eaDir/x", b"x", T0);
+    write_file(d.path(), "c/.~fs1234abcd.filesync-tmp", b"partial", T0);
+    write_file(d.path(), "d/keep.txt", b"k", T0);
+    assert_eq!(
+        scan_ok(d.path()).holds_excluded,
+        [key("a"), key("b/in")].into()
+    );
+}
+
+#[test]
 fn other_names_with_the_temp_suffix_are_left_out_but_kept() {
     // M3: only the engine's own temporary names are leftovers to delete.
     let d = tempfile::tempdir().unwrap();

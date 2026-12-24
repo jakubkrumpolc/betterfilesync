@@ -80,6 +80,7 @@ fn tree_from(files: &[(String, u64, i64)]) -> Tree {
         entries,
         blocked: BTreeMap::new(),
         tmp_leftovers: Vec::new(),
+        holds_excluded: Default::default(),
     }
 }
 

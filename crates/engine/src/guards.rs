@@ -132,6 +132,24 @@ mod tests {
     }
 
     #[test]
+    fn files_replaced_by_folders_count_as_removals() {
+        let c = compare(
+            Mode::Mirror,
+            tree(&[("a/", 0, 0), ("b", 1, 1)]),
+            tree(&[("a", 1, 1), ("b", 1, 1)]),
+            None,
+        );
+        assert_eq!(
+            guards(&c, u64::MAX),
+            [Guard::LargeRemoval {
+                side: Side::Right,
+                count: 1,
+                of: 2
+            }]
+        );
+    }
+
+    #[test]
     fn left_out_removals_do_not_count() {
         let c = compare(
             Mode::Mirror,

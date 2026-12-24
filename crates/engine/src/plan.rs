@@ -1,6 +1,7 @@
 //! Turns a comparison plus the user's selection into an ordered list of operations.
 
 use crate::compare::{Action, Comparison, Item};
+use crate::kept::KeptFolders;
 use crate::model::{Kind, Meta, PerSide, Side};
 use crate::paths::{Key, RelPath};
 use crate::selection::Selection;
@@ -158,10 +159,11 @@ pub fn keep_both_name(path: &RelPath, label: &str, taken: &dyn Fn(&Key) -> bool)
 }
 
 pub fn build_plan(cmp: &Comparison, sel: &Selection, opts: &PlanOptions) -> Plan {
+    let kept = KeptFolders::of(cmp, sel);
     let mut ops: Vec<(Key, OpKind)> = Vec::new();
     for (key, item) in &cmp.items {
         let mut push = |kind| ops.push((key.clone(), kind));
-        match sel.effective_action(item) {
+        match kept.apply(key, sel.effective_action(item)) {
             Action::Nothing => {}
             Action::Copy(way) | Action::Replace(way) => {
                 expand_copy(item, way.source(), &mut push);

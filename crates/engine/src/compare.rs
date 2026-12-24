@@ -91,6 +91,8 @@ pub struct Comparison {
     pub had_state: bool,
     /// Distinct keys per tree, blocked ones included.
     pub entries: PerSide<u64>,
+    /// See [`Tree::holds_excluded`].
+    pub holds_excluded: PerSide<BTreeSet<Key>>,
 }
 
 /// Compare two trees. Entries move into the items. A `state` the mode may
@@ -165,6 +167,7 @@ pub fn compare(mode: Mode, left: Tree, right: Tree, state: Option<&PairState>) -
         items,
         had_state: state.is_some(),
         entries: counts,
+        holds_excluded: PerSide::new(left.holds_excluded, right.holds_excluded),
     }
 }
 

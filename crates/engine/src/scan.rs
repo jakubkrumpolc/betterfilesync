@@ -5,7 +5,7 @@ use crate::model::{Entry, Kind, Meta};
 use crate::paths::{Key, RelPath, long_path};
 use crate::platform;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
@@ -35,6 +35,9 @@ pub struct Tree {
     pub entries: BTreeMap<Key, Entry>,
     pub blocked: BTreeMap<Key, Blocked>,
     pub tmp_leftovers: Vec<RelPath>,
+    /// Folders directly holding a name that is always left out, so they can't
+    /// be removed. `tmp_leftovers` don't count: a sync deletes those first.
+    pub holds_excluded: BTreeSet<Key>,
 }
 
 impl Tree {
@@ -115,6 +118,7 @@ pub fn scan(
     let mut found: Vec<Entry> = Vec::new();
     let mut blocked: Vec<Blocked> = Vec::new();
     let mut tmp_leftovers = Vec::new();
+    let mut holds_excluded = BTreeSet::new();
     let mut count = 0u64;
 
     let rel_of = |p: &Path| -> RelPath {
@@ -153,6 +157,8 @@ pub fn scan(
         if excludes.is_excluded(&name) {
             if Excludes::is_tmp(&name) && de.file_type().is_file() {
                 tmp_leftovers.push(rel_of(de.path()));
+            } else if let Some(folder) = rel_of(de.path()).parent() {
+                holds_excluded.insert(folder.key());
             }
             if de.file_type().is_dir() {
                 it.skip_current_dir();
@@ -207,6 +213,7 @@ pub fn scan(
         entries: BTreeMap::new(),
         blocked: BTreeMap::new(),
         tmp_leftovers,
+        holds_excluded,
     };
     for c in &clashes {
         let path = found

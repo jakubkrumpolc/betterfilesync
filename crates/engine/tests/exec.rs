@@ -249,13 +249,8 @@ fn empty_folders_are_created_and_removed_but_not_with_leftovers() {
     assert!(restored(r.path(), "gone/empty").is_dir());
     assert!(r.path().join("old/Thumbs.db").exists());
     assert_eq!(restore_files(r.path()), ["old/a.txt"]);
-    assert!(rep.outcomes.iter().any(|o| matches!(
-        o,
-        OpOutcome::Skipped {
-            kind: ProblemKind::NotEmpty,
-            ..
-        }
-    )));
+    // "old" keeps its Thumbs.db, so its removal isn't even tried.
+    assert!(rep.outcomes.iter().all(|o| *o == OpOutcome::Done));
 }
 #[test]
 fn two_way_keeps_each_sides_old_versions_on_that_side() {
@@ -436,7 +431,7 @@ fn problems_leave_out_folders_kept_for_excluded_files() {
     let (l, r) = dirs();
     write_file(l.path(), "a.txt", b"v2", T0 + 100);
     write_file(r.path(), "a.txt", b"v1", T0);
-    write_file(r.path(), "old/Thumbs.db", b"t", T0);
+    mkdir(r.path(), "old");
     let (_, plan) = plan_for(
         l.path(),
         r.path(),
@@ -444,6 +439,8 @@ fn problems_leave_out_folders_kept_for_excluded_files() {
         &Selection::default(),
         None,
     );
+    // Windows writes one when a folder is looked at.
+    write_file(r.path(), "old/Thumbs.db", b"t", T0);
     write_file(l.path(), "a.txt", b"v3 changed", T0 + 500);
     let rep = exec(
         l.path(),

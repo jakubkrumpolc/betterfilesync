@@ -522,6 +522,39 @@ fn always_left_out_names_are_not_compared() {
 }
 
 #[test]
+fn a_folder_that_holds_left_out_names_is_never_offered_for_removal() {
+    let env = Env::new();
+    for d in [env.left(), env.right()] {
+        write_file(d, "a.txt", b"a", T0);
+    }
+    write_file(env.right(), "old/Thumbs.db", b"t", T0);
+    write_file(env.right(), "deep/in/cache/x", b"x", T0);
+    write_file(env.right(), "tmp/.~fs1234abcd.filesync-tmp", b"partial", T0);
+    let mut req = request(env.left(), env.right());
+    req.always_leave_out = vec!["cache".into()];
+    let compare = || {
+        env.engine
+            .compare(&req, &|_| {}, &AtomicBool::new(false))
+            .unwrap()
+    };
+    let c = compare();
+    let (sum, _) = env.engine.check(&c, &Selection::default());
+    // Only "tmp" goes: the sync deletes its own temporary files first.
+    assert_eq!(sum.remove_folders.right, 1);
+    let rep = env.sync(&c, &Selection::default());
+    assert_eq!(rep.counts.removed_folders, 1);
+    assert!(rep.outcomes.iter().all(|o| *o == OpOutcome::Done));
+    assert!(!env.right().join("tmp").exists());
+    assert_eq!(read(env.right(), "old/Thumbs.db"), b"t");
+    assert_eq!(read(env.right(), "deep/in/cache/x"), b"x");
+    // The next compare has nothing left to offer.
+    let c = compare();
+    assert!(c.plan(&Selection::default()).ops.is_empty());
+    let (sum, _) = env.engine.check(&c, &Selection::default());
+    assert_eq!((sum.remove_folders.right, sum.warnings.len()), (0, 0));
+}
+
+#[test]
 fn guard_rails_stop_sync() {
     let env = Env::new();
     write_file(env.right(), "a", b"a", T0);
