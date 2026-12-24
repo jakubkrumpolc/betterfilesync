@@ -41,10 +41,10 @@ export default function CopyingNow(p: {
   const most = useRef(0);
   most.current = Math.max(most.current, ...p.active.map((f) => f.slot + 1));
   return (
-    <section className="panel now">
+    <section className="live-card now">
       <h2>{p.title}</h2>
       {p.note !== null ? (
-        <p className="panel-note" role="status">
+        <p className="live-card-note" role="status">
           {p.note}
         </p>
       ) : (

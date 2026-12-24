@@ -193,7 +193,7 @@ export default function SyncScreen(p: {
       {under !== null && (
         <>
           <Stats stats={statsOf(under, speed)} />
-          <div className="panels">
+          <div className="live-cards">
             <CopyingNow
               title={under.bytesTotal > 0 ? "Copying now" : "Working on now"}
               active={under.active}

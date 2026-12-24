@@ -118,14 +118,14 @@
 }
 
 /* What is copied now, and the speed */
-.panels {
+.live-cards {
   display: grid;
   grid-auto-columns: minmax(0, 1fr);
   grid-auto-flow: column;
   gap: 12px;
   margin-top: 12px;
 }
-.panel {
+.live-card {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -137,23 +137,23 @@
   border: 1px solid var(--card-border);
   border-radius: var(--r-card);
 }
-.done > .panel {
-  height: 150px;
+.done > .live-card {
+  height: 130px;
   margin-top: 12px;
 }
-.panel h2 {
+.live-card h2 {
   margin-bottom: 6px;
   font-family: var(--font-text);
   font-size: 13px;
   line-height: 18px;
   font-weight: 600;
 }
-.panel-none,
-.panel-note {
+.live-card-none,
+.live-card-note {
   margin: 0;
   color: var(--text-3);
 }
-.panel-note {
+.live-card-note {
   color: var(--text-2);
 }
 .now ul {

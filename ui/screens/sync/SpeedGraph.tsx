@@ -48,9 +48,9 @@ export default function SpeedGraph({ speed }: { speed: SpeedView | null }) {
   const rates = speed?.bytes.map((n) => n / speed.bucketSeconds) ?? [];
   if (speed === null || rates.length < LEAST) {
     return (
-      <section className="panel">
+      <section className="live-card">
         <h2>Speed</h2>
-        <p className="panel-none">Shows after a few seconds.</p>
+        <p className="live-card-none">Shows after a few seconds.</p>
       </section>
     );
   }
@@ -68,7 +68,7 @@ export default function SpeedGraph({ speed }: { speed: SpeedView | null }) {
   };
 
   return (
-    <section className="panel">
+    <section className="live-card">
       <h2>Speed</h2>
       <div className="plot" onPointerMove={onMove} onPointerLeave={() => setAt(null)}>
         <svg

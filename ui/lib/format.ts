@@ -65,10 +65,11 @@ export function fmtSpan(seconds: number): string {
   return two(Math.floor(min / 60), "h", min % 60, "min");
 }
 
-/** A guess, so from a minute up in steps of 5 s. Null while there is none. */
+/** A guess, so the longer it is the rounder. Null while there is none. */
 export function fmtTimeLeft(seconds: number): string | null {
   if (!Number.isFinite(seconds)) return null;
-  return fmtSpan(seconds < 59.5 ? seconds : Math.round(seconds / 5) * 5);
+  const step = seconds < 59.5 ? 1 : seconds < 597.5 ? 5 : 60;
+  return fmtSpan(Math.round(seconds / step) * step);
 }
 
 /** Shortens a path in the middle, keeping the start and the last segment. */

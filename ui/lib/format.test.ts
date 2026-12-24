@@ -81,6 +81,9 @@ describe("fmtTimeLeft", () => {
     [83, "1 min 25 s"],
     [3725, "1 h 2 min"],
     [59.6, "1 min"],
+    [597, "9 min 55 s"],
+    [599, "10 min"],
+    [845, "14 min"],
     [3598, "1 h"],
   ])("%d -> %s", (s, out) => {
     expect(fmtTimeLeft(s)).toBe(out);
