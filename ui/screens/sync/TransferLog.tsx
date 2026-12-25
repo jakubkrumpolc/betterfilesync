@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { useApi } from "../../api";
 import type { LogAction } from "../../bindings/LogAction";
 import type { LogFilter } from "../../bindings/LogFilter";
+import type { LogPage } from "../../bindings/LogPage";
+import type { LogQuery } from "../../bindings/LogQuery";
 import type { LogRowView } from "../../bindings/LogRowView";
 import type { Sides } from "../../bindings/Sides";
 import { Icon, type IconName } from "../../components/Icon";
@@ -20,6 +21,7 @@ const ACTION_ICONS: Record<LogAction, [IconName, string]> = {
   createFolder: ["plus", "new"],
   replace: ["pencil", "changed"],
   rename: ["pencil", "changed"],
+  move: ["arrowRight", "changed"],
   remove: ["minus", "remove"],
   removeFolder: ["minus", "remove"],
 };
@@ -39,13 +41,14 @@ function iconOf(row: LogRowView): [IconName, string] {
 
 export default function TransferLog(p: {
   live: boolean;
+  /** Where the log comes from. */
+  ask(query: LogQuery): Promise<LogPage>;
   names: Sides<string>;
   view: LogView;
   onView(change: Partial<LogView>): void;
 }) {
-  const { live, names, onView } = p;
+  const { live, ask, names, onView } = p;
   const { search, filter } = p.view;
-  const api = useApi();
   const [text, setText] = useState(search);
   useEffect(() => {
     if (text === search) return;
@@ -57,7 +60,7 @@ export default function TransferLog(p: {
   const list = useLiveRows({
     key,
     live,
-    ask: (offset, limit) => api.syncLog({ search, filter, offset, limit }),
+    ask: (offset, limit) => ask({ search, filter, offset, limit }),
   });
   const problems = list.page?.problems ?? 0;
   const notDone = list.page?.notDone ?? 0;

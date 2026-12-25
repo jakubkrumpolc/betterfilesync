@@ -141,7 +141,7 @@ test("a new review closes the removal question, which was about the old numbers"
   const review = { ...fixtureCompare.review, deletedOnRight: 1 };
   const s = reducer(
     { ...onScreen, confirming: true },
-    { type: "reviewUpdated", run: 2, result: { review, rows: [] } },
+    { type: "reviewUpdated", run: 2, result: { review, rows: [], recentProblem: null } },
   );
   expect(s.compare?.review).toBe(review);
   expect(s.confirming).toBe(false);
@@ -159,13 +159,14 @@ test("a new review replaces the rows of every folder it returns, if still expand
         { parent: "assets", rows },
         { parent: "collapsed", rows },
       ],
+      recentProblem: null,
     },
   });
   expect(s.rowsByParent).toEqual({ "": rows, assets: rows });
 });
 
 test("answers about an earlier compare are dropped", () => {
-  const result = { review: { ...fixtureCompare.review, deletedOnRight: 1 }, rows: [] };
+  const result = { review: { ...fixtureCompare.review, deletedOnRight: 1 }, rows: [], recentProblem: null };
   expect(reducer(onScreen, { type: "reviewUpdated", run: 1, result })).toBe(onScreen);
   expect(reducer(onScreen, { type: "rowsLoaded", run: 1, parent: "assets", rows: [] })).toBe(
     onScreen,
@@ -181,4 +182,15 @@ test("a sync outcome only counts while syncing", () => {
     outcome: { type: "folderGone", side: "left" },
   });
   expect(after).toBe(before);
+});
+
+test("a problem with Recent stays until the next compare", () => {
+  const change = (s: AppState, recentProblem: string | null) => {
+    const result = { review: fixtureCompare.review, rows: [], recentProblem };
+    return reducer(s, { type: "reviewUpdated", run: 2, result });
+  };
+  const s = change(onScreen, "disk full");
+  expect(s.compare?.recentProblem).toBe("disk full");
+  // A change that isn't saved says nothing about it.
+  expect(change(s, null).compare?.recentProblem).toBe("disk full");
 });

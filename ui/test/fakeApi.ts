@@ -5,6 +5,7 @@ import type { ScanProgressView } from "../bindings/ScanProgressView";
 import {
   fixtureCompare,
   fixtureDevices,
+  fixtureHistory,
   fixtureLeftStatus,
   fixtureLook,
   fixtureRecent,
@@ -34,16 +35,27 @@ function channel<T>() {
   };
 }
 
-const selection = { review: fixtureCompare.review, rows: [] };
+const selection = { review: fixtureCompare.review, rows: [], recentProblem: null };
 const report = {
   end: { type: "completed" as const },
-  counts: { copied: 1148, replaced: 37, removed: 6, removedFolders: 0, renamed: 0, skipped: 0 },
+  counts: {
+    copied: 1148,
+    replaced: 37,
+    removed: 6,
+    removedFolders: 0,
+    renamed: 0,
+    moved: 0,
+    createdFolders: 0,
+    skipped: 0,
+  },
   problems: [],
   bytesCopied: 31_600_000_000,
   seconds: 754,
   activeSeconds: 754,
   hasLog: true,
   restoreSides: [],
+  checked: 0,
+  externalSides: [],
   stateError: null,
 };
 
@@ -58,7 +70,7 @@ export function makeFakeApi(overrides: Partial<Api> = {}): Api & { emit: Emitter
   const done = () => Promise.resolve();
 
   const api: Api = {
-    appVersion: vi.fn(async () => "0.2.0"),
+    appVersion: vi.fn(async () => "0.3.0"),
     windowLook: vi.fn(async () => fixtureLook),
     listDevices: vi.fn(async () => fixtureDevices),
     inspectFolder: vi.fn(async () => fixtureLeftStatus),
@@ -80,14 +92,31 @@ export function makeFakeApi(overrides: Partial<Api> = {}): Api & { emit: Emitter
     syncSpeed: vi.fn(async () => ({ bucketSeconds: 1, bytes: [] })),
     openLog: vi.fn(done),
     openRestoreFolder: vi.fn(done),
+    ejectDrive: vi.fn(async () => ({ type: "removed" as const })),
+    historyList: vi.fn(async () => fixtureHistory),
+    historyFolders: vi.fn(async () => ({ left: "E:\\Left", right: "F:\\Right" })),
+    historyLog: vi.fn(async () => ({ offset: 0, rows: [], total: 0, problems: 0, notDone: 0 })),
+    openHistoryLog: vi.fn(done),
+    openHistoryRestoreFolder: vi.fn(done),
     recentList: vi.fn(async () => fixtureRecent),
-    recentRemove: vi.fn(async (id: string) => fixtureRecent.filter((r) => r.id !== id)),
+    recentRemove: vi.fn(async (id: string) => ({
+      list: fixtureRecent.filter((r) => r.id !== id),
+      problem: null,
+    })),
     settingsGet: vi.fn(async () => fixtureSettings),
     settingsAdd: vi.fn(async () => ({ type: "saved" as const, settings: fixtureSettings })),
     settingsRemove: vi.fn(async () => ({ type: "saved" as const, settings: fixtureSettings })),
     settingsSetTheme: vi.fn(async (theme) => ({
       type: "saved" as const,
       settings: { ...fixtureSettings, theme },
+    })),
+    settingsSetCheckCopies: vi.fn(async (checkCopies) => ({
+      type: "saved" as const,
+      settings: { ...fixtureSettings, checkCopies },
+    })),
+    settingsSetFindMoves: vi.fn(async (findMoves) => ({
+      type: "saved" as const,
+      settings: { ...fixtureSettings, findMoves },
     })),
     onCompareProgress: compareProgress.on,
     onSyncProgress: syncProgress.on,

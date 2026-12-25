@@ -8,6 +8,8 @@ It has three modes:
 - **Update**: new and newer files are copied to the right. Nothing is removed. This is the app's default.
 - **Two-way**: changes on either side are copied to the other, and what was deleted on one side is removed from the other. A file that changed on both sides is a conflict: FileSync leaves it alone until you choose what to keep.
 
+Files that were moved or renamed on one side since the last sync are moved on the other side instead of being copied again. You can turn this off in Settings, and you can have every copy read back and checked.
+
 Windows 11 is the main target. Windows 10 22H2 is also targeted, with a plain window background.
 
 ## Requirements
@@ -44,7 +46,7 @@ If Cargo reports a missing `dist` folder, run `npm run build` once.
 npm run tauri build
 ```
 
-The installer lands in `target\release\bundle\nsis\FileSync_0.2.0_x64-setup.exe`. It installs for the current user only, by default into `%LOCALAPPDATA%\FileSync`, and isn't signed. The first build downloads NSIS, the installer builder.
+The installer lands in `target\release\bundle\nsis\FileSync_0.3.0_x64-setup.exe`. It installs for the current user only, by default into `%LOCALAPPDATA%\FileSync`, and isn't signed. The first build downloads NSIS, the installer builder.
 
 ## Command-line tool
 
@@ -66,8 +68,9 @@ The app and the command-line tool keep their data in `FILESYNC_DATA_DIR` if it i
 |---|---|
 | `pairs\` | What each pair of folders looked like after the last Update or Two-way sync |
 | `logs\` | One log per sync |
+| `history.json` | The app's History: the last 500 syncs |
 | `recent.json` | The app's Recent list |
-| `settings.json` | The app's "Always leave out" names |
+| `settings.json` | The app's settings, such as the theme and the "Always leave out" names |
 
 Unless you chose another folder, the installed program sits in `%LOCALAPPDATA%\FileSync` too. Uninstalling leaves the data above in place. The window's browser component (WebView2) keeps its own cache in `%LOCALAPPDATA%\com.filesync.desktop`.
 
@@ -91,7 +94,7 @@ Demo mode shows the real screens with made-up data, without touching any folder.
 npm run dev
 ```
 
-Then open `http://localhost:1420/?demo=<screen>` in a browser, where `<screen>` is `start`, `chooser`, `comparing`, `compare`, `mixed` (the compare with a subfolder left out), `files`, `syncing`, `done` or `settings`. Add `&theme=light` or `&theme=dark` to force a theme.
+Then open `http://localhost:1420/?demo=<screen>` in a browser, where `<screen>` is `start`, `chooser`, `comparing`, `compare`, `mixed` (the compare with a subfolder left out), `moved` (with moved files), `files`, `syncing`, `done`, `history` or `settings`. Add `&theme=light` or `&theme=dark` to force a theme.
 
 `scripts\shot.ps1` saves a screenshot of a demo screen, using headless Microsoft Edge, to `shots\<screen>-<theme>.png`:
 

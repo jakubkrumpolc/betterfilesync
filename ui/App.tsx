@@ -6,6 +6,7 @@ import { watchTheme } from "./lib/theme";
 import CompareScreen from "./screens/compare/CompareScreen";
 import Scanning from "./screens/compare/Scanning";
 import FileList from "./screens/files/FileList";
+import HistoryScreen from "./screens/history/HistoryScreen";
 import SettingsDialog from "./screens/settings/SettingsDialog";
 import StartScreen from "./screens/start/StartScreen";
 import TransferScreen from "./screens/sync/TransferScreen";
@@ -93,6 +94,8 @@ export default function App({ api = realApi, initial = initialState, theme }: Pr
     switch (state.view.name) {
       case "start":
         return <StartScreen state={state} dispatch={dispatch} />;
+      case "history":
+        return <HistoryScreen dispatch={dispatch} />;
       case "comparing":
         return <Scanning state={state} dispatch={dispatch} />;
       case "compare":

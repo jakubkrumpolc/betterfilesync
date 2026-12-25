@@ -23,7 +23,14 @@ const files: LogRowView[] = GROUPS.flatMap(([folder, name, extension, count, byt
     const removed = folder === "docs" && i < 6;
     return {
       path: `${folder && `${folder}\\`}${name}-${String(i + 1).padStart(3, "0")}.${extension}`,
-      action: removed ? "remove" : i % 9 === 4 ? "replace" : "copy",
+      movedFrom: folder === "src" && i % 5 === 0 ? `old\\${name}-${i + 1}.${extension}` : null,
+      action: removed
+        ? "remove"
+        : folder === "src" && i % 5 === 0
+          ? "move"
+          : i % 9 === 4
+            ? "replace"
+            : "copy",
       to: "right",
       size: removed ? null : Math.round((bytes / count) * (0.5 + ((i * 37) % 100) / 100)),
       result:

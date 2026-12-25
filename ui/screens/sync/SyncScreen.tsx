@@ -152,7 +152,7 @@ export default function SyncScreen(p: {
   return (
     <div className="sync">
       <header className="sync-head">
-        <h1>{syncHeading(view.mode, run, names)}</h1>
+        <h1>{syncHeading(view.mode, run, names, progress === null || progress.bytesTotal > 0)}</h1>
         <div className="sync-actions" ref={actions}>
           {waiting ? (
             <Button

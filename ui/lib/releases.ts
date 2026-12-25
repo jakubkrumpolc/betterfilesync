@@ -10,6 +10,20 @@ export type Release = {
 /** Newest first. A test fails while the app's version has no entry here. */
 export const RELEASES: Release[] = [
   {
+    version: "0.3.0",
+    date: "2026-12-25",
+    added: [
+      "History: look back at past transfers and their files, open the log or the old versions, or use the same folders again.",
+      "Moved and renamed files are recognised and moved on the other side too, instead of being copied again. You can switch this off in Settings.",
+      "Check copies after copying: reads each copy back and compares it with the original. Switch it on in Settings.",
+      "Safely remove an external drive when the transfer is done.",
+    ],
+    fixed: [
+      "A transfer that only made folders no longer says that nothing needed copying.",
+      "If the Recent list can't be saved, FileSync now says so.",
+    ],
+  },
+  {
     version: "0.2.0",
     date: "2026-12-24",
     added: [

@@ -30,6 +30,7 @@ const video: ActiveFileView = {
   action: "copy",
   done: 1.2 * GB,
   size: 4.8 * GB,
+  checking: false,
 };
 const progress = (p: Partial<ProgressView> = {}): ProgressView => {
   const all = {
@@ -193,9 +194,20 @@ test("files being copied keep their place", async () => {
   // The first is done: the second stays where it is.
   await emit(api, progress({ active: [second] }));
   expect(places()).toEqual(["", "plan.pdf5 MB of 10 MB"]);
-  const removal = { slot: 0, path: "docs\\old.pdf", action: "remove" as const, done: 0, size: 0 };
+  const removal = {
+    slot: 0,
+    path: "docs\\old.pdf",
+    action: "remove" as const,
+    done: 0,
+    size: 0,
+    checking: false,
+  };
   await emit(api, progress({ active: [removal, second] }));
   expect(places()).toEqual(["old.pdfRemoving", "plan.pdf5 MB of 10 MB"]);
+  // Written in full, and now read back.
+  const checked = { ...second, done: second.size, checking: true };
+  await emit(api, progress({ active: [{ ...removal, action: "move" }, checked] }));
+  expect(places()).toEqual(["old.pdfMoving", "plan.pdfChecking the copy"]);
 });
 
 test("pause toggles to resume", async () => {

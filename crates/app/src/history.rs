@@ -300,7 +300,7 @@ fn counts_of(ops: &[LoggedOp]) -> DoneCounts {
             LoggedAction::Remove => c.removed += 1,
             LoggedAction::RemoveFolder => c.removed_folders += 1,
             LoggedAction::Rename => c.renamed += 1,
-            LoggedAction::CreateFolder => {}
+            LoggedAction::CreateFolder => c.created_folders += 1,
         }
     }
     c

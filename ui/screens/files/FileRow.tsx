@@ -20,6 +20,10 @@ function actionIcon(row: ItemRowView): [IconName, string] {
       return row.category === "remove" ? ["minus", "remove"] : ["pencil", "changed"];
     case "renameCase":
       return ["pencil", "changed"];
+    case "move":
+      return ["arrowRight", "changed"];
+    case "moveAway":
+      return ["arrowRight", "quiet"];
     case "remove":
       return ["minus", "remove"];
     case "keepBoth":
@@ -37,7 +41,7 @@ function size(row: ItemRowView): string {
   const { action } = row;
   const fromRight =
     (action.type === "copy" && action.to === "left") ||
-    (action.type === "replace" && action.on === "left");
+    ((action.type === "replace" || action.type === "move") && action.on === "left");
   const meta = fromRight ? row.right : (row.left ?? row.right);
   return meta ? fmtBytes(meta.size) : "";
 }

@@ -99,6 +99,23 @@ export function Checkbox(p: {
   );
 }
 
+/** Something that is on or off, and takes effect at once. */
+export function Switch(p: { on: boolean; onChange(on: boolean): void; label: string }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={p.on}
+      aria-label={p.label}
+      className={p.on ? "switch on" : "switch"}
+      onKeyDown={ignoreHeldEnter}
+      onClick={() => p.onChange(!p.on)}
+    >
+      <i />
+    </button>
+  );
+}
+
 export function Bar({
   fraction,
   height = 6,

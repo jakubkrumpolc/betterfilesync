@@ -44,6 +44,7 @@ const folder = (path: string, f: Partial<LiveFolderView> = {}): LiveFolderView =
 });
 const entry = (path: string, e: Partial<LogRowView> = {}): LogRowView => ({
   path,
+  movedFrom: null,
   action: "copy",
   to: "right",
   size: 1000,

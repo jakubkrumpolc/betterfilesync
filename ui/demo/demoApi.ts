@@ -9,6 +9,7 @@ import {
   fixtureAssetRows,
   fixtureCompare,
   fixtureDevices,
+  fixtureHistory,
   fixtureLeftStatus,
   fixtureLook,
   fixtureMixedAssetRows,
@@ -24,13 +25,13 @@ import {
 } from "./fixtures";
 
 const none = async () => () => {};
-const selection = { review: fixtureCompare.review, rows: [] };
+const selection = { review: fixtureCompare.review, rows: [], recentProblem: null };
 /** So that ticks in the demo's file list are seen to work. */
 const leftOut = new Set<string>();
 
 /** A fake Api that answers from the fixtures. Events never fire. */
 export const demoApi: Api = {
-  appVersion: async () => "0.2.0",
+  appVersion: async () => "0.3.0",
   // A browser has no Mica, so screenshots need the opaque background.
   windowLook: async () => ({ ...fixtureLook, mica: false }),
   listDevices: async () => fixtureDevices,
@@ -57,14 +58,31 @@ export const demoApi: Api = {
   syncSpeed: async () => demoSpeed(),
   openLog: async () => {},
   openRestoreFolder: async () => {},
+  ejectDrive: async () => ({ type: "removed" }),
+  historyList: async () => fixtureHistory,
+  historyFolders: async () => ({ left: "E:\\Projects\\Website", right: null }),
+  historyLog: async (_, query) => {
+    setThrough(1);
+    return demoLog(query);
+  },
+  openHistoryLog: async () => {},
+  openHistoryRestoreFolder: async () => {},
   recentList: async () => fixtureRecent,
-  recentRemove: async (id) => fixtureRecent.filter((r) => r.id !== id),
+  recentRemove: async (id) => ({ list: fixtureRecent.filter((r) => r.id !== id), problem: null }),
   settingsGet: async () => fixtureSettings,
   settingsAdd: async () => ({ type: "saved", settings: fixtureSettings }),
   settingsRemove: async () => ({ type: "saved", settings: fixtureSettings }),
   settingsSetTheme: async (theme) => ({
     type: "saved",
     settings: { ...fixtureSettings, theme },
+  }),
+  settingsSetCheckCopies: async (checkCopies) => ({
+    type: "saved",
+    settings: { ...fixtureSettings, checkCopies },
+  }),
+  settingsSetFindMoves: async (findMoves) => ({
+    type: "saved",
+    settings: { ...fixtureSettings, findMoves },
   }),
   onCompareProgress: none,
   onSyncProgress: async (cb) => {
@@ -109,6 +127,8 @@ export function demoState(screen: string): AppState {
       return { ...demoState("start"), chooser: "left" };
     case "settings":
       return { ...demoState("start"), settingsOpen: true };
+    case "history":
+      return { ...demoState("start"), view: { name: "history" } };
     case "comparing":
       return {
         ...initialState,
@@ -134,6 +154,21 @@ export function demoState(screen: string): AppState {
         expanded: ["", "assets"],
         alwaysLeftOut: ["node_modules"],
       };
+    case "moved": {
+      // The compare after a folder was renamed.
+      const { review } = fixtureCompare;
+      const totals = { ...review.totals, moved: { files: 240, bytes: 80e9 } };
+      const [first, ...rest] = fixtureRows;
+      return {
+        ...demoState("compare"),
+        compare: {
+          ...fixtureCompare,
+          review: { ...review, totals },
+          recentProblem: "Access is denied. (os error 5)",
+        },
+        rowsByParent: { "": [{ ...first, moved: 240 }, ...rest] },
+      };
+    }
     case "files":
       return {
         ...demoState("compare"),

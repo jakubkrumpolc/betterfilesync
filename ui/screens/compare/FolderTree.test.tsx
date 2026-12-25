@@ -45,6 +45,7 @@ function row(path: string, more: Partial<FolderRowView> = {}): FolderRowView {
     key: path.replaceAll("\\", "/").toLowerCase(),
     looseFiles: false,
     new: 1,
+    moved: 0,
     changed: 0,
     remove: 0,
     conflicts: 0,
@@ -65,6 +66,7 @@ const reply = (
 ): SelectionResult => ({
   review: { ...fixtureCompare.review, ...review },
   rows: [{ parent: "", rows }],
+  recentProblem: null,
 });
 const withRow = (name: string, more: Partial<FolderRowView>) =>
   fixtureRows.map((r) => (r.path === name ? { ...r, ...more } : r));
@@ -231,6 +233,7 @@ test("children of a left-out folder are disabled", async () => {
 test("ticking a folder again keeps the subfolder the user left out", async () => {
   const under = (assets: boolean, img: boolean, raw: boolean): SelectionResult => ({
     review: fixtureCompare.review,
+    recentProblem: null,
     rows: [
       { parent: "", rows: withRow("assets", { leftOut: assets }) },
       {

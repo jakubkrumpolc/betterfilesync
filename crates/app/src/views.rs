@@ -618,6 +618,7 @@ pub struct DoneCountsView {
     pub removed_folders: u64,
     pub renamed: u64,
     pub moved: u64,
+    pub created_folders: u64,
     pub skipped: u64,
 }
 
@@ -1104,6 +1105,7 @@ pub fn counts_view(c: &DoneCounts) -> DoneCountsView {
         removed_folders: c.removed_folders,
         renamed: c.renamed,
         moved: c.moved,
+        created_folders: c.created_folders,
         skipped: c.skipped,
     }
 }

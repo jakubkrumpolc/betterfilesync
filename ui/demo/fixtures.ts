@@ -4,6 +4,7 @@ import type { DeviceTile } from "../bindings/DeviceTile";
 import type { DeviceView } from "../bindings/DeviceView";
 import type { FolderRowView } from "../bindings/FolderRowView";
 import type { FolderStatus } from "../bindings/FolderStatus";
+import type { HistoryView } from "../bindings/HistoryView";
 import type { ProgressView } from "../bindings/ProgressView";
 import type { RecentView } from "../bindings/RecentView";
 import type { ReportView } from "../bindings/ReportView";
@@ -49,6 +50,7 @@ function row(path: string, counts: Partial<FolderRowView> = {}): FolderRowView {
     key: path.replaceAll("\\", "/"),
     looseFiles: false,
     new: 0,
+    moved: 0,
     changed: 0,
     remove: 0,
     conflicts: 0,
@@ -101,6 +103,7 @@ export const fixtureCompare: CompareView = {
   review: {
     totals: {
       new: { files: 1148, bytes: 17.9 * GB },
+      moved: { files: 0, bytes: 0 },
       changed: { files: 37, bytes: 410 * MB },
       remove: { files: 6, bytes: 85 * MB },
       same: { files: 8912, bytes: 96 * GB },
@@ -130,6 +133,7 @@ export const fixtureCompare: CompareView = {
   },
   rows: fixtureRows,
   settingsProblem: null,
+  recentProblem: null,
 };
 
 export const fixtureRecent: RecentView[] = [
@@ -178,6 +182,8 @@ export const fixtureSettings: SettingsView = {
   ],
   problem: null,
   theme: "auto",
+  checkCopies: false,
+  findMoves: true,
 };
 
 /** The mockup's sync, under way. */
@@ -193,22 +199,76 @@ export const fixtureProgress: ProgressView = {
   problems: 0,
   seconds: 80,
   active: [
-    { slot: 0, path: "assets\\video\\intro-4k.mp4", action: "copy", done: 3.1 * GB, size: 4.8 * GB },
-    { slot: 1, path: "assets\\img\\hero-banner.png", action: "copy", done: 9 * MB, size: 24 * MB },
-    { slot: 2, path: "assets\\video\\outro.mp4", action: "replace", done: 210 * MB, size: 820 * MB },
-    { slot: 3, path: "src\\lib\\format.ts", action: "copy", done: 0, size: 6_200 },
+    { slot: 0, path: "assets\\video\\intro-4k.mp4", action: "copy", done: 3.1 * GB, size: 4.8 * GB, checking: false },
+    { slot: 1, path: "assets\\img\\hero-banner.png", action: "copy", done: 24 * MB, size: 24 * MB, checking: true },
+    { slot: 2, path: "assets\\video\\outro.mp4", action: "replace", done: 210 * MB, size: 820 * MB, checking: false },
+    { slot: 3, path: "src\\lib\\format.ts", action: "copy", done: 0, size: 6_200, checking: false },
   ],
 };
 
 /** The end of the mockup's sync, with a few files that could not be copied. */
 export const fixtureReport: ReportView = {
   end: { type: "completed" },
-  counts: { copied: 1185, replaced: 0, removed: 6, removedFolders: 0, renamed: 0, skipped: 0 },
+  counts: {
+    copied: 1185,
+    replaced: 0,
+    removed: 6,
+    removedFolders: 0,
+    renamed: 0,
+    moved: 0,
+    createdFolders: 0,
+    skipped: 0,
+  },
   problems: [],
   bytesCopied: 18.3 * GB,
   seconds: 164,
   activeSeconds: 164,
   hasLog: true,
   restoreSides: ["right"],
+  checked: 0,
+  externalSides: ["left"],
   stateError: null,
 };
+
+const past = (id: string, days: number, more: Partial<HistoryView>): HistoryView => ({
+  id,
+  left: { device: samsung, shortPath: "Projects\\Website" },
+  right: { device: homenas, shortPath: "Backup\\Website" },
+  mode: "mirror",
+  startedMs: Date.now() - days * DAY_MS,
+  seconds: 164,
+  end: { type: "completed" },
+  counts: fixtureReport.counts,
+  bytesCopied: 18.3 * GB,
+  checked: 0,
+  hasLog: true,
+  restoreSides: ["right"],
+  ...more,
+});
+const nothing = { ...fixtureReport.counts, copied: 0, removed: 0 };
+
+/** Newest first; the last is from before 0.3.0. */
+export const fixtureHistory: HistoryView[] = [
+  past("h1", 0.01, { checked: 1185 }),
+  past("h2", 1, {
+    left: { device: thisPc, shortPath: "Photos\\2026" },
+    right: { device: samsung, shortPath: "Photos" },
+    mode: "twoWay",
+    counts: { ...nothing, moved: 240 },
+    bytesCopied: 0,
+    restoreSides: [],
+  }),
+  past("h3", 9, {
+    end: { type: "diskFull", side: "right" },
+    counts: { ...nothing, copied: 410, skipped: 3 },
+    bytesCopied: 6.1 * GB,
+  }),
+  past("h4", 40, {
+    left: { device: { kind: "internal", name: "Drive D:" }, shortPath: "Exports" },
+    mode: "update",
+    seconds: null,
+    bytesCopied: null,
+    counts: { ...nothing, copied: 12, skipped: 1 },
+    restoreSides: [],
+  }),
+];

@@ -1,0 +1,56 @@
+/* Past transfers. The rows are those of Recent, with what was done. */
+
+.history-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 20px;
+}
+.history-head h1 {
+  font-size: 28px;
+  line-height: 36px;
+  font-weight: 600;
+}
+.history-failed {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+  color: var(--danger);
+}
+.recent-open.history-open {
+  grid-template-columns: minmax(0, 1fr) 24px minmax(0, 1fr) 150px 64px 90px;
+}
+.history-did {
+  min-width: 0;
+  font-size: 13px;
+  line-height: 18px;
+}
+.history-did .bad {
+  display: block;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--danger);
+}
+.route .end h2 {
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.sync .route {
+  padding: 0 0 8px;
+}
+.history-when {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-3);
+}
+/* On the line of the filters, as the tabs are after a sync. */
+.details > .history-files {
+  margin-bottom: 8px;
+  font-family: var(--font-text);
+  font-size: 14px;
+  line-height: 32px;
+  font-weight: 600;
+}

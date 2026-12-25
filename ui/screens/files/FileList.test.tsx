@@ -61,6 +61,7 @@ function item(path: string, more: Partial<ItemRowView> = {}): ItemRowView {
     path,
     key: path.replaceAll("\\", "/").toLowerCase(),
     kind: "file",
+    movedFrom: null,
     category: "new",
     action: toRight,
     note: null,
@@ -292,7 +293,7 @@ test("untick calls setLeftOut and refetches", async () => {
   const before = asked(api).length;
   vi.mocked(api.setLeftOut).mockImplementation(async () => {
     list[0] = item("docs\\a.txt", { included: false, action: { type: "nothing" } });
-    return { review: { ...fixtureCompare.review }, rows: [] };
+    return { review: { ...fixtureCompare.review }, rows: [], recentProblem: null };
   });
 
   await userEvent.click(box("a.txt"));
@@ -341,7 +342,7 @@ test("a file under an opted-in folder is unticked by leaving it out", async () =
   vi.mocked(api.setOptedIn).mockImplementation(async () => {
     list[0] = item("old", { kind: "dir", note });
     list[1] = item("old\\a.txt", { note });
-    return { review: { ...fixtureCompare.review }, rows: [] };
+    return { review: { ...fixtureCompare.review }, rows: [], recentProblem: null };
   });
   await show(api, files([], "All files", {}, "update"));
 
@@ -727,7 +728,7 @@ test("a row that leaves the list takes nothing with it", async () => {
   const api = makeFakeApi({ queryItems: backend(list) });
   vi.mocked(api.setOptedIn).mockImplementation(async (key: string) => {
     list.splice(list.findIndex((r) => r.key === key), 1);
-    return { review: { ...fixtureCompare.review }, rows: [] };
+    return { review: { ...fixtureCompare.review }, rows: [], recentProblem: null };
   });
   await show(api, files(["deletedOnRight"], "Deleted on HOMENAS", { deletedOnRight: 2 }, "update"));
 

@@ -6,9 +6,11 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { isPermissionGranted, sendNotification } from "@tauri-apps/plugin-notification";
 import { createContext, useContext } from "react";
 import type { CompareOutcome } from "./bindings/CompareOutcome";
+import type { EjectOutcome } from "./bindings/EjectOutcome";
 import type { DeviceTile } from "./bindings/DeviceTile";
 import type { FolderRowView } from "./bindings/FolderRowView";
 import type { FolderStatus } from "./bindings/FolderStatus";
+import type { HistoryView } from "./bindings/HistoryView";
 import type { ItemPage } from "./bindings/ItemPage";
 import type { ItemQueryView } from "./bindings/ItemQueryView";
 import type { Mode } from "./bindings/Mode";
@@ -16,6 +18,7 @@ import type { LiveFolderPage } from "./bindings/LiveFolderPage";
 import type { LogPage } from "./bindings/LogPage";
 import type { LogQuery } from "./bindings/LogQuery";
 import type { ProgressView } from "./bindings/ProgressView";
+import type { RecentResult } from "./bindings/RecentResult";
 import type { RecentView } from "./bindings/RecentView";
 import type { Resolution } from "./bindings/Resolution";
 import type { ScanProgressView } from "./bindings/ScanProgressView";
@@ -23,6 +26,7 @@ import type { SelectionResult } from "./bindings/SelectionResult";
 import type { SettingsResult } from "./bindings/SettingsResult";
 import type { SettingsView } from "./bindings/SettingsView";
 import type { Side } from "./bindings/Side";
+import type { Sides } from "./bindings/Sides";
 import type { SpeedView } from "./bindings/SpeedView";
 import type { SyncOutcome } from "./bindings/SyncOutcome";
 import type { ThemeChoice } from "./bindings/ThemeChoice";
@@ -72,13 +76,26 @@ export interface Api {
   syncSpeed(): Promise<SpeedView>;
   openLog(): Promise<void>;
   openRestoreFolder(side: Side): Promise<void>;
+  /** Makes an external drive of the last compare safe to unplug. */
+  ejectDrive(side: Side): Promise<EjectOutcome>;
+  /** Past transfers, newest first. */
+  historyList(): Promise<HistoryView[]>;
+  /** Where its folders are now; null for one whose drive isn't connected. */
+  historyFolders(id: string): Promise<Sides<string | null>>;
+  /** A page of its log. */
+  historyLog(id: string, query: LogQuery): Promise<LogPage>;
+  openHistoryLog(id: string): Promise<void>;
+  /** Fails when the old files are gone or their drive isn't connected. */
+  openHistoryRestoreFolder(id: string, side: Side): Promise<void>;
   recentList(): Promise<RecentView[]>;
-  recentRemove(id: string): Promise<RecentView[]>;
+  recentRemove(id: string): Promise<RecentResult>;
   settingsGet(): Promise<SettingsView>;
   settingsAdd(name: string): Promise<SettingsResult>;
   settingsRemove(name: string): Promise<SettingsResult>;
   /** Also makes the window light or dark; the page follows through `prefers-color-scheme`. */
   settingsSetTheme(theme: ThemeChoice): Promise<SettingsResult>;
+  settingsSetCheckCopies(on: boolean): Promise<SettingsResult>;
+  settingsSetFindMoves(on: boolean): Promise<SettingsResult>;
   onCompareProgress(cb: (p: ScanProgressView) => void): Promise<() => void>;
   onSyncProgress(cb: (p: ProgressView) => void): Promise<() => void>;
   onDrivesChanged(cb: () => void): Promise<() => void>;
@@ -133,12 +150,20 @@ export const realApi: Api = {
   syncSpeed: () => invoke("sync_speed"),
   openLog: () => invoke("open_log"),
   openRestoreFolder: (side) => invoke("open_restore_folder", { side }),
+  ejectDrive: (side) => invoke("eject_drive", { side }),
+  historyList: () => invoke("history_list"),
+  historyFolders: (id) => invoke("history_folders", { id }),
+  historyLog: (id, query) => invoke("history_log", { id, query }),
+  openHistoryLog: (id) => invoke("open_history_log", { id }),
+  openHistoryRestoreFolder: (id, side) => invoke("open_history_restore_folder", { id, side }),
   recentList: () => invoke("recent_list"),
   recentRemove: (id) => invoke("recent_remove", { id }),
   settingsGet: () => invoke("settings_get"),
   settingsAdd: (name) => invoke("settings_add", { name }),
   settingsRemove: (name) => invoke("settings_remove", { name }),
   settingsSetTheme: (theme) => invoke("settings_set_theme", { theme }),
+  settingsSetCheckCopies: (on) => invoke("settings_set_check_copies", { on }),
+  settingsSetFindMoves: (on) => invoke("settings_set_find_moves", { on }),
   onCompareProgress: (cb) => listen<ScanProgressView>("compare-progress", (e) => cb(e.payload)),
   onSyncProgress: (cb) => listen<ProgressView>("sync-progress", (e) => cb(e.payload)),
   onDrivesChanged: (cb) => listen("drives-changed", () => cb()),

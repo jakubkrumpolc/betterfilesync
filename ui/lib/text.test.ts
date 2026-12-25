@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import type { FolderRowView } from "../bindings/FolderRowView";
+import type { HistoryView } from "../bindings/HistoryView";
 import type { ItemRowView } from "../bindings/ItemRowView";
 import type { Mode } from "../bindings/Mode";
 import type { ProblemKind } from "../bindings/ProblemKind";
@@ -8,13 +9,16 @@ import type { ReportView } from "../bindings/ReportView";
 import type { RunStateView } from "../bindings/RunStateView";
 import type { ReviewView } from "../bindings/ReviewView";
 import type { WarningView } from "../bindings/WarningView";
-import { fixtureCompare } from "../demo/fixtures";
+import { fixtureCompare, fixtureHistory } from "../demo/fixtures";
 import type { PanelState } from "../state";
 import {
   actionLabel,
   bottomBarText,
   confirmText,
   doneLine,
+  ejectProblem,
+  historySummary,
+  logText,
   infoLines,
   isUncPath,
   modeLabel,
@@ -137,6 +141,7 @@ const FIRST = ["docs\\old-brief.pdf", "docs\\draft-v1.docx", "assets\\logo-old.s
 test("totalsLabels: one-way and two-way", () => {
   expect(totalsLabels("mirror")).toEqual({
     new: "New files to copy",
+    moved: "Files to move or rename",
     changed: "Changed files to replace",
     remove: "Files to remove",
     same: "Already the same",
@@ -145,6 +150,7 @@ test("totalsLabels: one-way and two-way", () => {
   expect(totalsLabels("update")).toEqual(totalsLabels("mirror"));
   expect(totalsLabels("twoWay")).toEqual({
     new: "New files to copy across",
+    moved: "Files to move or rename",
     changed: "Changed files to copy across",
     remove: "Files to remove",
     same: "Already the same",
@@ -248,7 +254,14 @@ const IDLE: Partial<ReviewView> = {
   renameFiles: 0,
   renameFolders: 0,
 };
-const NOTHING = { new: count(0), changed: count(0), remove: count(0), same: count(10), conflicts: 0 };
+const NOTHING = {
+  new: count(0),
+  moved: count(0),
+  changed: count(0),
+  remove: count(0),
+  same: count(10),
+  conflicts: 0,
+};
 const EMPTY = "Samsung T7's folder is empty, so mirroring it would remove every file from HOMENAS. Check you picked the right folder.";
 
 test("bottomBarText: an empty source mirror comes first", () => {
@@ -439,16 +452,20 @@ test("confirmText", () => {
 });
 
 test("scanLine", () => {
-  expect(scanLine("HOMENAS", undefined, true)).toBe("Waking HOMENAS…");
-  expect(scanLine("Samsung T7", undefined, false)).toBe("Starting…");
-  expect(scanLine("HOMENAS", 41200, true)).toBe("Scanning HOMENAS… 41,200 items");
-  expect(scanLine("Samsung T7", 0, false)).toBe("Scanning Samsung T7… 0 items");
+  expect(scanLine("HOMENAS", undefined, "network")).toBe("Waking HOMENAS…");
+  expect(scanLine("Samsung T7", undefined, "external")).toBe("Waiting for Samsung T7…");
+  expect(scanLine("This PC", undefined, "internal")).toBe("Starting…");
+  expect(scanLine("HOMENAS", 41200, "network")).toBe("Scanning HOMENAS… 41,200 items");
+  expect(scanLine("Samsung T7", 0, "external")).toBe("Scanning Samsung T7… 0 items");
 });
 
 test("rowDescription", () => {
   const row = (n: number, changed: number, remove: number, conflicts: number, leftOut = false) =>
     rowDescription({ ...fixtureCompare.rows[0], new: n, changed, remove, conflicts, leftOut }, false);
   expect(row(1102, 12, 2, 0)).toBe("1,102 new, 12 changed, 2 to remove");
+  expect(rowDescription({ ...fixtureCompare.rows[0], new: 3, moved: 240, changed: 1, remove: 0 }, false)).toBe(
+    "3 new, 240 moved, 1 changed",
+  );
   expect(row(0, 0, 0, 0)).toBe("No changes");
   expect(row(1, 0, 0, 0, true)).toBe("Left out this time");
   expect(row(0, 0, 0, 1)).toBe("1 conflict");
@@ -487,6 +504,7 @@ const item = (more: Partial<ItemRowView> = {}): ItemRowView => ({
   path: "a.txt",
   key: "a.txt",
   kind: "file",
+  movedFrom: null,
   category: "same",
   action: { type: "nothing" },
   note: null,
@@ -506,6 +524,8 @@ test.each([
   ["copy", item({ action: { type: "copy", to: "right" }, category: "new" }), "Copy to HOMENAS"],
   ["replace", item({ action: { type: "replace", on: "left" }, category: "changed" }), "Replace on Samsung T7"],
   ["remove", item({ action: { type: "remove", from: "right" }, category: "remove" }), "Remove from HOMENAS"],
+  ["move", item({ action: { type: "move", on: "right" }, category: "moved", movedFrom: "Old\\a.txt" }), "Move on HOMENAS, from Old\\a.txt"],
+  ["the old place of a move", item({ action: { type: "moveAway", on: "right" }, category: "movedAway" }), "Moves to its new place on HOMENAS"],
   ["rename", item({ action: { type: "renameCase", on: "right" }, category: "changed" }), "Rename on HOMENAS"],
   ["keep both", item({ action: { type: "keepBoth" }, category: "conflict" }), "Keep both"],
   ["resolved to the left", item({ category: "conflict", resolution: "keepLeft" }), "Conflict, keep Samsung T7's"],
@@ -543,6 +563,8 @@ const report = (
     removed: 0,
     removedFolders: 0,
     renamed: 0,
+    moved: 0,
+    createdFolders: 0,
     skipped: 0,
     ...counts,
   },
@@ -552,6 +574,8 @@ const report = (
   activeSeconds: 1,
   hasLog: true,
   restoreSides: [],
+  checked: 0,
+  externalSides: [],
   stateError: null,
 });
 
@@ -594,10 +618,10 @@ test("doneLine: the first part carries the noun", () => {
     "Done. 6 files removed (restorable for 30 days), 1 empty folder removed.",
   );
   expect(line({ replaced: 1, renamed: 2 })).toBe(
-    "Done. 1 file replaced (old versions restorable for 30 days), 2 renamed.",
+    "Done. 1 file replaced (old versions restorable for 30 days), 2 items renamed.",
   );
   expect(line({ copied: 3, replaced: 2, renamed: 1, removed: 1 })).toBe(
-    "Done. 3 files copied, 2 replaced, 1 renamed, 1 removed (restorable for 30 days).",
+    "Done. 3 files copied, 2 replaced, 1 removed (restorable for 30 days), 1 item renamed.",
   );
   expect(line({ removedFolders: 2 })).toBe("Done. 2 empty folders removed.");
 });
@@ -670,4 +694,80 @@ test("problemLines has a sentence for every kind", () => {
     "1 file was skipped because the disk is full",
     "1 file was skipped because of an error",
   ]);
+});
+
+test("a move is no copy, before, during and after", () => {
+  const moved = { files: 240, bytes: 80e9 };
+  const totals = { ...NOTHING, moved };
+  expect(bar({ ...IDLE, totals })).toEqual({ text: "Will move 240 files.", canSync: true });
+  const size = (review: Partial<ReviewView>) =>
+    transferSize({ ...fixtureCompare, review: { ...fixtureCompare.review, ...review } });
+  const line = { text: "240 files (80 GB) will only be moved", room: null };
+  expect(size({ ...IDLE, totals })).toEqual({ heading: "Nothing to copy", lines: [line] });
+  expect(size({ totals }).lines.at(-1)).toEqual(line);
+  expect(syncHeading("mirror", { type: "running" }, names, false)).toBe("Updating HOMENAS");
+  expect(doneLine(report({ moved: 240, createdFolders: 1, removed: 2 }), names)).toBe(
+    "Done. 240 files moved, 2 removed (restorable for 30 days).",
+  );
+  const row = {
+    path: "New\\a.jpg",
+    movedFrom: "Old\\a.jpg",
+    action: "move" as const,
+    to: "right" as const,
+    size: 9,
+    result: { type: "done" as const },
+  };
+  expect(logText(row, names)).toBe("Moved on HOMENAS, from Old\\a.jpg");
+  expect(logText({ ...row, result: { type: "notDone" } }, names)).toBe("Not moved");
+});
+
+test("doneLine: a sync of folders only says what it did", () => {
+  const line = (counts: Partial<ReportView["counts"]>) => doneLine(report(counts), names);
+  expect(line({ createdFolders: 2 })).toBe("Done. 2 new folders created.");
+  expect(line({ createdFolders: 1, removedFolders: 1 })).toBe(
+    "Done. 1 empty folder removed, 1 new folder created.",
+  );
+  // The folders of copied files go without saying.
+  expect(line({ copied: 5, createdFolders: 2 })).toBe("Done. 5 files copied.");
+});
+
+test("doneLine of a past transfer promises no old versions", () => {
+  const line = (...args: Parameters<typeof report>) => doneLine(report(...args), names, true);
+  expect(line({ copied: 1, replaced: 2 })).toBe("Done. 1 file copied, 2 replaced.");
+  expect(line({ removed: 2 })).toBe("Done. 2 files removed.");
+  expect(line({ copied: 3 }, { type: "cancelled" })).toBe("Cancelled. 3 files copied.");
+});
+
+test("historySummary", () => {
+  const [first] = fixtureHistory;
+  const sum = (counts: Partial<ReportView["counts"]>, more: Partial<HistoryView> = {}) => {
+    const { did, problem } = historySummary({ ...first, counts: report(counts).counts, ...more });
+    return [did, problem];
+  };
+  expect(sum({ copied: 1185, removed: 6 })).toEqual(["18.3 GB, 1,185 files", null]);
+  expect(sum({ copied: 1, skipped: 1 }, { bytesCopied: null })).toEqual(["1 file", "1 problem"]);
+  expect(sum({ moved: 2, removed: 1 })).toEqual(["2 files moved", null]);
+  expect(sum({ removed: 1 })).toEqual(["1 file removed", null]);
+  expect(sum({ renamed: 1 })).toEqual(["1 item renamed", null]);
+  expect(sum({ createdFolders: 1 })).toEqual(["Only folders", null]);
+  expect(sum({}, { end: { type: "cancelled" } })).toEqual(["Nothing copied", "Cancelled"]);
+  expect(sum({ copied: 1 }, { end: { type: "diskFull", side: "right" }, bytesCopied: 5 })).toEqual([
+    "5 B, 1 file",
+    "HOMENAS was full",
+  ]);
+});
+
+test("ejectProblem has a sentence for every answer but the good one", () => {
+  expect(ejectProblem({ type: "removed" }, "T7")).toBeNull();
+  const texts = (["inUse", "notRemovable", "gone"] as const).map((type) =>
+    ejectProblem({ type }, "T7"),
+  );
+  expect(texts).toEqual([
+    "Another program is still using T7. Close what is open on it, then try again.",
+    "Windows can't remove T7 safely from here. Try the icon in the taskbar.",
+    "T7 isn't connected any more.",
+  ]);
+  expect(ejectProblem({ type: "failed", detail: "Error 5" }, "T7")).toBe(
+    "Couldn't remove T7: Error 5",
+  );
 });

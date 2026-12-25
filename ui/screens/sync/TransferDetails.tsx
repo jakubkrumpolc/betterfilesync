@@ -1,4 +1,5 @@
 import { memo, useCallback, useMemo, useState } from "react";
+import { useApi } from "../../api";
 import type { CompareView } from "../../bindings/CompareView";
 import { Segmented } from "../../components/controls";
 import { sideNames } from "../../state";
@@ -20,6 +21,7 @@ const TABS: { value: Tab; label: string }[] = [
  * rows, and has nothing to do with each progress event.
  */
 export default memo(function TransferDetails(p: { view: CompareView; live: boolean }) {
+  const api = useApi();
   const names = useMemo(() => sideNames(p.view), [p.view]);
   const [tab, setTab] = useState<Tab>("folders");
   const [expanded, setExpanded] = useState<string[]>([]);
@@ -44,7 +46,13 @@ export default memo(function TransferDetails(p: { view: CompareView; live: boole
       {tab === "folders" ? (
         <FolderProgress live={p.live} expanded={expanded} onToggle={toggle} />
       ) : (
-        <TransferLog live={p.live} names={names} view={log} onView={changeLog} />
+        <TransferLog
+          live={p.live}
+          ask={api.syncLog}
+          names={names}
+          view={log}
+          onView={changeLog}
+        />
       )}
     </section>
   );

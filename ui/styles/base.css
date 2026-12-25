@@ -94,6 +94,40 @@ svg.ic {
   text-decoration: underline;
 }
 
+/* Switch */
+.switch {
+  box-sizing: border-box;
+  flex-shrink: 0;
+  width: 40px;
+  height: 20px;
+  padding: 3px;
+  background: var(--control);
+  border: 1px solid var(--text-3);
+  border-radius: 10px;
+  cursor: default;
+}
+.switch i {
+  display: block;
+  width: 12px;
+  height: 12px;
+  background: var(--text-3);
+  border-radius: 6px;
+  transition: transform 0.12s;
+}
+.switch.on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.switch.on i {
+  background: var(--accent-fg);
+  transform: translateX(20px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .switch i {
+    transition: none;
+  }
+}
+
 /* Banner */
 .banner {
   display: flex;

@@ -38,7 +38,14 @@ const nameOf = (row: FolderRowView) =>
 const unchanged = (row: FolderRowView) =>
   !row.leftOut &&
   !row.partlyLeftOut &&
-  row.new + row.changed + row.remove + row.conflicts + row.newFolders + row.removeFolders === 0;
+  row.new +
+    row.moved +
+    row.changed +
+    row.remove +
+    row.conflicts +
+    row.newFolders +
+    row.removeFolders ===
+    0;
 
 /** The open part of the tree, in screen order. */
 function lines(

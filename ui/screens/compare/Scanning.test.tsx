@@ -53,11 +53,11 @@ test("shows waking then counts", async () => {
   render(<App api={api} initial={comparing} />);
   await act(async () => {});
   expect(screen.getByRole("heading")).toHaveTextContent("Samsung T7 → HOMENAS");
-  expect(screen.getByText("Starting…")).toBeInTheDocument();
+  expect(screen.getByText("Waiting for Samsung T7…")).toBeInTheDocument();
   expect(screen.getByText("Waking HOMENAS…")).toBeInTheDocument();
   act(() => api.emit.compareProgress({ side: "right", entries: 41200 }));
   expect(screen.getByText("Scanning HOMENAS… 41,200 items")).toBeInTheDocument();
-  expect(screen.getByText("Starting…")).toBeInTheDocument();
+  expect(screen.getByText("Waiting for Samsung T7…")).toBeInTheDocument();
   act(() => api.emit.compareProgress({ side: "left", entries: 3 }));
   expect(screen.getByText("Scanning Samsung T7… 3 items")).toBeInTheDocument();
 });

@@ -3,7 +3,7 @@ import type { CompareView } from "../../bindings/CompareView";
 import type { WarningView } from "../../bindings/WarningView";
 import { Button } from "../../components/controls";
 import { Icon } from "../../components/Icon";
-import { infoLines, settingsProblemText, warningText } from "../../lib/text";
+import { infoLines, RECENT_PROBLEM, settingsProblemText, warningText } from "../../lib/text";
 import { sideNames } from "../../state";
 
 /** The files list each warning's Review opens. */
@@ -23,7 +23,7 @@ export default function Warnings(p: {
   view: CompareView;
   onReview(categories: Category[], title: string): void;
 }) {
-  const { review, mode, settingsProblem } = p.view;
+  const { review, mode, settingsProblem, recentProblem } = p.view;
   const settings = settingsProblem && settingsProblemText(settingsProblem);
   const names = sideNames(p.view);
   const reviewButton = (categories: Category[], title: string) => (
@@ -72,6 +72,12 @@ export default function Warnings(p: {
           {reviewButton(line.categories, line.title)}
         </div>
       ))}
+      {recentProblem !== null && (
+        <div className="info" title={recentProblem}>
+          <Icon name="info" />
+          <p>{RECENT_PROBLEM}</p>
+        </div>
+      )}
     </>
   );
 }

@@ -207,6 +207,16 @@ test("remove from recent", async () => {
   );
 });
 
+test("a Recent list that can't be saved says so", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const recentRemove = vi.fn(async () => ({ list: fixtureRecent, problem: "Access is denied." }));
+  start(makeFakeApi({ recentRemove }));
+  await userEvent.click((await screen.findAllByRole("button", { name: "Remove from Recent" }))[0]);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Couldn't save the Recent list: Access is denied.",
+  );
+});
+
 test("focus re-inspects both panels", async () => {
   const api = makeFakeApi();
   start(api, bothReady);

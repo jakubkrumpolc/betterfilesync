@@ -19,6 +19,7 @@ export type IconName =
   | "minus"
   | "equals"
   | "gear"
+  | "history"
   | "close"
   | "search"
   | "file"
@@ -86,6 +87,7 @@ const SHAPES: Record<IconName, ReactNode> = {
       <path d="M10.3 5.1L10.7 2.5L13.3 2.5L13.7 5.1L15.7 5.9L17.8 4.3L19.7 6.2L18.1 8.3L18.9 10.3L21.5 10.7L21.5 13.3L18.9 13.7L18.1 15.7L19.7 17.8L17.8 19.7L15.7 18.1L13.7 18.9L13.3 21.5L10.7 21.5L10.3 18.9L8.3 18.1L6.2 19.7L4.3 17.8L5.9 15.7L5.1 13.7L2.5 13.3L2.5 10.7L5.1 10.3L5.9 8.3L4.3 6.2L6.2 4.3L8.3 5.9z" />
     </>
   ),
+  history: <path d="M4 12a8 8 0 1 0 2.6-5.9L4 8.5M4 4v4.5h4.5M12 7.5V12l3 2" />,
   close: <path d="M6 6l12 12M18 6L6 18" />,
   search: (
     <>

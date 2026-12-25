@@ -9,7 +9,7 @@
   color: var(--text-2);
 }
 
-.settings-theme {
+.settings-choice {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -19,7 +19,11 @@
   padding-bottom: 16px;
   border-bottom: 1px solid var(--divider);
 }
-.settings-theme .settings-error {
+.settings-choice > div:first-child {
+  flex: 1;
+  min-width: 200px;
+}
+.settings-choice .settings-error {
   flex-basis: 100%;
   margin: 0;
 }

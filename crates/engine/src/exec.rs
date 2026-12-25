@@ -240,6 +240,7 @@ pub struct DoneCounts {
     pub renamed: u64,
     /// Files that only got another path.
     pub moved: u64,
+    pub created_folders: u64,
     /// Ops skipped for a problem, as in [`RunReport::problems`].
     pub skipped: u64,
 }
@@ -327,7 +328,7 @@ fn done_counts(
                 c.removed += u64::from(*remove_old);
             }
             OpKind::Move { .. } => c.moved += 1,
-            OpKind::CreateDir { .. } => {}
+            OpKind::CreateDir { .. } => c.created_folders += 1,
         }
     }
     c

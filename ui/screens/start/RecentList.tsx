@@ -1,11 +1,12 @@
-import type { RecentSideView } from "../../bindings/RecentSideView";
+import type { HistorySideView } from "../../bindings/HistorySideView";
 import type { RecentView } from "../../bindings/RecentView";
 import { Icon } from "../../components/Icon";
 import { middleTruncate, relativeTime } from "../../lib/format";
 import { modeLabel } from "../../lib/text";
 import { DEVICE_ICONS } from "./FolderPanel";
 
-function End({ side }: { side: RecentSideView }) {
+/** A device and its folder, in a row of a list. */
+export function End({ side }: { side: HistorySideView }) {
   return (
     <span className="recent-end">
       <Icon name={DEVICE_ICONS[side.device.kind]} />

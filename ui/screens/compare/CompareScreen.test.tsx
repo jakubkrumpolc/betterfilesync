@@ -188,7 +188,14 @@ test("nothing to do disables sync", async () => {
   await show(
     makeFakeApi(),
     compared({
-      totals: { new: zero, changed: zero, remove: zero, same: { files: 9, bytes: 1 }, conflicts: 0 },
+      totals: {
+        new: zero,
+        moved: zero,
+        changed: zero,
+        remove: zero,
+        same: { files: 9, bytes: 1 },
+        conflicts: 0,
+      },
       writeBytes: { left: 0, right: 0 },
       writeFiles: { left: 0, right: 0 },
       removeFiles: { left: 0, right: 0 },

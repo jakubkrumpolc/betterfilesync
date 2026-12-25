@@ -4,6 +4,7 @@ import { StrictMode } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import App from "../../App";
 import type { Api } from "../../api";
+import type { EjectOutcome } from "../../bindings/EjectOutcome";
 import type { LiveFolderView } from "../../bindings/LiveFolderView";
 import type { ProblemView } from "../../bindings/ProblemView";
 import type { ReportView } from "../../bindings/ReportView";
@@ -33,7 +34,7 @@ const inUse = (n: number): ProblemView[] =>
 const finished = (report: Partial<ReportView> = {}): AppState => ({
   ...compared(),
   view: { name: "done" },
-  report: { ...fixtureReport, problems: [], restoreSides: ["right"], ...report },
+  report: { ...fixtureReport, problems: [], restoreSides: ["right"], externalSides: [], ...report },
 });
 
 async function show(initial: AppState, overrides: Partial<Api> = {}) {
@@ -101,7 +102,7 @@ test("a time that leaves out pauses says so", async () => {
 });
 
 test("a sync that copied nothing shows no size or speed", async () => {
-  const counts = { copied: 0, replaced: 0, removed: 3, removedFolders: 0, renamed: 0, skipped: 0 };
+  const counts = { ...fixtureReport.counts, copied: 0, removed: 3 };
   await show(finished({ counts, bytesCopied: 0, seconds: 0.2, activeSeconds: 0.2 }));
   expect(tiles()).toEqual(["Time taken: Under 1 s"]);
 });
@@ -208,4 +209,43 @@ test("new transfer goes to start keeping panels", async () => {
   expect(api.inspectFolder).toHaveBeenCalledWith(panels.left.path);
   expect(api.inspectFolder).toHaveBeenCalledWith(panels.right.path);
   expect(screen.getByRole("group", { name: "From" })).toHaveTextContent(panels.left.path!);
+});
+
+test("moved and checked files have their numbers", async () => {
+  const counts = { ...fixtureReport.counts, copied: 3, replaced: 1, moved: 240 };
+  await show(finished({ counts, checked: 4 }));
+  expect(tiles()).toContain("Files copied: 4, all checked");
+  expect(tiles()).toContain("Files moved: 240");
+  cleanup();
+  await show(finished({ counts, checked: 3 }));
+  expect(tiles()).toContain("Files copied: 4, 3 checked");
+});
+
+test("an external drive can be removed safely", async () => {
+  let answer!: (o: EjectOutcome) => void;
+  const ejectDrive = vi.fn(() => new Promise<EjectOutcome>((r) => (answer = r)));
+  await show(finished({ externalSides: ["left"] }), { ejectDrive });
+  await userEvent.click(button("Safely remove Samsung T7"));
+  expect(ejectDrive).toHaveBeenCalledExactlyOnceWith("left");
+  expect(button("Removing Samsung T7…")).toBeDisabled();
+
+  await act(async () => answer({ type: "inUse" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("Another program is still using Samsung T7.");
+  await userEvent.click(button("Safely remove Samsung T7"));
+  expect(screen.queryByRole("alert")).toBeNull();
+  await act(async () => answer({ type: "removed" }));
+  expect(screen.getByRole("status")).toHaveTextContent("You can unplug Samsung T7 now.");
+  expect(queryButton("Safely remove Samsung T7")).toBeNull();
+  // The old files are on the other side.
+  expect(button("Open restore folder")).toBeInTheDocument();
+});
+
+test("a removed drive's restore folder can't be opened", async () => {
+  const state = finished({ externalSides: ["left"], restoreSides: ["right"] });
+  const { sides } = state.compare!;
+  // Both folders are on the same drive.
+  state.compare!.sides = { ...sides, right: { ...sides.right, device: sides.left.device } };
+  await show(state);
+  await userEvent.click(button("Safely remove Samsung T7"));
+  expect(queryButton("Open restore folder")).toBeNull();
 });

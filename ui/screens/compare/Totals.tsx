@@ -22,6 +22,8 @@ export default function Totals({ mode, totals }: { mode: Mode; totals: TotalsVie
   return (
     <ul className="totals" aria-label="Totals">
       {tile("new", "plus", totals.new.files, labels.new, totals.new.bytes)}
+      {totals.moved.files > 0 &&
+        tile("changed moved", "arrowRight", totals.moved.files, labels.moved, totals.moved.bytes)}
       {tile("changed", "pencil", totals.changed.files, labels.changed, totals.changed.bytes)}
       {tile("remove", "minus", totals.remove.files, labels.remove, totals.remove.bytes)}
       {tile("same", "equals", totals.same.files, labels.same, totals.same.bytes)}

@@ -92,6 +92,7 @@ fn mirror_copies_with_times_and_keeps_old_versions_restorable() {
             removed_folders: 0,
             renamed: 0,
             moved: 0,
+            created_folders: 0,
             skipped: 0
         }
     );
@@ -815,6 +816,7 @@ fn a_moved_file_is_renamed_on_the_target_and_nothing_is_copied() {
         rep.counts,
         DoneCounts {
             moved: 2,
+            created_folders: 2,
             removed_folders: 2,
             ..DoneCounts::default()
         }

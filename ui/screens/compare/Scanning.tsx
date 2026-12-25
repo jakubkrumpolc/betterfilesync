@@ -21,8 +21,8 @@ export default function Scanning(p: { state: AppState; dispatch: Dispatch<Action
       </h1>
       {SIDES.map((side) => {
         const { device, path } = sides[side];
-        const network = device.kind === "network" || isUncPath(path);
-        return <p key={side}>{scanLine(device.name, scan[side], network)}</p>;
+        const kind = isUncPath(path) ? "network" : device.kind;
+        return <p key={side}>{scanLine(device.name, scan[side], kind)}</p>;
       })}
       <div className="scanning-actions">
         <Button variant="secondary" onClick={() => cancelCompare(api, p.dispatch)}>

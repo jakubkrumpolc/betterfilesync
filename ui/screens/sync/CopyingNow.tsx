@@ -5,6 +5,7 @@ import { Bar } from "../../components/controls";
 import { fmtBytes } from "../../lib/format";
 
 const DOING: Record<Exclude<LogAction, "copy" | "replace">, string> = {
+  move: "Moving",
   remove: "Removing",
   removeFolder: "Removing",
   createFolder: "Creating",
@@ -15,13 +16,16 @@ function File({ file }: { file: ActiveFileView }) {
   const { path, action } = file;
   const name = path.slice(path.lastIndexOf("\\") + 1);
   const copying = action === "copy" || action === "replace";
+  const progress = file.checking
+    ? "Checking the copy"
+    : `${fmtBytes(file.done)} of ${fmtBytes(file.size)}`;
   return (
     <>
       <span className="cut path" title={path}>
         {name}
       </span>
       <span className="now-n">
-        {copying ? `${fmtBytes(file.done)} of ${fmtBytes(file.size)}` : DOING[action]}
+        {copying ? progress : DOING[action]}
       </span>
       {/* Another file's bar starts over instead of running back. */}
       {copying && (

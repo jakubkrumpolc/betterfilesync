@@ -270,6 +270,12 @@
 .transfer .foot .sync-error {
   margin: 0;
 }
+.unplug {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--new);
+}
 .problem {
   margin-top: 12px;
   padding: 12px 16px;

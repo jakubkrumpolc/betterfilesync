@@ -1,11 +1,15 @@
 import { type Dispatch, useEffect, useMemo, useState } from "react";
 import { useApi } from "../../api";
 import type { CompareView } from "../../bindings/CompareView";
+import type { DoneCountsView } from "../../bindings/DoneCountsView";
+import type { EjectOutcome } from "../../bindings/EjectOutcome";
 import type { ReportView } from "../../bindings/ReportView";
+import type { Side } from "../../bindings/Side";
 import type { SpeedView } from "../../bindings/SpeedView";
 import { Button } from "../../components/controls";
+import { Icon } from "../../components/Icon";
 import { fmtBytes, fmtCount, fmtSpan } from "../../lib/format";
-import { doneLine, problemLines, STATE_ERROR } from "../../lib/text";
+import { doneLine, ejectProblem, problemLines, STATE_ERROR } from "../../lib/text";
 import { type Action, sideNames } from "../../state";
 import "../compare/compare.css";
 import SpeedGraph from "./SpeedGraph";
@@ -52,23 +56,37 @@ function ProblemGroup(p: {
   );
 }
 
-/** The numbers of the whole transfer. */
-function statsOf(report: ReportView): Stat[] {
-  const { counts, bytesCopied, activeSeconds } = report;
+/** The numbers of a whole transfer; null for what isn't known. */
+export function statsOf(t: {
+  counts: DoneCountsView;
+  bytesCopied: number | null;
+  /** Without pauses and lost connections. */
+  activeSeconds: number | null;
+  paused?: boolean;
+  checked: number;
+}): Stat[] {
+  const { counts, activeSeconds } = t;
+  const bytes = t.bytesCopied ?? 0;
   const files = counts.copied + counts.replaced;
-  // Rounding makes the two differ by nothing; a pause is longer.
-  const paused = report.seconds - activeSeconds >= 1;
-  const time: Stat = {
+  const stats: Stat[] = [];
+  if (bytes > 0) stats.push({ label: "Copied", value: fmtBytes(bytes) });
+  if (files > 0) {
+    const checked = t.checked === files ? "all checked" : `${fmtCount(t.checked)} checked`;
+    stats.push({
+      label: "Files copied",
+      value: fmtCount(files),
+      sub: t.checked > 0 ? checked : undefined,
+    });
+  }
+  if (counts.moved > 0) stats.push({ label: "Files moved", value: fmtCount(counts.moved) });
+  if (activeSeconds === null) return stats;
+  stats.push({
     label: "Time taken",
     value: activeSeconds < 0.5 ? "Under 1 s" : fmtSpan(activeSeconds),
-    sub: paused ? "without pauses" : undefined,
-  };
-  const stats: Stat[] = [];
-  if (bytesCopied > 0) stats.push({ label: "Copied", value: fmtBytes(bytesCopied) });
-  if (files > 0) stats.push({ label: "Files copied", value: fmtCount(files) });
-  stats.push(time);
-  if (bytesCopied > 0 && activeSeconds > 0) {
-    stats.push({ label: "Average speed", value: `${fmtBytes(bytesCopied / activeSeconds)}/s` });
+    sub: t.paused ? "without pauses" : undefined,
+  });
+  if (bytes > 0 && activeSeconds > 0) {
+    stats.push({ label: "Average speed", value: `${fmtBytes(bytes / activeSeconds)}/s` });
   }
   return stats;
 }
@@ -99,7 +117,10 @@ export function DoneSummary(p: {
           {STATE_ERROR}
         </p>
       )}
-      <Stats stats={statsOf(report)} />
+      {/* Rounding makes the two differ by nothing; a pause is longer. */}
+      <Stats
+        stats={statsOf({ ...report, paused: report.seconds - report.activeSeconds >= 1 })}
+      />
       {speed !== null && speed.bytes.length >= GRAPH_FROM && <SpeedGraph speed={speed} />}
       {problems.map((group) => (
         <ProblemGroup key={group.text} line={group} hasLog={report.hasLog} />
@@ -118,6 +139,27 @@ export function DoneBar(p: {
   const api = useApi();
   const names = sideNames(p.view);
   const [error, setError] = useState<string | null>(null);
+  /** How "Safely remove" stands for each drive it was asked for. */
+  const [ejected, setEjected] = useState<Partial<Record<Side, "asked" | "done">>>({});
+  const busy = Object.values(ejected).includes("asked");
+  const { externalSides } = report;
+  const isExternal = (side: Side) => p.view.sides[side].device.kind === "external";
+  /** Both folders can be on one drive, which `externalSides` has once. */
+  const oneDrive = externalSides.length === 1 && isExternal("left") && isExternal("right");
+  const isGone = (side: Side) =>
+    ejected[side] === "done" || (oneDrive && ejected[externalSides[0]] === "done");
+  const eject = async (side: Side) => {
+    setError(null);
+    setEjected((all) => ({ ...all, [side]: "asked" }));
+    const outcome = await api.ejectDrive(side).catch((reason): EjectOutcome => {
+      console.error("FileSync: could not remove the drive", reason);
+      return { type: "failed", detail: "FileSync had a problem." };
+    });
+    const problem = ejectProblem(outcome, names[side]);
+    setError(problem);
+    setEjected((all) => ({ ...all, [side]: problem === null ? "done" : undefined }));
+  };
+  const free = externalSides.filter((side) => ejected[side] === "done");
   const open = (sent: () => Promise<void>, failure: string) => {
     setError(null);
     sent().catch((reason) => {
@@ -134,13 +176,31 @@ export function DoneBar(p: {
             {error}
           </span>
         )}
+        {error === null && free.length > 0 && (
+          <span className="unplug" role="status">
+            <Icon name="check" />
+            You can unplug {free.map((side) => names[side]).join(" and ")} now.
+          </span>
+        )}
       </p>
+      {externalSides
+        .filter((side) => ejected[side] !== "done")
+        .map((side) => (
+          <Button
+            key={`eject-${side}`}
+            variant="secondary"
+            disabled={busy}
+            onClick={() => void eject(side)}
+          >
+            {ejected[side] === "asked" ? `Removing ${names[side]}…` : `Safely remove ${names[side]}`}
+          </Button>
+        ))}
       {report.hasLog && (
         <Button variant="secondary" onClick={() => open(api.openLog, "Couldn't open the log.")}>
           Open log
         </Button>
       )}
-      {report.restoreSides.map((side) => (
+      {report.restoreSides.filter((side) => !isGone(side)).map((side) => (
         <Button
           key={side}
           variant="secondary"

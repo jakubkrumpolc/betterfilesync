@@ -58,7 +58,12 @@ export default function StartScreen(p: { state: AppState; dispatch: Dispatch<Act
 
   const removeRecent = (id: string) => {
     api.recentRemove(id).then(
-      (recent) => dispatch({ type: "loadRecent", recent }),
+      ({ list, problem }) => {
+        dispatch({ type: "loadRecent", recent: list });
+        if (problem === null) return;
+        console.error("FileSync: could not save Recent", problem);
+        dispatch({ type: "setBanner", text: `Couldn't save the Recent list: ${problem}` });
+      },
       (error) => console.error("FileSync: could not remove from Recent", error),
     );
   };
@@ -89,14 +94,26 @@ export default function StartScreen(p: { state: AppState; dispatch: Dispatch<Act
     <div className="start">
       <header className="start-head">
         <h1>New transfer</h1>
-        <button
-          type="button"
-          className="start-gear"
-          aria-label="Settings"
-          onClick={() => dispatch({ type: "openSettings" })}
-        >
-          <Icon name="gear" />
-        </button>
+        <div className="start-tools">
+          <button
+            type="button"
+            className="start-tool"
+            aria-label="History"
+            title="History"
+            onClick={() => dispatch({ type: "goTo", view: { name: "history" } })}
+          >
+            <Icon name="history" />
+          </button>
+          <button
+            type="button"
+            className="start-tool"
+            aria-label="Settings"
+            title="Settings"
+            onClick={() => dispatch({ type: "openSettings" })}
+          >
+            <Icon name="gear" />
+          </button>
+        </div>
       </header>
 
       {state.banner !== null && (

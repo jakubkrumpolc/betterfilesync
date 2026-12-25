@@ -1,14 +1,18 @@
 import type { Category } from "../bindings/Category";
 import type { CompareView } from "../bindings/CompareView";
+import type { DeviceKind } from "../bindings/DeviceKind";
+import type { DoneCountsView } from "../bindings/DoneCountsView";
+import type { EjectOutcome } from "../bindings/EjectOutcome";
 import type { FolderRowView } from "../bindings/FolderRowView";
 import type { GuardView } from "../bindings/GuardView";
+import type { HistoryView } from "../bindings/HistoryView";
 import type { ItemRowView } from "../bindings/ItemRowView";
 import type { LogRowView } from "../bindings/LogRowView";
 import type { Mode } from "../bindings/Mode";
 import type { ProblemKind } from "../bindings/ProblemKind";
 import type { ProblemView } from "../bindings/ProblemView";
-import type { ReportView } from "../bindings/ReportView";
 import type { ReviewView } from "../bindings/ReviewView";
+import type { RunEndView } from "../bindings/RunEndView";
 import type { RunStateView } from "../bindings/RunStateView";
 import type { SettingsError } from "../bindings/SettingsError";
 import type { SettingsProblem } from "../bindings/SettingsProblem";
@@ -93,9 +97,16 @@ export function panelStatusText(panel: PanelState): { title: string; hint: strin
 }
 
 /** The line under a side while it is being compared. */
-export function scanLine(name: string, entries: number | undefined, network: boolean): string {
+export function scanLine(name: string, entries: number | undefined, kind: DeviceKind): string {
   if (entries !== undefined) return `Scanning ${name}… ${fmtCount(entries)} items`;
-  return network ? `Waking ${name}…` : "Starting…";
+  switch (kind) {
+    case "network":
+      return `Waking ${name}…`;
+    case "external":
+      return `Waiting for ${name}…`;
+    case "internal":
+      return "Starting…";
+  }
 }
 
 /** The labels of the totals tiles; `conflicts` is null where there is no tile. */
@@ -103,6 +114,7 @@ export function totalsLabels(mode: Mode) {
   const across = mode === "twoWay";
   return {
     new: across ? "New files to copy across" : "New files to copy",
+    moved: "Files to move or rename",
     changed: across ? "Changed files to copy across" : "Changed files to replace",
     remove: "Files to remove",
     same: "Already the same",
@@ -119,10 +131,15 @@ export function transferSize(view: CompareView): {
   heading: string;
   lines: { text: string; room: string | null }[];
 } {
-  const { writeBytes, writeFiles, freeBytes } = view.review;
+  const { writeBytes, writeFiles, freeBytes, totals } = view.review;
   const names = sideNames(view);
+  const { moved } = totals;
+  const moves =
+    moved.files > 0
+      ? [{ text: `${files(moved.files)} (${fmtBytes(moved.bytes)}) will only be moved`, room: null }]
+      : [];
   const to = (["left", "right"] as const).filter((side) => writeFiles[side] > 0);
-  if (to.length === 0) return { heading: "Nothing to copy", lines: [] };
+  if (to.length === 0) return { heading: "Nothing to copy", lines: moves };
 
   const room = (side: Side): string | null => {
     const free = freeBytes[side];
@@ -135,14 +152,17 @@ export function transferSize(view: CompareView): {
   };
   return {
     heading: `${fmtBytes(writeBytes.left + writeBytes.right)} to copy`,
-    lines: to.map((side) => {
-      const count = files(writeFiles[side]);
-      const text =
-        to.length > 1
-          ? `${fmtBytes(writeBytes[side])} to ${names[side]}, ${count}`
-          : `${count} to ${names[side]}`;
-      return { text, room: room(side) };
-    }),
+    lines: [
+      ...to.map((side) => {
+        const count = files(writeFiles[side]);
+        const text =
+          to.length > 1
+            ? `${fmtBytes(writeBytes[side])} to ${names[side]}, ${count}`
+            : `${count} to ${names[side]}`;
+        return { text, room: room(side) };
+      }),
+      ...moves,
+    ],
   };
 }
 
@@ -242,6 +262,7 @@ function plannedWork(view: CompareView): string[] {
       `copy ${joined(withFiles.map((side) => `${files(writeFiles[side])} to ${names[side]}`))}`,
     );
   }
+  if (review.totals.moved.files > 0) work.push(`move ${files(review.totals.moved.files)}`);
   const both = (n: Sides<number>) => n.left + n.right;
   const added = both(review.newFolders);
   if (added > 0) work.push(`add ${folders(added)}`);
@@ -293,6 +314,7 @@ export function rowDescription(row: FolderRowView, alwaysLeftOut: boolean): stri
   if (row.leftOut) return alwaysLeftOut ? "Always left out" : "Left out this time";
   const parts: string[] = [];
   if (row.new > 0) parts.push(`${fmtCount(row.new)} new`);
+  if (row.moved > 0) parts.push(`${fmtCount(row.moved)} moved`);
   if (row.changed > 0) parts.push(`${fmtCount(row.changed)} changed`);
   if (row.remove > 0) parts.push(`${fmtCount(row.remove)} to remove`);
   if (row.conflicts > 0) parts.push(plural(row.conflicts, "conflict", "conflicts"));
@@ -363,6 +385,10 @@ export function actionLabel(row: ItemRowView, names: Sides<string>): string {
       return `Replace on ${names[action.on]}`;
     case "remove":
       return `Remove from ${names[action.from]}`;
+    case "move":
+      return `Move on ${names[action.on]}, from ${row.movedFrom ?? "another folder"}`;
+    case "moveAway":
+      return `Moves to its new place on ${names[action.on]}`;
     case "renameCase":
       return `Rename on ${names[action.on]}`;
     case "keepBoth":
@@ -390,15 +416,20 @@ export function actionLabel(row: ItemRowView, names: Sides<string>): string {
   return category === "same" ? "Same" : "Left alone";
 }
 
-/** The heading of the Syncing screen. */
-export function syncHeading(mode: Mode, state: RunStateView, names: Sides<string>): string {
+/** The heading of the Syncing screen. `copies` is false when no file is copied. */
+export function syncHeading(
+  mode: Mode,
+  state: RunStateView,
+  names: Sides<string>,
+  copies = true,
+): string {
   switch (state.type) {
     case "connecting":
       return mode === "twoWay" ? "Connecting…" : `Connecting to ${names.right}…`;
     case "running":
       return mode === "twoWay"
         ? `Syncing ${names.left} and ${names.right}`
-        : `Copying to ${names.right}`;
+        : `${copies ? "Copying to" : "Updating"} ${names.right}`;
     case "paused":
       return "Paused";
     case "waiting":
@@ -419,21 +450,37 @@ export const CLOSE_WHILE_SYNCING = {
 export const STATE_ERROR =
   "FileSync couldn't save what was synced, so the next compare may show some of these changes again.";
 
-/** What a sync did, in one line. */
-export function doneLine(report: ReportView, names: Sides<string>): string {
-  const { copied, replaced, renamed, removed, removedFolders } = report.counts;
+/**
+ * What a sync did, in one line. `past` is for one in the history, whose old
+ * files may be gone by now.
+ */
+export function doneLine(
+  report: { end: RunEndView; counts: DoneCountsView },
+  names: Sides<string>,
+  past = false,
+): string {
+  const { copied, replaced, moved, renamed, removed, removedFolders, createdFolders, skipped } =
+    report.counts;
   const parts: string[] = [];
   /** The first part says what is counted; the rest are bare numbers. */
   const count = (n: number) => (parts.length === 0 ? files(n) : fmtCount(n));
   if (copied > 0) parts.push(`${count(copied)} copied`);
   if (replaced > 0) {
-    const restorable = removed === 0 ? " (old versions restorable for 30 days)" : "";
+    const restorable = removed === 0 && !past ? " (old versions restorable for 30 days)" : "";
     parts.push(`${count(replaced)} replaced${restorable}`);
   }
-  if (renamed > 0) parts.push(`${count(renamed)} renamed`);
-  if (removed > 0) parts.push(`${count(removed)} removed (restorable for 30 days)`);
+  if (moved > 0) parts.push(`${count(moved)} moved`);
+  if (removed > 0) {
+    parts.push(`${count(removed)} removed${past ? "" : " (restorable for 30 days)"}`);
+  }
   if (removedFolders > 0) {
     parts.push(`${plural(removedFolders, "empty folder", "empty folders")} removed`);
+  }
+  // These may be files or folders.
+  if (renamed > 0) parts.push(`${plural(renamed, "item", "items")} renamed`);
+  // Beside files, the folders made for them say nothing new.
+  if (createdFolders > 0 && copied + replaced + moved === 0) {
+    parts.push(`${plural(createdFolders, "new folder", "new folders")} created`);
   }
   const list = parts.join(", ");
 
@@ -441,10 +488,11 @@ export function doneLine(report: ReportView, names: Sides<string>): string {
     case "completed":
       if (list) return `Done. ${list}.`;
       // "Nothing needed copying" would be untrue if files were skipped.
-      return report.problems.length > 0
+      return skipped > 0
         ? "Done. Nothing was copied."
         : "Done. Nothing needed copying.";
     case "cancelled":
+      if (past) return list ? `Cancelled. ${list}.` : "Cancelled before anything was copied.";
       return list ? `Cancelled. ${list} before you stopped.` : "Cancelled before anything was copied.";
     case "diskFull": {
       const full = `Stopped: ${names[report.end.side]} is full.`;
@@ -502,6 +550,8 @@ export function logText(row: LogRowView, names: Sides<string>): string {
           return `Copied to ${on}`;
         case "replace":
           return `Replaced on ${on}`;
+        case "move":
+          return `Moved on ${on}${row.movedFrom === null ? "" : `, from ${row.movedFrom}`}`;
         case "remove":
           return `Removed from ${on}`;
         case "removeFolder":
@@ -516,6 +566,8 @@ export function logText(row: LogRowView, names: Sides<string>): string {
         case "copy":
         case "replace":
           return "Not copied";
+        case "move":
+          return "Not moved";
         case "remove":
         case "removeFolder":
           return "Not removed";
@@ -543,3 +595,46 @@ export function problemLines(
     details: group.map((p) => p.detail),
   }));
 }
+
+/** What came of "Safely remove"; null once the drive can be unplugged. */
+export function ejectProblem(outcome: EjectOutcome, name: string): string | null {
+  switch (outcome.type) {
+    case "removed":
+      return null;
+    case "inUse":
+      return `Another program is still using ${name}. Close what is open on it, then try again.`;
+    case "notRemovable":
+      return `Windows can't remove ${name} safely from here. Try the icon in the taskbar.`;
+    case "gone":
+      return `${name} isn't connected any more.`;
+    case "failed":
+      return `Couldn't remove ${name}: ${outcome.detail}`;
+  }
+}
+
+/** A past transfer at a glance: how much it did, and what went wrong. */
+export function historySummary(h: HistoryView): { did: string; problem: string | null } {
+  const { copied, replaced, moved, removed, renamed, removedFolders, createdFolders, skipped } =
+    h.counts;
+  const written = copied + replaced;
+  const did = (): string => {
+    if (written > 0) {
+      const size = h.bytesCopied === null ? "" : `${fmtBytes(h.bytesCopied)}, `;
+      return `${size}${files(written)}`;
+    }
+    if (moved > 0) return `${files(moved)} moved`;
+    if (removed > 0) return `${files(removed)} removed`;
+    if (renamed > 0) return `${plural(renamed, "item", "items")} renamed`;
+    if (removedFolders + createdFolders > 0) return "Only folders";
+    return "Nothing copied";
+  };
+  const problem = (): string | null => {
+    if (h.end.type === "diskFull") return `${h[h.end.side].device.name} was full`;
+    if (h.end.type === "cancelled") return "Cancelled";
+    return skipped > 0 ? plural(skipped, "problem", "problems") : null;
+  };
+  return { did: did(), problem: problem() };
+}
+
+export const RECENT_PROBLEM =
+  "This transfer couldn't be added to Recent, so what you leave out won't be remembered.";

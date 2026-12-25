@@ -10,6 +10,7 @@ export function filtersFor(view: CompareView, shown: Category[]): Filter[] {
   const all: (Filter & { applies?: boolean })[] = [
     { label: "Changes", categories: [] },
     { label: "New", categories: ["new"] },
+    { label: "Moved", categories: ["moved"], applies: view.review.totals.moved.files > 0 },
     { label: "Changed", categories: ["changed", "replacesNewer"] },
     { label: "Remove", categories: ["remove"] },
     { label: "Conflicts", categories: ["conflict"], applies: view.mode === "twoWay" },

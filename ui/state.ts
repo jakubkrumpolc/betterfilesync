@@ -16,6 +16,7 @@ import type { SyncOutcome } from "./bindings/SyncOutcome";
 
 export type View =
   | { name: "start" }
+  | { name: "history" }
   | { name: "comparing" }
   | { name: "compare" }
   | { name: "files"; categories: Category[]; title: string }
@@ -338,7 +339,9 @@ function applySelection(s: AppState, run: number, result: SelectionResult): AppS
     if (s.expanded.includes(parent)) rowsByParent[parent] = rows;
   }
   // New numbers: an open question was about the old ones.
-  const compare = { ...s.compare, review: result.review };
+  // Not every change is saved, so no news is not good news.
+  const recentProblem = result.recentProblem ?? s.compare.recentProblem;
+  const compare = { ...s.compare, review: result.review, recentProblem };
   return { ...s, compare, rowsByParent, confirming: false };
 }
 

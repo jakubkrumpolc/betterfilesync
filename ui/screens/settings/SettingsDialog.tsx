@@ -11,10 +11,11 @@ import { useApi } from "../../api";
 import type { SettingsResult } from "../../bindings/SettingsResult";
 import type { SettingsView } from "../../bindings/SettingsView";
 import type { ThemeChoice } from "../../bindings/ThemeChoice";
-import { Button, Dialog, Segmented } from "../../components/controls";
+import { Button, Dialog, Segmented, Switch } from "../../components/controls";
 import { Icon } from "../../components/Icon";
 import { settingsErrorText, settingsProblemText } from "../../lib/text";
 import "./settings.css";
+import { useSaved } from "./useSaved";
 import WhatsNew from "./WhatsNew";
 
 const THEMES: { value: ThemeChoice; label: string }[] = [
@@ -23,12 +24,37 @@ const THEMES: { value: ThemeChoice; label: string }[] = [
   { value: "dark", label: "Dark" },
 ];
 
+function ChoiceError({ error }: { error: string | null }) {
+  if (error === null) return null;
+  return (
+    <p className="settings-error" role="alert">
+      {error}
+    </p>
+  );
+}
+
+/** A setting that is on or off, with what it does. */
+function onOff(choice: ReturnType<typeof useSaved<boolean>>, name: string, what: string) {
+  if (choice.value === null) return null;
+  return (
+    <section className="settings-choice">
+      <div>
+        <h3>{name}</h3>
+        <p>{what}</p>
+      </div>
+      <Switch label={name} on={choice.value} onChange={choice.pick} />
+      <ChoiceError error={choice.error} />
+    </section>
+  );
+}
+
 export default function SettingsDialog(p: { onClose(): void }) {
   const api = useApi();
   const [settings, setSettings] = useState<SettingsView | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
-  const [theme, setTheme] = useState<ThemeChoice | null>(null);
-  const [themeError, setThemeError] = useState<string | null>(null);
+  const theme = useSaved(api.settingsSetTheme, (view) => view.theme);
+  const findMoves = useSaved(api.settingsSetFindMoves, (view) => view.findMoves);
+  const checkCopies = useSaved(api.settingsSetCheckCopies, (view) => view.checkCopies);
   const [version, setVersion] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -39,10 +65,6 @@ export default function SettingsDialog(p: { onClose(): void }) {
 
   /** One change at a time: answers that overtake each other would show an old list. */
   const changing = useRef(false);
-  /** The theme on disk, and the picks still being saved, one after another. */
-  const savedTheme = useRef<ThemeChoice>("auto");
-  const themeSaves = useRef(Promise.resolve());
-  const themePicks = useRef(0);
   const names = useRef<HTMLUListElement>(null);
   const input = useRef<HTMLInputElement>(null);
   /** Where the removed name was, until the focus has been moved on from it. */
@@ -54,8 +76,7 @@ export default function SettingsDialog(p: { onClose(): void }) {
       (view) => {
         if (!live) return;
         setSettings(view);
-        setTheme(view.theme);
-        savedTheme.current = view.theme;
+        for (const choice of [theme, findMoves, checkCopies]) choice.loaded(view);
       },
       (e) => {
         console.error("FileSync: could not read the settings", e);
@@ -104,28 +125,6 @@ export default function SettingsDialog(p: { onClose(): void }) {
     }
   };
 
-  const pickTheme = (picked: ThemeChoice) => {
-    if (picked === theme) return;
-    const pick = ++themePicks.current;
-    setTheme(picked);
-    setThemeError(null);
-    const save = async () => {
-      const result = await api
-        .settingsSetTheme(picked)
-        .catch((e): SettingsResult => {
-          console.error("FileSync: could not change the theme", e);
-          return { type: "rejected", error: { type: "couldNotSave", detail: String(e) } };
-        });
-      if (result.type === "saved") {
-        savedTheme.current = result.settings.theme;
-      } else if (pick === themePicks.current) {
-        setTheme(savedTheme.current);
-        setThemeError(settingsErrorText(result.error));
-      }
-    };
-    themeSaves.current = themeSaves.current.then(save);
-  };
-
   const add = (e: FormEvent) => {
     e.preventDefault();
     const typed = name;
@@ -153,19 +152,25 @@ export default function SettingsDialog(p: { onClose(): void }) {
     <>
       <Dialog title="Settings" onClose={p.onClose}>
         <div className="settings" onKeyDown={ignoreHeldEnter}>
-          {theme !== null && (
-            <section className="settings-theme">
+          {theme.value !== null && (
+            <section className="settings-choice">
               <div>
                 <h3>Theme</h3>
                 <p>Auto follows Windows.</p>
               </div>
-              <Segmented label="Theme" options={THEMES} value={theme} onChange={pickTheme} />
-              {themeError && (
-                <p className="settings-error" role="alert">
-                  {themeError}
-                </p>
-              )}
+              <Segmented label="Theme" options={THEMES} value={theme.value} onChange={theme.pick} />
+              <ChoiceError error={theme.error} />
             </section>
+          )}
+          {onOff(
+            findMoves,
+            "Recognise moved and renamed files",
+            "Moves them on the other side too, instead of copying them again.",
+          )}
+          {onOff(
+            checkCopies,
+            "Check copies after copying",
+            "Reads each copy back and compares it with the original. Safer, but slower.",
           )}
           <h3>Always leave out</h3>
           <p>
