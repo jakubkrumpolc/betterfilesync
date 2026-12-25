@@ -50,8 +50,12 @@ impl Excludes {
 
     /// `name` is one entry's name (not a path).
     pub fn is_excluded(&self, name: &str) -> bool {
-        let name = fold(name);
-        self.patterns.iter().any(|p| wildcard_match(p, &name))
+        self.is_excluded_folded(&fold(name))
+    }
+
+    /// The same for a name that is folded already.
+    pub(crate) fn is_excluded_folded(&self, name: &str) -> bool {
+        self.patterns.iter().any(|p| wildcard_match(p, name))
     }
 
     /// Whether `name` is one of the engine's own temporary copies: `.~fs`,

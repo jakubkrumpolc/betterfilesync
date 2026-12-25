@@ -5,6 +5,7 @@ use crate::paths::{Key, RelPath};
 use crate::scan::{BlockReason, Tree};
 use crate::state::{PairState, StateEntry};
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use unicode_normalization::UnicodeNormalization;
 
@@ -109,20 +110,29 @@ pub struct Comparison {
 pub fn compare(mode: Mode, left: Tree, right: Tree, state: Option<&PairState>) -> Comparison {
     let state = state.filter(|s| s.usable_by(mode));
     let counts = PerSide::new(distinct_keys(&left), distinct_keys(&right));
-    let keys: BTreeSet<Key> = [&left, &right]
+    let (mut left, mut right) = (left, right);
+    // Paths with nothing but a blocked entry.
+    let only_blocked: BTreeSet<Key> = [&left, &right]
         .into_iter()
-        .flat_map(|t| t.entries.keys().chain(t.blocked.keys()))
+        .flat_map(|t| t.blocked.keys())
+        .filter(|k| !left.entries.contains_key(*k) && !right.entries.contains_key(*k))
         .cloned()
         .collect();
-    let (mut left, mut right) = (left, right);
-    let mut items = BTreeMap::new();
-    for key in keys {
-        let blocked = left
-            .blocked_reason(&key)
-            .or_else(|| right.blocked_reason(&key))
-            .cloned();
-        let l = left.entries.remove(&key);
-        let r = right.entries.remove(&key);
+    let none_blocked = left.blocked.is_empty() && right.blocked.is_empty();
+    let entries = merged(
+        std::mem::take(&mut left.entries),
+        std::mem::take(&mut right.entries),
+    );
+    let only_blocked = only_blocked.into_iter().map(|key| (key, None, None));
+    let mut items = Vec::with_capacity(counts.left.max(counts.right) as usize);
+    for (key, l, r) in entries.chain(only_blocked) {
+        let blocked = if none_blocked {
+            None
+        } else {
+            left.blocked_reason(&key)
+                .or_else(|| right.blocked_reason(&key))
+                .cloned()
+        };
         let spell = |entry: &Option<Entry>, t: &Tree| {
             entry
                 .as_ref()
@@ -131,7 +141,9 @@ pub fn compare(mode: Mode, left: Tree, right: Tree, state: Option<&PairState>) -
         };
         let (lp, rp) = (spell(&l, &left), spell(&r, &right));
         let (mut path, mut alt) = match (lp, rp) {
-            (Some(lp), Some(rp)) if nfc(&lp) != nfc(&rp) => (lp, Some((Side::Right, rp))),
+            (Some(lp), Some(rp)) if lp != rp && nfc(&lp) != nfc(&rp) => {
+                (lp, Some((Side::Right, rp)))
+            }
             (Some(p), _) | (None, Some(p)) => (p, None),
             (None, None) => unreachable!("every key comes from an entry or a blocked path"),
         };
@@ -159,26 +171,47 @@ pub fn compare(mode: Mode, left: Tree, right: Tree, state: Option<&PairState>) -
             // The right spelling wins, so it becomes `path`.
             alt = Some((Side::Left, std::mem::replace(&mut path, right_spelling)));
         }
-        items.insert(
-            key,
-            Item {
-                path,
-                alt,
-                left: l,
-                right: r,
-                action,
-                note,
-                moved: None,
-            },
-        );
+        let item = Item {
+            path,
+            alt,
+            left: l,
+            right: r,
+            action,
+            note,
+            moved: None,
+        };
+        items.push((key, item));
     }
     Comparison {
         mode,
-        items,
+        items: items.into_iter().collect(),
         had_state: state.is_some(),
         entries: counts,
         holds_excluded: PerSide::new(left.holds_excluded, right.holds_excluded),
     }
+}
+
+/// The entries of both sides in key order, those with the same key together.
+fn merged(
+    left: BTreeMap<Key, Entry>,
+    right: BTreeMap<Key, Entry>,
+) -> impl Iterator<Item = (Key, Option<Entry>, Option<Entry>)> {
+    let (mut left, mut right) = (left.into_iter().peekable(), right.into_iter().peekable());
+    std::iter::from_fn(move || {
+        let first = match (left.peek(), right.peek()) {
+            (Some((l, _)), Some((r, _))) => l.cmp(r),
+            (Some(_), None) => Ordering::Less,
+            (None, _) => Ordering::Greater,
+        };
+        match first {
+            Ordering::Less => left.next().map(|(key, l)| (key, Some(l), None)),
+            Ordering::Greater => right.next().map(|(key, r)| (key, None, Some(r))),
+            Ordering::Equal => {
+                let ((key, l), (_, r)) = left.next().zip(right.next())?;
+                Some((key, Some(l), Some(r)))
+            }
+        }
+    })
 }
 
 fn distinct_keys(t: &Tree) -> u64 {

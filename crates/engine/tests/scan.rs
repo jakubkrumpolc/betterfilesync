@@ -1,6 +1,7 @@
 mod support;
 
 use filesync_engine::excludes::Excludes;
+use filesync_engine::fs::{Fs, RealFs};
 use filesync_engine::model::Kind;
 use filesync_engine::paths::RelPath;
 use filesync_engine::scan::{BlockReason, ScanError, scan};
@@ -180,4 +181,57 @@ fn clashing_folders_drop_their_contents_but_not_neighbours() {
         Some(&BlockReason::NameClash)
     );
     assert_eq!(t.blocked.len(), 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_changed_through_its_other_name_has_its_real_size() {
+    // The folder listing still has the old size then: only the name it was
+    // changed through is updated there.
+    let d = tempfile::tempdir().unwrap();
+    write_file(d.path(), "a.txt", b"one", T0);
+    std::fs::create_dir(d.path().join("in")).unwrap();
+    std::fs::hard_link(d.path().join("a.txt"), d.path().join("in/b.txt")).unwrap();
+    write_file(d.path(), "a.txt", b"one and much more", T0 + 60);
+    let t = scan_ok(d.path());
+    let b = &t.entries[&key("in/b.txt")].meta;
+    assert_eq!((b.size, b.mtime_ns), (17, (T0 + 60) * 1_000_000_000));
+}
+
+#[test]
+fn a_scan_agrees_with_a_look_at_each_file() {
+    let d = tempfile::tempdir().unwrap();
+    for i in 0..300 {
+        let path = format!("Area {}/Caf\u{e9} {}/File {i}.TXT", i % 7, i % 31);
+        write_file(d.path(), &path, &vec![b'x'; i], T0 + i as i64);
+    }
+    let special = d.path().join("Area 0/Caf\u{e9} 0/File 0.TXT");
+    RealFs.set_attributes(&special, true, true).unwrap();
+    let t = scan_ok(d.path());
+    assert_eq!(t.file_count(), 300);
+    for (k, e) in &t.entries {
+        assert_eq!(*k, e.path.key());
+        let (kind, meta) = RealFs.stat(&e.path.to_os(d.path())).unwrap().unwrap();
+        assert_eq!(kind, e.kind);
+        if kind == Kind::File {
+            assert_eq!(meta, e.meta, "{}", e.path.as_str());
+        }
+    }
+    RealFs.set_attributes(&special, false, false).unwrap();
+}
+
+#[test]
+fn progress_never_goes_back() {
+    let d = tempfile::tempdir().unwrap();
+    for i in 0..2_500 {
+        write_file(d.path(), &format!("d{}/f{i}", i % 50), b"", T0);
+    }
+    let seen = std::sync::Mutex::new(Vec::new());
+    let ex = Excludes::new(&[]);
+    let report = |n| seen.lock().unwrap().push(n);
+    scan(d.path(), &ex, &report, &AtomicBool::new(false)).unwrap();
+    let seen = seen.into_inner().unwrap();
+    assert!(seen.is_sorted(), "{seen:?}");
+    assert_eq!(seen.last(), Some(&2_550));
+    assert!((3..10).contains(&seen.len()), "{seen:?}");
 }

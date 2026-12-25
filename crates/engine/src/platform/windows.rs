@@ -10,15 +10,20 @@ pub fn is_hidden(md: &std::fs::Metadata) -> bool {
 
 use super::parse_unc;
 use crate::fs::ProblemKind;
+use crate::model::Meta;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
+use std::sync::OnceLock;
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_FLAG_NO_BUFFERING,
     FILE_FLAGS_AND_ATTRIBUTES, GetFileAttributesW, INVALID_FILE_ATTRIBUTES, MOVE_FILE_FLAGS,
     MoveFileExW, SetFileAttributesW,
 };
-use windows::core::PCWSTR;
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
+use windows::core::{PCWSTR, s, w};
 
 fn wide(p: &Path) -> Vec<u16> {
     p.as_os_str().encode_wide().chain(Some(0)).collect()
@@ -70,6 +75,106 @@ pub fn open_uncached(path: &Path) -> io::Result<std::fs::File> {
         .read(true)
         .custom_flags(FILE_FLAG_NO_BUFFERING.0)
         .open(path)
+}
+
+/// `FILE_STAT_BASIC_INFORMATION`, which the `windows` crate doesn't have yet.
+#[repr(C)]
+#[derive(Default)]
+struct StatByName {
+    file_id: i64,
+    creation_time: i64,
+    last_access_time: i64,
+    last_write_time: i64,
+    change_time: i64,
+    allocation_size: i64,
+    end_of_file: i64,
+    attributes: u32,
+    reparse_tag: u32,
+    links: u32,
+    device_type: u32,
+    device_characteristics: u32,
+    reserved: u32,
+    volume_serial: i64,
+    file_id_128: [u8; 16],
+}
+
+/// `FileStatBasicByNameInfo`, which fills in a [`StatByName`].
+const STAT_BASIC_BY_NAME: i32 = 3;
+
+/// `GetFileInformationByName`: asks about a file without opening it, which
+/// takes a third of the time. Windows 11 24H2 and later have it.
+type ByName =
+    unsafe extern "system" fn(PCWSTR, i32, *mut std::ffi::c_void, u32) -> windows::core::BOOL;
+
+fn by_name() -> Option<ByName> {
+    static FOUND: OnceLock<Option<ByName>> = OnceLock::new();
+    *FOUND.get_or_init(|| unsafe {
+        let library = w!("api-ms-win-core-file-l2-1-4.dll");
+        let library = LoadLibraryExW(library, None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
+        let found = GetProcAddress(library, s!("GetFileInformationByName"))?;
+        Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            ByName,
+        >(found))
+    })
+}
+
+/// `None` when Windows can't tell without opening the file.
+pub fn file_meta(path: &Path) -> Option<Meta> {
+    let ask = by_name()?;
+    let name = wide(path);
+    let mut out = StatByName::default();
+    let len = std::mem::size_of_val(&out) as u32;
+    unsafe {
+        ask(
+            PCWSTR(name.as_ptr()),
+            STAT_BASIC_BY_NAME,
+            &mut out as *mut _ as *mut _,
+            len,
+        )
+    }
+    .ok()
+    .ok()?;
+    let attributes = out.attributes;
+    // Times count from 1601 in steps of 100 ns.
+    let mtime_ns = (i128::from(out.last_write_time) - 116_444_736_000_000_000) * 100;
+    Some(Meta {
+        size: u64::try_from(out.end_of_file).ok()?,
+        mtime_ns: mtime_ns.clamp(i64::MIN.into(), i64::MAX.into()) as i64,
+        readonly: attributes & FILE_ATTRIBUTE_READONLY.0 != 0,
+        hidden: attributes & FILE_ATTRIBUTE_HIDDEN != 0,
+    })
+}
+
+pub fn is_network(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    if text.starts_with(r"\\?\UNC\") || (text.starts_with(r"\\") && !text.starts_with(r"\\?\")) {
+        return true;
+    }
+    volume_root(path).is_ok_and(|root| drive_type(&root) == DRIVE_REMOTE)
+}
+
+pub fn listing_can_be_stale(root: &Path) -> bool {
+    if is_network(root) {
+        return false;
+    }
+    let flags = || {
+        let volume = wide(&volume_root(root).ok()?);
+        let mut flags = 0u32;
+        unsafe {
+            GetVolumeInformationW(
+                PCWSTR(volume.as_ptr()),
+                None,
+                None,
+                None,
+                Some(&mut flags),
+                None,
+            )
+        }
+        .ok()?;
+        Some(flags)
+    };
+    flags().is_none_or(|f| f & FILE_SUPPORTS_HARD_LINKS != 0)
 }
 
 const ERROR_SHARING_VIOLATION: i32 = 32;
@@ -126,6 +231,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::PWSTR;
 
+const FILE_SUPPORTS_HARD_LINKS: u32 = 0x0040_0000;
 const DRIVE_UNKNOWN: u32 = 0;
 const DRIVE_NO_ROOT_DIR: u32 = 1;
 const DRIVE_REMOVABLE: u32 = 2;

@@ -1,6 +1,8 @@
 //! Platform API. The only place with OS-specific code.
 
+use crate::model::{Kind, Meta};
 use crate::paths::{RelPath, fold, long_path};
+use crate::scan::meta_of;
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -20,6 +22,42 @@ pub fn is_hidden(md: &std::fs::Metadata) -> bool {
 #[cfg(not(windows))]
 pub fn is_hidden(_md: &std::fs::Metadata) -> bool {
     false
+}
+
+/// Whether `path` is on a network share. Looks at the path and local data only.
+#[cfg(windows)]
+pub fn is_network(path: &Path) -> bool {
+    windows::is_network(path)
+}
+
+#[cfg(not(windows))]
+pub fn is_network(_path: &Path) -> bool {
+    false
+}
+
+/// Whether the sizes and times in a folder's listing can be out of date, so
+/// that each file must be asked ([`file_meta`]). NTFS updates only the name a
+/// file is changed through, so a file with a second name keeps its old size
+/// in that name's folder. A server answers from the files themselves, and
+/// asking it about each one would take very long.
+#[cfg(windows)]
+pub fn listing_can_be_stale(root: &Path) -> bool {
+    windows::listing_can_be_stale(root)
+}
+
+/// Elsewhere a listing has no sizes; the standard library asks each file.
+#[cfg(not(windows))]
+pub fn listing_can_be_stale(_root: &Path) -> bool {
+    false
+}
+
+/// The file's own size, time and attributes. Links are not followed.
+pub fn file_meta(path: &Path) -> io::Result<Meta> {
+    #[cfg(windows)]
+    if let Some(meta) = windows::file_meta(path) {
+        return Ok(meta);
+    }
+    std::fs::symlink_metadata(path).map(|md| meta_of(&md, Kind::File))
 }
 
 /// The drive letters in use as a bit mask (bit 0 is A:). Never touches a network share.

@@ -1,15 +1,17 @@
-//! Directory walk producing a [`Tree`] of one side.
+//! Lists everything on one side into a [`Tree`].
 
 use crate::excludes::Excludes;
 use crate::model::{Entry, Kind, Meta};
-use crate::paths::{Key, RelPath, long_path};
+use crate::paths::{Key, RelPath, fold, long_path};
 use crate::platform;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::thread;
 use std::time::UNIX_EPOCH;
-use walkdir::WalkDir;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,175 +89,310 @@ fn mtime_ns(md: &std::fs::Metadata) -> i64 {
     }
 }
 
-/// The path a walk error blocks, as unreadable. `None` when the error is at
-/// the root, or names no path: walkdir gives no path when a folder's listing
-/// breaks off partway, and the folder can't be told from the error. The
-/// scan then fails closed (Review Focus 1), since carrying on would show
-/// that folder with fewer entries than it has.
-fn walk_error_path(depth: usize, path: Option<&Path>) -> Option<&Path> {
-    path.filter(|_| depth > 0)
+/// How many folders are listed at the same time. A NAS answers each request
+/// slowly, but many at once.
+const LISTERS: usize = 4;
+const NETWORK_LISTERS: usize = 8;
+
+/// How many entries are found between two progress reports.
+const REPORT_EVERY: u64 = 1_000;
+
+/// A folder still to be listed.
+struct Folder {
+    os: PathBuf,
+    path: RelPath,
+    key: Key,
 }
 
-/// Walks `root`. Links are never followed; unreadable folders are blocked,
-/// never treated as empty; names that clash after folding are blocked. A
-/// walk error that can't be pinned to a path below `root` fails the whole
-/// scan as unreachable.
+/// What one lister found.
+#[derive(Default)]
+struct Found {
+    entries: Vec<(Key, Entry)>,
+    blocked: Vec<(Key, Blocked)>,
+    tmp_leftovers: Vec<RelPath>,
+    holds_excluded: Vec<Key>,
+}
+
+impl Found {
+    fn block(&mut self, key: Key, path: RelPath, reason: BlockReason) {
+        self.blocked.push((key, Blocked { path, reason }));
+    }
+
+    fn unreadable(&mut self, key: Key, path: RelPath, e: &io::Error) {
+        let detail = e.to_string();
+        self.block(key, path, BlockReason::Unreadable { detail });
+    }
+}
+
+/// The folders still to be listed, shared by the listers.
+#[derive(Default)]
+struct Queue {
+    state: Mutex<QueueState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct QueueState {
+    folders: Vec<Folder>,
+    /// How many listers are listing a folder, and so may add more.
+    busy: usize,
+    /// Nothing more is handed out: a lister failed, or panicked.
+    stop: bool,
+}
+
+impl Queue {
+    fn lock(&self) -> MutexGuard<'_, QueueState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The next folder. `None` once there is none and none can come.
+    fn next(&self) -> Option<Folder> {
+        let mut state = self.lock();
+        loop {
+            if state.stop {
+                return None;
+            }
+            if let Some(folder) = state.folders.pop() {
+                state.busy += 1;
+                return Some(folder);
+            }
+            if state.busy == 0 {
+                return None;
+            }
+            state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// The folder last taken is listed, and `inside` is to be listed next.
+    fn listed(&self, inside: Vec<Folder>) {
+        let mut state = self.lock();
+        state.busy -= 1;
+        state.folders.extend(inside);
+        self.changed.notify_all();
+    }
+
+    fn stop(&self) {
+        self.lock().stop = true;
+        self.changed.notify_all();
+    }
+}
+
+/// Stops the queue unless it is told that all went well, so that no lister
+/// waits for one that failed or panicked.
+struct StopUnlessDone<'a>(&'a Queue, bool);
+
+impl Drop for StopUnlessDone<'_> {
+    fn drop(&mut self) {
+        if !self.1 {
+            self.0.stop();
+        }
+    }
+}
+
+/// One scan, shared by its listers.
+struct Walk<'a> {
+    root: &'a Path,
+    excludes: &'a Excludes,
+    /// See [`platform::listing_can_be_stale`].
+    look_at_files: bool,
+    cancel: &'a AtomicBool,
+    progress: &'a (dyn Fn(u64) + Sync),
+    count: AtomicU64,
+    /// The count last reported. Held while it is, so the counts only grow.
+    reported: Mutex<u64>,
+}
+
+impl Walk<'_> {
+    fn unreachable(&self, detail: impl std::fmt::Display) -> ScanError {
+        ScanError::RootUnreachable {
+            detail: format!("{}: {detail}", self.root.display()),
+        }
+    }
+
+    fn counted(&self) {
+        let count = self.count.fetch_add(1, Ordering::Relaxed) + 1;
+        if count.is_multiple_of(REPORT_EVERY) {
+            let mut reported = self.reported.lock().unwrap_or_else(|e| e.into_inner());
+            if count > *reported {
+                *reported = count;
+                (self.progress)(count);
+            }
+        }
+    }
+
+    /// Lists folders until there are none left.
+    fn run(&self, queue: &Queue) -> Result<Found, ScanError> {
+        let mut found = Found::default();
+        let mut stop = StopUnlessDone(queue, false);
+        while let Some(folder) = queue.next() {
+            let inside = self.list(folder, &mut found)?;
+            queue.listed(inside);
+        }
+        stop.1 = true;
+        Ok(found)
+    }
+
+    /// Adds what is directly in `folder` to `found`. Returns the folders
+    /// among it. A folder that can't be listed is blocked. When its listing
+    /// breaks off partway the whole scan fails (Review Focus 1), since
+    /// carrying on would show it with fewer entries than it has.
+    fn list(&self, folder: Folder, found: &mut Found) -> Result<Vec<Folder>, ScanError> {
+        let mut inside = Vec::new();
+        let listing = match std::fs::read_dir(&folder.os) {
+            Ok(listing) => listing,
+            Err(e) if folder.path.as_str().is_empty() => return Err(self.unreachable(e)),
+            Err(e) => {
+                found.unreadable(folder.key, folder.path, &e);
+                return Ok(inside);
+            }
+        };
+        let mut holds_excluded = false;
+        for item in listing {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err(ScanError::Cancelled);
+            }
+            let item = item.map_err(|e| self.unreachable(e))?;
+            let os_name = item.file_name();
+            let name = os_name.to_string_lossy();
+            let path = folder.path.join(&name);
+            let folded = fold(&name);
+            let kind = item.file_type();
+            if self.excludes.is_excluded_folded(&folded) {
+                if Excludes::is_tmp(&name) && kind.is_ok_and(|t| t.is_file()) {
+                    found.tmp_leftovers.push(path);
+                } else {
+                    holds_excluded = true;
+                }
+                continue;
+            }
+            let key = folder.key.join_folded(&folded);
+            let kind = match kind {
+                Ok(t) if t.is_symlink() => {
+                    found.block(key, path, BlockReason::Link);
+                    continue;
+                }
+                Ok(t) if t.is_dir() => Kind::Dir,
+                Ok(_) => Kind::File,
+                Err(e) => {
+                    found.unreadable(key, path, &e);
+                    continue;
+                }
+            };
+            let meta = if self.look_at_files && kind == Kind::File {
+                platform::file_meta(&item.path())
+            } else {
+                item.metadata().map(|md| meta_of(&md, kind))
+            };
+            let meta = match meta {
+                Ok(meta) => meta,
+                Err(e) => {
+                    found.unreadable(key, path, &e);
+                    continue;
+                }
+            };
+            if kind == Kind::Dir {
+                inside.push(Folder {
+                    os: item.path(),
+                    path: path.clone(),
+                    key: key.clone(),
+                });
+            }
+            found.entries.push((key, Entry { path, kind, meta }));
+            self.counted();
+        }
+        if holds_excluded && !folder.path.as_str().is_empty() {
+            found.holds_excluded.push(folder.key);
+        }
+        Ok(inside)
+    }
+}
+
+/// Lists everything below `root`, several folders at a time. Links are never
+/// followed; unreadable folders are blocked, never treated as empty; names
+/// that clash after folding are blocked. A folder whose listing breaks off
+/// fails the whole scan as unreachable. `progress` gets counts that only grow.
 pub fn scan(
     root: &Path,
     excludes: &Excludes,
-    progress: &dyn Fn(u64),
+    progress: &(dyn Fn(u64) + Sync),
     cancel: &AtomicBool,
 ) -> Result<Tree, ScanError> {
-    let os_root = long_path(root);
-    let unreachable = |detail: String| ScanError::RootUnreachable { detail };
-    match std::fs::metadata(&os_root) {
+    let os = long_path(root);
+    let network = platform::is_network(root);
+    let walk = Walk {
+        root,
+        excludes,
+        look_at_files: platform::listing_can_be_stale(root),
+        cancel,
+        progress,
+        count: AtomicU64::new(0),
+        reported: Mutex::new(0),
+    };
+    match std::fs::metadata(&os) {
         Ok(m) if m.is_dir() => {}
-        Ok(_) => return Err(unreachable(format!("{} is not a folder", root.display()))),
-        Err(e) => return Err(unreachable(format!("{}: {e}", root.display()))),
-    }
-    std::fs::read_dir(&os_root).map_err(|e| unreachable(format!("{}: {e}", root.display())))?;
-
-    let mut found: Vec<Entry> = Vec::new();
-    let mut blocked: Vec<Blocked> = Vec::new();
-    let mut tmp_leftovers = Vec::new();
-    let mut holds_excluded = BTreeSet::new();
-    let mut count = 0u64;
-
-    let rel_of = |p: &Path| -> RelPath {
-        let rest = p.strip_prefix(&os_root).unwrap_or(p);
-        RelPath::new(&rest.to_string_lossy())
-    };
-    let block = |blocked: &mut Vec<Blocked>, path: RelPath, reason: BlockReason| {
-        blocked.push(Blocked { path, reason });
-    };
-
-    let mut it = WalkDir::new(&os_root)
-        .follow_links(false)
-        .min_depth(1)
-        .into_iter();
-    while let Some(item) = it.next() {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(ScanError::Cancelled);
+        Ok(_) => {
+            return Err(ScanError::RootUnreachable {
+                detail: format!("{} is not a folder", root.display()),
+            });
         }
-        let de = match item {
-            Ok(de) => de,
-            Err(err) => {
-                let Some(p) = walk_error_path(err.depth(), err.path()) else {
-                    return Err(unreachable(format!("{}: {err}", root.display())));
-                };
-                block(
-                    &mut blocked,
-                    rel_of(p),
-                    BlockReason::Unreadable {
-                        detail: err.to_string(),
-                    },
-                );
-                continue;
-            }
-        };
-        let name = de.file_name().to_string_lossy();
-        if excludes.is_excluded(&name) {
-            if Excludes::is_tmp(&name) && de.file_type().is_file() {
-                tmp_leftovers.push(rel_of(de.path()));
-            } else if let Some(folder) = rel_of(de.path()).parent() {
-                holds_excluded.insert(folder.key());
-            }
-            if de.file_type().is_dir() {
-                it.skip_current_dir();
-            }
-            continue;
-        }
-        let rel = rel_of(de.path());
-        if de.file_type().is_symlink() {
-            block(&mut blocked, rel, BlockReason::Link);
-            continue;
-        }
-        let md = match std::fs::symlink_metadata(de.path()) {
-            Ok(md) => md,
-            Err(e) => {
-                block(
-                    &mut blocked,
-                    rel,
-                    BlockReason::Unreadable {
-                        detail: e.to_string(),
-                    },
-                );
-                continue;
-            }
-        };
-        let kind = if md.is_dir() { Kind::Dir } else { Kind::File };
-        found.push(Entry {
-            path: rel,
-            kind,
-            meta: meta_of(&md, kind),
-        });
-        count += 1;
-        if count.is_multiple_of(1000) {
-            progress(count);
-        }
+        Err(e) => return Err(walk.unreachable(e)),
     }
-    progress(count);
-
-    // Name clashes: every entry sharing a key is dropped, and so is anything inside.
-    let mut seen: HashMap<Key, u32> = HashMap::new();
-    for e in &found {
-        *seen.entry(e.path.key()).or_default() += 1;
+    let queue = Queue::default();
+    queue.lock().folders.push(Folder {
+        os,
+        path: RelPath::root(),
+        key: RelPath::root().key(),
+    });
+    let listers = if network { NETWORK_LISTERS } else { LISTERS };
+    let results: Vec<Result<Found, ScanError>> = thread::scope(|s| {
+        let handles: Vec<_> = (0..listers).map(|_| s.spawn(|| walk.run(&queue))).collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    });
+    let mut all = Found::default();
+    for found in results {
+        let mut found = found?;
+        all.entries.append(&mut found.entries);
+        all.blocked.append(&mut found.blocked);
+        all.tmp_leftovers.append(&mut found.tmp_leftovers);
+        all.holds_excluded.append(&mut found.holds_excluded);
     }
-    let clashes: Vec<Key> = seen
-        .into_iter()
-        .filter(|&(_, n)| n > 1)
-        .map(|(k, _)| k)
-        .collect();
-    let inside_clash = |k: &Key| clashes.iter().any(|c| k.is_within(c));
-
-    let mut tree = Tree {
-        root: root.to_path_buf(),
-        entries: BTreeMap::new(),
-        blocked: BTreeMap::new(),
-        tmp_leftovers,
-        holds_excluded,
-    };
-    for c in &clashes {
-        let path = found
-            .iter()
-            .find(|e| e.path.key() == *c)
-            .map(|e| e.path.clone())
-            .unwrap_or_else(RelPath::root);
-        tree.blocked.insert(
-            c.clone(),
-            Blocked {
-                path,
-                reason: BlockReason::NameClash,
-            },
-        );
+    let count = walk.count.into_inner();
+    if count == 0 || !count.is_multiple_of(REPORT_EVERY) {
+        progress(count);
     }
-    for e in found {
-        let k = e.path.key();
-        if !inside_clash(&k) {
-            tree.entries.insert(k, e);
-        }
-    }
-    for b in blocked {
-        let k = b.path.key();
-        if !inside_clash(&k) {
-            tree.blocked.insert(k, b);
-        }
-    }
-    Ok(tree)
+    Ok(tree_of(root, all))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_walk_error_blocks_its_path_or_fails_the_scan() {
-        // Review Focus 1: an error that names no path (a listing that broke
-        // off partway) can't be pinned to one folder, so the scan fails
-        // closed instead of seeing a folder with fewer files than it has.
-        let p = Path::new("x");
-        assert_eq!(walk_error_path(2, Some(p)), Some(p));
-        assert_eq!(walk_error_path(2, None), None);
-        assert_eq!(walk_error_path(0, Some(p)), None);
+/// Name clashes: every entry sharing a key is dropped, and so is anything inside.
+fn tree_of(root: &Path, mut found: Found) -> Tree {
+    // The listers' order changes from scan to scan; this one doesn't.
+    found.tmp_leftovers.sort_unstable();
+    found
+        .entries
+        .sort_unstable_by(|(a, x), (b, y)| a.cmp(b).then_with(|| x.path.cmp(&y.path)));
+    let clashes: Vec<(Key, RelPath)> = found
+        .entries
+        .chunk_by(|(a, _), (b, _)| a == b)
+        .filter(|same| same.len() > 1)
+        .map(|same| (same[0].0.clone(), same[0].1.path.clone()))
+        .collect();
+    if !clashes.is_empty() {
+        let outside = |k: &Key| !clashes.iter().any(|(c, _)| k.is_within(c));
+        found.entries.retain(|(k, _)| outside(k));
+        found.blocked.retain(|(k, _)| outside(k));
+    }
+    let clashes = clashes.into_iter().map(|(key, path)| {
+        let reason = BlockReason::NameClash;
+        (key, Blocked { path, reason })
+    });
+    Tree {
+        root: root.to_path_buf(),
+        blocked: clashes.chain(found.blocked).collect(),
+        entries: found.entries.into_iter().collect(),
+        tmp_leftovers: found.tmp_leftovers,
+        holds_excluded: found.holds_excluded.into_iter().collect(),
     }
 }

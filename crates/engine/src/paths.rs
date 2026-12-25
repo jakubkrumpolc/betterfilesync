@@ -75,6 +75,9 @@ impl RelPath {
 
 /// The matching rule for names: NFC, then lowercase.
 pub(crate) fn fold(s: &str) -> String {
+    if s.is_ascii() {
+        return s.to_ascii_lowercase();
+    }
     s.nfc().collect::<String>().to_lowercase()
 }
 
@@ -98,6 +101,19 @@ impl<'de> Deserialize<'de> for Key {
 impl Key {
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The key of `name`, already folded, inside this folder. The same as
+    /// folding the whole path: nothing combines with a `/` or looks past it.
+    pub(crate) fn join_folded(&self, name: &str) -> Key {
+        if self.0.is_empty() {
+            return Key(name.to_string());
+        }
+        let mut key = String::with_capacity(self.0.len() + 1 + name.len());
+        key.push_str(&self.0);
+        key.push('/');
+        key.push_str(name);
+        Key(key)
     }
 
     /// True when equal to `ancestor` or a descendant of it.
@@ -134,7 +150,10 @@ impl Ord for Key {
         // Compare bytes with '/' ranked below every other character.
         let rank = |b: u8| if b == b'/' { 0u16 } else { b as u16 + 1 };
         let (a, b) = (self.0.as_bytes(), other.0.as_bytes());
-        a.iter().map(|&x| rank(x)).cmp(b.iter().map(|&x| rank(x)))
+        match a.iter().zip(b).position(|(x, y)| x != y) {
+            Some(i) => rank(a[i]).cmp(&rank(b[i])),
+            None => a.len().cmp(&b.len()),
+        }
     }
 }
 
@@ -177,6 +196,28 @@ mod tests {
     #[test]
     fn key_ignores_case_and_unicode_form() {
         assert_eq!(key("Photos/Caf\u{e9}.JPG"), key("photos/cafe\u{301}.jpg"));
+    }
+    #[test]
+    fn a_path_folds_the_same_part_by_part() {
+        let names = [
+            "Plain.TXT",
+            "Caf\u{e9}",
+            "Cafe\u{301}",
+            "\u{338}starts with a combining mark",
+            "\u{39f}\u{394}\u{39f}\u{3a3}",
+            "\u{3a3}",
+            "\u{130}stanbul",
+            "\u{1100}\u{1161}",
+            "\u{1161}\u{11a8}",
+            ".\u{3a3}.",
+        ];
+        for a in names {
+            for b in names {
+                let whole = RelPath::root().join(a).join(b);
+                let parts = key("").join_folded(&fold(a)).join_folded(&fold(b));
+                assert_eq!(whole.key(), parts, "{a}/{b}");
+            }
+        }
     }
     #[test]
     fn relpath_normalizes_separators() {
