@@ -175,7 +175,7 @@ test("warningText: removes in Two-way, on either side", () => {
   const w: WarningView = { type: "removes", side: "left", count: 1, folders: 0, first: ["a.txt"] };
   expect(warningText(w, NAMES, "twoWay")).toEqual({
     strong: "1 file will be removed from Samsung T7",
-    rest: " because they were removed from HOMENAS since the last sync. You can restore them for 30 days.",
+    rest: " because it was removed from HOMENAS since the last sync. You can restore it for 30 days.",
     files: "a.txt",
   });
 });

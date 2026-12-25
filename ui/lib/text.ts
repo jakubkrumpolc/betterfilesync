@@ -216,13 +216,14 @@ export function warningText(
   switch (w.type) {
     case "removes": {
       const other = names[w.side === "left" ? "right" : "left"];
+      const one = w.count + w.folders === 1;
       const why =
         mode === "twoWay"
-          ? `they were removed from ${other} since the last sync`
-          : `they're no longer on ${other}`;
+          ? `${one ? "it was" : "they were"} removed from ${other} since the last sync`
+          : `${one ? "it's" : "they're"} no longer on ${other}`;
       return {
         strong: `${removals(w.count, w.folders)} will be removed from ${names[w.side]}`,
-        rest: ` because ${why}.${keepOld ? " You can restore them for 30 days." : ""}`,
+        rest: ` because ${why}.${keepOld ? ` You can restore ${one ? "it" : "them"} for 30 days.` : ""}`,
         files: list,
       };
     }
