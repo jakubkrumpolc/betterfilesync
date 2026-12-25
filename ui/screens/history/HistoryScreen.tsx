@@ -39,8 +39,14 @@ export default function HistoryScreen(p: { dispatch: Dispatch<Action> }) {
   // Back in the list, the place in it and the focus are where they were.
   const last = useRef<string | null>(null);
   const rows = useRef(new Map<string, HTMLButtonElement>());
+  const back = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
-    if (open !== null || last.current === null) return;
+    if (open !== null) return;
+    if (last.current === null) {
+      // The button that opened the list is gone, and the focus with it.
+      back.current?.focus();
+      return;
+    }
     const row = rows.current.get(last.current);
     row?.scrollIntoView?.({ block: "center" });
     row?.focus();
@@ -54,6 +60,7 @@ export default function HistoryScreen(p: { dispatch: Dispatch<Action> }) {
     <div className="start">
       <header className="history-head">
         <button
+          ref={back}
           type="button"
           className="back"
           aria-label="Back"
@@ -71,6 +78,7 @@ export default function HistoryScreen(p: { dispatch: Dispatch<Action> }) {
           </Button>
         </div>
       )}
+      {list === null && !failed && <p className="recent-empty">Loading…</p>}
       {list?.length === 0 && <p className="recent-empty">Your transfers show up here.</p>}
       {list !== null && list.length > 0 && (
         <ul className="recent" aria-label="Past transfers">

@@ -16,20 +16,30 @@ function File({ file }: { file: ActiveFileView }) {
   const { path, action } = file;
   const name = path.slice(path.lastIndexOf("\\") + 1);
   const copying = action === "copy" || action === "replace";
-  const progress = file.checking
-    ? "Checking the copy"
-    : `${fmtBytes(file.done)} of ${fmtBytes(file.size)}`;
+  // How big a file is that was to be moved, but is copied, comes only at its end.
+  const known = file.size > 0;
+  const far = `${fmtBytes(file.done)} of ${fmtBytes(file.size)}`;
+  const doing = (): string => {
+    if (file.checking) return known ? `Checking, ${far}` : "Checking";
+    if (!copying) return DOING[action];
+    return known ? far : "Copying";
+  };
   return (
     <>
       <span className="cut path" title={path}>
         {name}
       </span>
       <span className="now-n">
-        {copying ? progress : DOING[action]}
+        {doing()}
       </span>
-      {/* Another file's bar starts over instead of running back. */}
-      {copying && (
-        <Bar key={path} label={name} height={4} fraction={file.size > 0 ? file.done / file.size : 0} />
+      {/* The bar of another file, or of checking, starts over instead of running back. */}
+      {known && (
+        <Bar
+          key={`${path}|${file.checking}`}
+          label={name}
+          height={4}
+          fraction={file.done / file.size}
+        />
       )}
     </>
   );

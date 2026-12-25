@@ -98,9 +98,7 @@ impl KeptFolders {
         next: Option<&Key>,
         follow: &mut Vec<(Key, Side, Key)>,
     ) {
-        while let Some(folder) =
-            open.pop_if(|f| !next.is_some_and(|n| n.is_within(f.key)))
-        {
+        while let Some(folder) = open.pop_if(|f| !next.is_some_and(|n| n.is_within(f.key))) {
             let outer = open.last_mut();
             if folder.holds {
                 self.0.get_mut(side).insert(folder.key.clone());

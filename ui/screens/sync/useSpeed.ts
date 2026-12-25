@@ -7,8 +7,8 @@ const TICK_MS = 1000;
 const WORK_WINDOW_MS = 20_000;
 
 /**
- * Speed, time left and time so far as of `progress`. Only time spent copying
- * counts. They are looked at again every second, so that a transfer that
+ * Speed, time left and time so far as of `progress`. Only time spent working
+ * counts. Checking copies is work, but no speed. They are looked at again every second, so that a transfer that
  * stands still doesn't go on showing its last speed.
  */
 export function useSpeed(progress: ProgressView | null) {
@@ -27,10 +27,11 @@ export function useSpeed(progress: ProgressView | null) {
       const now = performance.now();
       if (running) {
         bytes.current.add(progress.bytesDone, now);
-        work.current.add(workOf({ bytes: progress.bytesDone, ops: progress.opsDone }), now);
+        const done = progress.bytesDone + progress.checkDone;
+        work.current.add(workOf({ bytes: done, ops: progress.opsDone }), now);
       }
       const left = workOf({
-        bytes: progress.bytesLeft,
+        bytes: progress.bytesLeft + progress.checkLeft,
         ops: Math.max(0, progress.opsTotal - progress.opsDone),
       });
       setSpeed({

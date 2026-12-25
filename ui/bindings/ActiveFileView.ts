@@ -5,8 +5,14 @@ export type ActiveFileView = {
 /**
  * The place it keeps until it ends.
  */
-slot: number, path: string, action: LogAction, done: number, size: number, 
+slot: number, path: string, action: LogAction, 
 /**
- * It is written, and now read back and compared.
+ * Of the copying, or of the checking while it is checked. Both are 0
+ * when nothing is known about it.
+ */
+done: number, size: number, 
+/**
+ * It is compared in full: a copy with its original, a file to move with
+ * the one it should be.
  */
 checking: boolean, };

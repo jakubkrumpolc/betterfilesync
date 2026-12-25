@@ -1,10 +1,10 @@
 mod support;
 
 use chrono::TimeDelta;
+use filesync_engine::plan::{PlanOptions, build_plan};
 use filesync_engine::platform::{
     self, AwakeGuard, Device, EjectError, FolderRef, Location, Platform, Space,
 };
-use filesync_engine::plan::{PlanOptions, build_plan};
 use filesync_engine::restore::run_folder_name;
 use filesync_engine::{
     Action, CompareError, CompareRequest, Compared, Control, Engine, Event, EventSink, ExecOptions,
@@ -1249,12 +1249,11 @@ fn a_two_way_move_that_failed_halfway_does_not_bring_the_old_path_back() {
     std::fs::rename(env.left().join("d"), env.left().join("e")).unwrap();
     let c = env.compare(Mode::TwoWay);
     write_file(env.right(), "e/a.txt", b"other", T0 + 60);
-    let fs = HookFs::default().before_rename(|from, _| match from
-        .extension()
-        .is_some_and(|e| e == "filesync-tmp")
-    {
-        true => Err(std::io::Error::from_raw_os_error(5)),
-        false => Ok(()),
+    let fs = HookFs::default().before_rename(|from, _| {
+        match from.extension().is_some_and(|e| e == "filesync-tmp") {
+            true => Err(std::io::Error::from_raw_os_error(5)),
+            false => Ok(()),
+        }
     });
     let broken = Engine::with_parts(
         env.data().to_path_buf(),
@@ -1284,7 +1283,11 @@ fn odd_names_read_back_from_the_log() {
     write_file(env.right(), "b.txt", b"old", T0);
     let rep = env.sync(&env.compare(Mode::Mirror), &Selection::default());
     let log = LoggedRun::read(rep.log_path.as_ref().unwrap()).unwrap();
-    let ops: Vec<_> = log.ops.iter().map(|o| (o.action, o.path.as_str())).collect();
+    let ops: Vec<_> = log
+        .ops
+        .iter()
+        .map(|o| (o.action, o.path.as_str()))
+        .collect();
     assert_eq!(
         ops,
         [

@@ -9,7 +9,7 @@ import type { LiveFolderView } from "../../bindings/LiveFolderView";
 import type { ProblemView } from "../../bindings/ProblemView";
 import type { ReportView } from "../../bindings/ReportView";
 import type { SyncOutcome } from "../../bindings/SyncOutcome";
-import { fixtureReport } from "../../demo/fixtures";
+import { fixtureLeftStatus, fixtureReport } from "../../demo/fixtures";
 import type { AppState } from "../../state";
 import { makeFakeApi } from "../../test/fakeApi";
 import { stubMatchMedia } from "../../test/stubs";
@@ -248,6 +248,46 @@ test("an external drive can be removed safely", async () => {
   expect(queryButton("Safely remove Samsung T7")).toBeNull();
   // The old files are on the other side.
   expect(button("Open restore folder")).toBeInTheDocument();
+});
+
+test("New transfer waits for the answer about the drive", async () => {
+  await show(finished({ externalSides: ["left"] }), { ejectDrive: vi.fn(() => new Promise<EjectOutcome>(() => {})) });
+  await userEvent.click(button("Safely remove Samsung T7"));
+  expect(button("New transfer")).toBeDisabled();
+});
+
+test("a drive that is back can be removed again", async () => {
+  const inspectFolder = vi.fn<Api["inspectFolder"]>();
+  const api = await show(finished({ externalSides: ["left"] }), { inspectFolder });
+  await userEvent.click(button("Safely remove Samsung T7"));
+  const path = panels.left.path!;
+  inspectFolder.mockResolvedValue({ type: "unreachable", path, reason: { type: "notConnected" }, server: null });
+  await act(async () => api.emit.drivesChanged());
+  expect(screen.getByRole("status")).toHaveTextContent("You can unplug Samsung T7 now.");
+  inspectFolder.mockResolvedValue(fixtureLeftStatus);
+  await act(async () => api.emit.drivesChanged());
+  expect(screen.getByRole("status")).toBeEmptyDOMElement();
+  expect(button("Safely remove Samsung T7")).toBeEnabled();
+});
+
+test("removing one drive can take the other with it", async () => {
+  // Two partitions of one disk.
+  const path = panels.right.path!;
+  const gone = { type: "unreachable" as const, path, reason: { type: "notConnected" as const }, server: null };
+  await show(finished({ externalSides: ["left", "right"] }), { inspectFolder: vi.fn(async () => gone) });
+  await userEvent.click(button("Safely remove Samsung T7"));
+  await act(async () => {});
+  expect(screen.getByRole("status")).toHaveTextContent("You can unplug Samsung T7 and HOMENAS now.");
+  expect(queryButton("Safely remove HOMENAS")).toBeNull();
+});
+
+test("a later problem doesn't hide that a drive can be unplugged", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await show(finished({ externalSides: ["left"] }), { openLog: vi.fn(() => Promise.reject("no")) });
+  await userEvent.click(button("Safely remove Samsung T7"));
+  await userEvent.click(button("Open log"));
+  expect(screen.getByRole("alert")).toHaveTextContent("Couldn't open the log.");
+  expect(screen.getByRole("status")).toHaveTextContent("You can unplug Samsung T7 now.");
 });
 
 test("a removed drive's restore folder can't be opened", async () => {

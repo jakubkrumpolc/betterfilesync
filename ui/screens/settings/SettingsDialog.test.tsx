@@ -53,7 +53,7 @@ test("says why the names are missing, until a name is saved", async () => {
   });
   await user.type(await input(), "cache");
   expect(screen.getByRole("alert")).toHaveTextContent(
-    'Your "Always leave out" list was damaged and is empty now.',
+    'Your "Always leave out" list was damaged and is empty now, and the other settings are back to their defaults.',
   );
   await user.click(screen.getByRole("button", { name: "Add" }));
   expect(screen.queryByRole("alert")).toBeNull();

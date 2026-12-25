@@ -1,4 +1,4 @@
-import { type Dispatch, useEffect, useMemo, useState } from "react";
+import { type Dispatch, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useApi } from "../../api";
 import type { CompareView } from "../../bindings/CompareView";
 import type { DoneCountsView } from "../../bindings/DoneCountsView";
@@ -10,6 +10,7 @@ import { Button } from "../../components/controls";
 import { Icon } from "../../components/Icon";
 import { fmtBytes, fmtCount, fmtSpan } from "../../lib/format";
 import { doneLine, ejectProblem, problemLines, STATE_ERROR } from "../../lib/text";
+import { subscription } from "../../lib/subscribe";
 import { type Action, sideNames } from "../../state";
 import "../compare/compare.css";
 import SpeedGraph from "./SpeedGraph";
@@ -158,6 +159,14 @@ export function DoneBar(p: {
   const oneDrive = externalSides.length === 1 && isExternal("left") && isExternal("right");
   const isGone = (side: Side) =>
     ejected[side] === "done" || (oneDrive && ejected[externalSides[0]] === "done");
+  /** Whether the drive is there; its folder answers. */
+  const isThere = useCallback(
+    async (side: Side) => {
+      const status = await api.inspectFolder(p.view.sides[side].path).catch(() => null);
+      return status?.type !== "unreachable" || status.reason.type !== "notConnected";
+    },
+    [api, p.view],
+  );
   const eject = async (side: Side) => {
     setError(null);
     setEjected((all) => ({ ...all, [side]: "asked" }));
@@ -168,7 +177,29 @@ export function DoneBar(p: {
     const problem = ejectProblem(outcome, names[side]);
     setError(problem);
     setEjected((all) => ({ ...all, [side]: problem === null ? "done" : undefined }));
+    if (problem !== null) return;
+    // The other folder can be on another partition of the same drive.
+    for (const other of externalSides.filter((s) => s !== side)) {
+      if (!(await isThere(other))) setEjected((all) => ({ ...all, [other]: "done" }));
+    }
   };
+  // Plugged in again, a drive is not free any more.
+  const latest = useRef(ejected);
+  latest.current = ejected;
+  useEffect(
+    () =>
+      subscription(
+        api.onDrivesChanged(() => {
+          for (const side of ["left", "right"] as const) {
+            if (latest.current[side] !== "done") continue;
+            void isThere(side).then((there) => {
+              if (there) setEjected((all) => ({ ...all, [side]: undefined }));
+            });
+          }
+        }),
+      ),
+    [api, isThere],
+  );
   const free = externalSides.filter((side) => ejected[side] === "done");
   const open = (sent: () => Promise<void>, failure: string) => {
     setError(null);
@@ -186,12 +217,15 @@ export function DoneBar(p: {
             {error}
           </span>
         )}
-        {error === null && free.length > 0 && (
-          <span className="unplug" role="status">
-            <Icon name="check" />
-            You can unplug {free.map((side) => names[side]).join(" and ")} now.
-          </span>
-        )}
+        {/* Always there, so that a screen reader hears its text come. */}
+        <span className="unplug" role="status">
+          {free.length > 0 && (
+            <>
+              <Icon name="check" />
+              You can unplug {free.map((side) => names[side]).join(" and ")} now.
+            </>
+          )}
+        </span>
       </p>
       {externalSides
         .filter((side) => ejected[side] !== "done")
@@ -223,7 +257,12 @@ export function DoneBar(p: {
             : "Open restore folder"}
         </Button>
       ))}
-      <Button variant="primary" onClick={() => dispatch({ type: "newTransfer" })}>
+      {/* The start screen looks at both folders, which would keep the drive in use. */}
+      <Button
+        variant="primary"
+        disabled={busy}
+        onClick={() => dispatch({ type: "newTransfer" })}
+      >
         New transfer
       </Button>
     </div>

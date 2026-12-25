@@ -124,7 +124,7 @@ test("mode switch changes the sentence", async () => {
   expect(screen.getByText("Changes on either side are copied to the other.")).toBeInTheDocument();
   await userEvent.click(screen.getByRole("radio", { name: "Update" }));
   expect(
-    screen.getByText("New and newer files are copied to the right. Nothing is removed."),
+    screen.getByText("New and newer files are copied to the right. No files are removed."),
   ).toBeInTheDocument();
 });
 

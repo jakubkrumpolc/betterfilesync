@@ -6,7 +6,12 @@ export type ProgressView = { state: RunStateView, bytesDone: number, bytesTotal:
 /**
  * Bytes still to copy. What a skipped file did not write is left out.
  */
-bytesLeft: number, opsDone: number, opsTotal: number, 
+bytesLeft: number, 
+/**
+ * With "Check copies" on, the bytes to compare in full, or 0; how many
+ * are compared, and how many still have to be.
+ */
+checkTotal: number, checkDone: number, checkLeft: number, opsDone: number, opsTotal: number, 
 /**
  * Copied, moved and removed files; folders and renames are only in the ops.
  */

@@ -62,6 +62,7 @@ fn a_million_files_can_be_watched() {
     sink.emit(Event::Started {
         ops: OPS,
         bytes_total: plan.bytes_total,
+        check_total: 0,
     });
 
     let half = OPS / 2;

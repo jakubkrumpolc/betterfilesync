@@ -37,6 +37,9 @@ const progress = (p: Partial<ProgressView> = {}): ProgressView => {
     state: { type: "running" as const },
     bytesDone: 8.8 * GB,
     bytesTotal: 18.3 * GB,
+    checkTotal: 0,
+    checkDone: 0,
+    checkLeft: 0,
     opsDone: 1,
     opsTotal: 10,
     filesDone: 1,
@@ -205,9 +208,38 @@ test("files being copied keep their place", async () => {
   await emit(api, progress({ active: [removal, second] }));
   expect(places()).toEqual(["old.pdfRemoving", "plan.pdf5 MB of 10 MB"]);
   // Written in full, and now read back.
-  const checked = { ...second, done: second.size, checking: true };
+  const checked = { ...second, done: 2e6, checking: true };
   await emit(api, progress({ active: [{ ...removal, action: "move" }, checked] }));
-  expect(places()).toEqual(["old.pdfMoving", "plan.pdfChecking the copy"]);
+  expect(places()).toEqual(["old.pdfMoving", "plan.pdfChecking, 2 MB of 10 MB"]);
+  expect(
+    screen.getByRole("progressbar", { name: "plan.pdf" }).getAttribute("aria-valuenow"),
+  ).toBe("20");
+  // A file is checked before it is moved, too. One that turns out to be
+  // another file is copied, by an amount nobody counted on.
+  const other = { ...checked, slot: 0, path: "docs\\b.pdf", action: "move" as const };
+  await emit(api, progress({ active: [other, { ...second, done: 0, size: 0 }] }));
+  expect(places()).toEqual(["b.pdfChecking, 2 MB of 10 MB", "plan.pdfCopying"]);
+});
+
+test("checking copies counts as work", async () => {
+  const { api } = await start();
+  const checks = { bytesDone: 10 * GB, bytesTotal: 10 * GB, opsDone: 0, opsTotal: 0 };
+  const active = [{ ...video, checking: true }];
+  await emit(api, progress({ ...checks, checkTotal: 10 * GB, checkLeft: 5 * GB, active }));
+  expect(screen.getByRole("progressbar", { name: "Whole transfer" }).getAttribute("aria-valuenow")).toBe("75");
+  expect(tile("Speed")).toContain("Checking");
+});
+
+test("the time left includes checking", async () => {
+  const { api } = await start();
+  // Everything is written; 100 MB/s are read back.
+  for (let i = 0; i <= 5; i++) {
+    const checkDone = i * 0.1 * GB;
+    const rest = { opsDone: 0, opsTotal: 0, checkTotal: 10 * GB, checkLeft: 10 * GB - checkDone };
+    await emit(api, progress({ bytesDone: GB, bytesTotal: GB, checkDone, ...rest }));
+    now += 1000;
+  }
+  expect(tile("Time left")).toContain("1 min 35 s");
 });
 
 test("pause toggles to resume", async () => {

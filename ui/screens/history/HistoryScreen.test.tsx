@@ -90,7 +90,7 @@ test("one from before 0.3.0 shows only what is known", async () => {
   await show();
   await open(3);
   const labels = [...document.querySelectorAll(".stat dt")].map((el) => el.textContent);
-  expect(labels).toEqual(["Files copied"]);
+  expect(labels).toEqual(["Files copied", "Problems"]);
   expect(screen.queryByRole("button", { name: "Open restore folder" })).toBeNull();
 });
 
@@ -100,7 +100,7 @@ test("a restore folder that can't be opened says so", async () => {
   await open(0);
   await click("Open restore folder");
   expect(screen.getByRole("alert")).toHaveTextContent(
-    "Couldn't open the restore folder. HOMENAS may not be connected.",
+    "Couldn't open the restore folder. It may be gone, or HOMENAS isn't connected.",
   );
 });
 
@@ -122,6 +122,40 @@ test("asks for a drive that isn't connected", async () => {
   expect(screen.getByRole("alert")).toHaveTextContent(
     "Samsung T7 isn't connected. Connect it, then try again.",
   );
+});
+
+test("names a missing folder, not a missing PC", async () => {
+  await show({ historyFolders: vi.fn(async () => ({ left: null, right: "F:\\Right" })) });
+  await open(1);
+  await click("Use these folders");
+  expect(screen.getByRole("alert")).toHaveTextContent("Couldn't find the folder on This PC.");
+});
+
+test("an answer that comes after leaving changes nothing", async () => {
+  let answer!: (f: { left: string; right: string }) => void;
+  const historyFolders = vi.fn(() => new Promise<{ left: string; right: string }>((r) => (answer = r)));
+  const api = await show({ historyFolders });
+  await open(1);
+  await click("Use these folders");
+  expect(button("Use these folders")).toBeDisabled();
+  await click("Back to History");
+  await act(async () => answer({ left: "E:\\Left", right: "F:\\Right" }));
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("History");
+  expect(api.inspectFolder).not.toHaveBeenCalled();
+});
+
+test("says how many problems there were, also without the log", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await show({ historyLog: vi.fn(async () => Promise.reject("deleted")) });
+  await open(3);
+  const problems = [...document.querySelectorAll(".stat")].map((el) => el.textContent);
+  expect(problems).toContain("Problems1");
+  expect(screen.getByRole("button", { name: "Problems" })).toBeInTheDocument();
+});
+
+test("the focus starts at Back", async () => {
+  await show();
+  expect(button("Back")).toHaveFocus();
 });
 
 test("empty, and one that can't be read", async () => {

@@ -15,8 +15,8 @@ fn name_of(path: &Path) -> Option<String> {
 impl AppCore {
     /// The first start of 0.3.0 makes a history of the logs there are.
     pub fn take_over_logs(&self) {
-        let recent = lock(&self.recent);
-        let known: Vec<SideMemo> = recent
+        // Not held any longer than this: reading many logs takes a while.
+        let known: Vec<SideMemo> = lock(&self.recent)
             .entries()
             .iter()
             .flat_map(|e| [e.left.clone(), e.right.clone()])

@@ -192,6 +192,9 @@ export const fixtureProgress: ProgressView = {
   bytesDone: 8.8 * GB,
   bytesTotal: 18.3 * GB,
   bytesLeft: 9.5 * GB,
+  checkTotal: 0,
+  checkDone: 0,
+  checkLeft: 0,
   opsDone: 574,
   opsTotal: 1191,
   filesDone: 574,
@@ -200,7 +203,7 @@ export const fixtureProgress: ProgressView = {
   seconds: 80,
   active: [
     { slot: 0, path: "assets\\video\\intro-4k.mp4", action: "copy", done: 3.1 * GB, size: 4.8 * GB, checking: false },
-    { slot: 1, path: "assets\\img\\hero-banner.png", action: "copy", done: 24 * MB, size: 24 * MB, checking: true },
+    { slot: 1, path: "assets\\img\\hero-banner.png", action: "copy", done: 14 * MB, size: 24 * MB, checking: true },
     { slot: 2, path: "assets\\video\\outro.mp4", action: "replace", done: 210 * MB, size: 820 * MB, checking: false },
     { slot: 3, path: "src\\lib\\format.ts", action: "copy", done: 0, size: 6_200, checking: false },
   ],

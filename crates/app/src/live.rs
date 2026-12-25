@@ -52,8 +52,10 @@ struct OpProgress {
     /// The most bytes any attempt has written.
     done: u64,
     state: OpState,
-    /// It is written, and now compared with its original.
+    /// It is now compared in full.
     checking: bool,
+    /// The most bytes any attempt has compared.
+    checked: u64,
     /// A move that copies its file after all.
     copies_instead: bool,
 }
@@ -68,6 +70,10 @@ pub(crate) struct Run {
     bytes_total: u64,
     /// Bytes still to copy: those of a file that ended early don't count.
     bytes_left: u64,
+    /// The same for comparing in full, which "Check copies" does.
+    check_total: u64,
+    check_done: u64,
+    check_left: u64,
     ops_done: usize,
     ops_total: usize,
     files_done: u32,
@@ -100,6 +106,9 @@ impl Default for Run {
             bytes_done: 0,
             bytes_total: 0,
             bytes_left: 0,
+            check_total: 0,
+            check_done: 0,
+            check_left: 0,
             ops_done: 0,
             ops_total: 0,
             files_done: 0,
@@ -189,6 +198,7 @@ impl LiveRun {
                 done: 0,
                 state: OpState::Waiting,
                 checking: false,
+                checked: 0,
                 copies_instead: false,
             })
             .collect();
@@ -235,6 +245,9 @@ impl Run {
             bytes_done: self.bytes_done,
             bytes_total: self.bytes_total,
             bytes_left: self.bytes_left,
+            check_total: self.check_total,
+            check_done: self.check_done,
+            check_left: self.check_left,
             ops_done: count(self.ops_done),
             ops_total: count(self.ops_total),
             files_done: self.files_done,
@@ -255,13 +268,18 @@ impl Run {
             .filter_map(|(slot, op)| {
                 let id = (*op)? as usize;
                 let kind = &plan.ops[id].kind;
+                let op = &self.ops[id];
+                let (done, size) = match op.checking {
+                    true => (op.checked, size_of(kind).unwrap_or(0)),
+                    false => (op.done, copy_size(kind).unwrap_or(0)),
+                };
                 Some(ActiveFileView {
                     slot: count(slot),
                     path: rel_display(kind.path()),
                     action: self.action(id, kind),
-                    done: self.ops[id].done,
-                    size: copy_size(kind).unwrap_or(0),
-                    checking: self.ops[id].checking,
+                    done,
+                    size,
+                    checking: op.checking,
                 })
             })
             .collect()
@@ -275,7 +293,13 @@ impl Run {
     /// Applies `e`. True when the state changed, which is sent at once.
     pub(crate) fn apply(&mut self, e: Event, now: Instant) -> bool {
         let state = match e {
-            Event::Started { ops, bytes_total } => {
+            Event::Started {
+                ops,
+                bytes_total,
+                check_total,
+            } => {
+                self.check_total = check_total;
+                self.check_left = check_total;
                 self.ops_total = ops;
                 self.bytes_total = bytes_total;
                 self.bytes_left = bytes_total;
@@ -289,15 +313,20 @@ impl Run {
                 self.op_bytes(op, op_done, done, now);
                 return false;
             }
-            Event::Checking { op } => {
+            Event::Checking { op, done } => {
                 if let Some(op) = self.ops.get_mut(op) {
                     op.checking = true;
+                    let more = done.saturating_sub(op.checked);
+                    op.checked += more;
+                    self.check_done += more;
+                    self.check_left = self.check_left.saturating_sub(more);
                 }
                 return false;
             }
             Event::CopiesInstead { op } => {
                 if let Some(op) = self.ops.get_mut(op) {
                     op.copies_instead = true;
+                    op.checking = false;
                 }
                 return false;
             }
@@ -391,6 +420,15 @@ impl Run {
             }
         };
         op.state = state;
+        if self.check_total > 0 {
+            let rest = size_of(&planned.kind)
+                .unwrap_or(0)
+                .saturating_sub(op.checked);
+            self.check_left = self.check_left.saturating_sub(rest);
+            if state == OpState::Done {
+                self.check_done += rest;
+            }
+        }
         let unwritten = copy_size(&planned.kind)
             .unwrap_or(0)
             .saturating_sub(op.done);
@@ -412,6 +450,7 @@ impl Run {
         if end == RunEnd::Completed {
             self.bytes_done = self.bytes_total;
             self.bytes_left = 0;
+            self.check_left = 0;
             self.ops_done = self.ops_total;
         }
         self.slots.clear();

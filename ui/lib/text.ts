@@ -39,7 +39,7 @@ export function modeSentence(m: Mode): string {
     case "mirror":
       return "The right side becomes an exact copy of the left.";
     case "update":
-      return "New and newer files are copied to the right. Nothing is removed.";
+      return "New and newer files are copied to the right. No files are removed.";
     case "twoWay":
       return "Changes on either side are copied to the other.";
   }
@@ -327,18 +327,18 @@ export function rowDescription(row: FolderRowView, alwaysLeftOut: boolean): stri
   return parts.join(", ") || "No changes";
 }
 
-/** Why the "Always leave out" names are missing. */
+/** Why the settings are back to their defaults. The names matter most: files are copied for lack of them. */
 export function settingsProblemText(p: SettingsProblem): { strong: string; rest: string } {
   switch (p) {
     case "unreadable":
       return {
         strong: 'Your "Always leave out" names couldn\'t be read',
-        rest: ", so they aren't being left out. Another program may be using the settings file.",
+        rest: ", so they aren't being left out, and the other settings are at their defaults. Another program may be using the settings file.",
       };
     case "damaged":
       return {
         strong: 'Your "Always leave out" list was damaged',
-        rest: " and is empty now. Add the names again in Settings.",
+        rest: " and is empty now, and the other settings are back to their defaults. Look through them in Settings.",
       };
   }
 }
@@ -606,7 +606,7 @@ export function ejectProblem(outcome: EjectOutcome, name: string): string | null
     case "notRemovable":
       return `Windows can't remove ${name} safely from here. Try the icon in the taskbar.`;
     case "gone":
-      return `${name} isn't connected any more.`;
+      return `FileSync can't find the folder on ${name} any more. It may be unplugged already.`;
     case "failed":
       return `Couldn't remove ${name}: ${outcome.detail}`;
   }
@@ -638,4 +638,4 @@ export function historySummary(h: HistoryView): { did: string; problem: string |
 }
 
 export const RECENT_PROBLEM =
-  "This transfer couldn't be added to Recent, so what you leave out won't be remembered.";
+  "This transfer couldn't be saved in Recent, so what you leave out may not be remembered.";

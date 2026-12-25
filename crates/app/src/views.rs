@@ -439,6 +439,11 @@ pub struct ProgressView {
     pub bytes_total: u64,
     /// Bytes still to copy. What a skipped file did not write is left out.
     pub bytes_left: u64,
+    /// With "Check copies" on, the bytes to compare in full, or 0; how many
+    /// are compared, and how many still have to be.
+    pub check_total: u64,
+    pub check_done: u64,
+    pub check_left: u64,
     pub ops_done: u32,
     pub ops_total: u32,
     /// Copied, moved and removed files; folders and renames are only in the ops.
@@ -472,9 +477,12 @@ pub struct ActiveFileView {
     pub slot: u32,
     pub path: String,
     pub action: LogAction,
+    /// Of the copying, or of the checking while it is checked. Both are 0
+    /// when nothing is known about it.
     pub done: u64,
     pub size: u64,
-    /// It is written, and now read back and compared.
+    /// It is compared in full: a copy with its original, a file to move with
+    /// the one it should be.
     pub checking: bool,
 }
 

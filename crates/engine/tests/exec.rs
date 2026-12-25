@@ -408,6 +408,7 @@ fn events_report_each_op_and_the_running_byte_total() {
         rec.events(),
         [
             Event::Started {
+                check_total: 0,
                 ops: 1,
                 bytes_total: 3
             },

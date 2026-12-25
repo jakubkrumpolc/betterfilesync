@@ -20,8 +20,9 @@ const SWAP_GUARD_MS = 400;
 function fractionDone(p: ProgressView | null): number {
   if (p === null) return 0;
   // What a skipped file didn't write won't come, so it counts as done.
-  const done = { bytes: p.bytesTotal - p.bytesLeft, ops: p.opsDone };
-  return workFraction(done, { bytes: p.bytesTotal, ops: p.opsTotal });
+  const checked = p.checkTotal - p.checkLeft;
+  const done = { bytes: p.bytesTotal - p.bytesLeft + checked, ops: p.opsDone };
+  return workFraction(done, { bytes: p.bytesTotal + p.checkTotal, ops: p.opsTotal });
 }
 
 /** The tile for files, or for whatever is done when no files are. */
@@ -45,13 +46,15 @@ function statsOf(p: ProgressView, speed: ReturnType<typeof useSpeed>): Stat[] {
     sub: `${fmtSpan(speed.seconds)} so far`,
   };
   if (p.bytesTotal === 0) return [filesStat(p), time];
+  // Nothing is copied meanwhile, so a speed of 0 would look like trouble.
+  const checking = p.active.length > 0 && p.active.every((f) => f.checking);
   const average = speed.seconds >= 1 ? p.bytesDone / speed.seconds : 0;
   return [
     { label: "Copied", value: fmtBytes(p.bytesDone), sub: `of ${fmtBytes(p.bytesTotal)}` },
     filesStat(p),
     {
       label: "Speed",
-      value: `${fmtBytes(speed.rate)}/s`,
+      value: checking ? "Checking" : `${fmtBytes(speed.rate)}/s`,
       sub: `${fmtBytes(average)}/s on average`,
     },
     time,

@@ -37,7 +37,7 @@ import {
 test("mode sentences", () => {
   expect(modeSentence("mirror")).toBe("The right side becomes an exact copy of the left.");
   expect(modeSentence("update")).toBe(
-    "New and newer files are copied to the right. Nothing is removed.",
+    "New and newer files are copied to the right. No files are removed.",
   );
   expect(modeSentence("twoWay")).toBe("Changes on either side are copied to the other.");
 });
@@ -766,7 +766,7 @@ test("ejectProblem has a sentence for every answer but the good one", () => {
   expect(texts).toEqual([
     "Another program is still using T7. Close what is open on it, then try again.",
     "Windows can't remove T7 safely from here. Try the icon in the taskbar.",
-    "T7 isn't connected any more.",
+    "FileSync can't find the folder on T7 any more. It may be unplugged already.",
   ]);
   expect(ejectProblem({ type: "failed", detail: "Error 5" }, "T7")).toBe(
     "Couldn't remove T7: Error 5",

@@ -5,7 +5,7 @@ import type { LogQuery } from "../../bindings/LogQuery";
 import type { Side } from "../../bindings/Side";
 import { Button } from "../../components/controls";
 import { Icon } from "../../components/Icon";
-import { fmtTime } from "../../lib/format";
+import { fmtCount, fmtTime } from "../../lib/format";
 import { doneLine, modeLabel } from "../../lib/text";
 import type { Action } from "../../state";
 import "../files/files.css";
@@ -37,6 +37,16 @@ export default function PastTransfer(p: {
   /** The row that opened this is gone, and the focus with it. */
   const back = useRef<HTMLButtonElement>(null);
   useEffect(() => back.current?.focus(), []);
+  /** The folders are being looked for. */
+  const [finding, setFinding] = useState(false);
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
+  const isInternal = (side: Side) => past[side].device.kind === "internal";
 
   const open = (sent: () => Promise<void>, failure: string) => {
     setError(null);
@@ -46,10 +56,17 @@ export default function PastTransfer(p: {
     });
   };
   const again = async () => {
-    const paths = await api.historyFolders(id);
+    setFinding(true);
+    const paths = await api.historyFolders(id).finally(() => setFinding(false));
+    // By now something else may be on screen.
+    if (!here.current) return;
     const missing = SIDES.find((side) => paths[side] === null);
     if (missing !== undefined) {
-      setError(`${names[missing]} isn't connected. Connect it, then try again.`);
+      setError(
+        isInternal(missing)
+          ? `Couldn't find the folder on ${names[missing]}.`
+          : `${names[missing]} isn't connected. Connect it, then try again.`,
+      );
       return;
     }
     for (const side of SIDES) {
@@ -66,6 +83,9 @@ export default function PastTransfer(p: {
     dispatch({ type: "goTo", view: { name: "start" } });
   };
   const stats = statsOf({ ...past, activeSeconds: past.seconds });
+  if (past.counts.skipped > 0) {
+    stats.push({ label: "Problems", value: fmtCount(past.counts.skipped) });
+  }
   const end = (side: Side) => (
     <div className="end">
       <h2>{names[side]}</h2>
@@ -130,7 +150,9 @@ export default function PastTransfer(p: {
             onClick={() =>
               open(
                 () => api.openHistoryRestoreFolder(id, side),
-                `Couldn't open the restore folder. ${names[side]} may not be connected.`,
+                `Couldn't open the restore folder. It may be gone${
+                  isInternal(side) ? "" : `, or ${names[side]} isn't connected`
+                }.`,
               )
             }
           >
@@ -139,7 +161,11 @@ export default function PastTransfer(p: {
               : "Open restore folder"}
           </Button>
         ))}
-        <Button variant="primary" onClick={() => open(again, "Couldn't find the folders.")}>
+        <Button
+          variant="primary"
+          disabled={finding}
+          onClick={() => open(again, "Couldn't find the folders.")}
+        >
           Use these folders
         </Button>
       </div>

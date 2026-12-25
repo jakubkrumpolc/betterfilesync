@@ -14,7 +14,7 @@ export const RELEASES: Release[] = [
     date: "2026-12-25",
     added: [
       "History: look back at past transfers and their files, open the log or the old versions, or use the same folders again.",
-      "Moved and renamed files are recognised and moved on the other side too, instead of being copied again. You can switch this off in Settings.",
+      "Files moved or renamed on the left are moved on the right too, instead of being copied again. In Two-way this works in both directions. You can switch this off in Settings.",
       "Check copies after copying: reads each copy back and compares it with the original. Switch it on in Settings.",
       "Safely remove an external drive when the transfer is done.",
     ],

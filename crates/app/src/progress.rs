@@ -165,13 +165,19 @@ const OP_WORK: u128 = 1_000_000;
 /// How far the run is, rounded down, like `fractionDone` in `SyncScreen.tsx`.
 /// 0 when there is nothing to do.
 fn percent(p: &ProgressView) -> u64 {
-    let work = |bytes: u64, ops: u32| u128::from(bytes) + u128::from(ops) * OP_WORK;
-    let total = work(p.bytes_total, p.ops_total);
+    let work = |bytes: u64, checked: u64, ops: u32| {
+        u128::from(bytes) + u128::from(checked) + u128::from(ops) * OP_WORK
+    };
+    let total = work(p.bytes_total, p.check_total, p.ops_total);
     if total == 0 {
         return 0;
     }
     // What a skipped file didn't write won't come, so it counts as done.
-    let done = work(p.bytes_total.saturating_sub(p.bytes_left), p.ops_done);
+    let done = work(
+        p.bytes_total.saturating_sub(p.bytes_left),
+        p.check_total.saturating_sub(p.check_left),
+        p.ops_done,
+    );
     let pct = done.min(total) * 100 / total;
     u64::try_from(pct).unwrap_or(100)
 }
@@ -223,7 +229,11 @@ mod tests {
     }
 
     fn started(ops: usize, bytes_total: u64) -> Event {
-        Event::Started { ops, bytes_total }
+        Event::Started {
+            ops,
+            bytes_total,
+            check_total: 0,
+        }
     }
 
     fn bytes(done: u64) -> Event {
@@ -386,6 +396,9 @@ mod tests {
             ops_done: 1,
             ops_total: 4,
             bytes_left: 750,
+            check_total: 0,
+            check_done: 0,
+            check_left: 0,
             files_done: 1,
             files_total: 4,
             problems: 0,
@@ -426,6 +439,15 @@ mod tests {
             ..p
         };
         assert_eq!(taskbar(&skipped).1, Some(100));
+        // All is written, half of it is read back.
+        let checking = ProgressView {
+            check_total: 1000 * MB,
+            check_left: 500 * MB,
+            ops_done: 0,
+            ops_total: 0,
+            ..skipped
+        };
+        assert_eq!(taskbar(&checking).1, Some(75));
     }
 
     #[test]

@@ -26,6 +26,19 @@ fn copy(path: &str, size: u64) -> OpKind {
     }
 }
 
+fn moved(from: &str, path: &str, size: u64) -> OpKind {
+    let OpKind::Copy { path, expect, .. } = copy(path, size) else {
+        unreachable!();
+    };
+    OpKind::Move {
+        on: Side::Right,
+        from: RelPath::new(from),
+        path,
+        expect,
+        remove_old: true,
+    }
+}
+
 fn remove(path: &str, kind: Kind) -> OpKind {
     OpKind::Remove {
         on: Side::Right,
@@ -63,6 +76,10 @@ struct Probe {
 
 impl Probe {
     fn new(plan: Arc<Plan>) -> Probe {
+        Probe::checking(plan, 0)
+    }
+
+    fn checking(plan: Arc<Plan>, check_total: u64) -> Probe {
         let live = LiveRun::default();
         let now = Instant::now();
         live.planned(&plan);
@@ -70,6 +87,7 @@ impl Probe {
         p.send(Event::Started {
             ops: plan.ops.len(),
             bytes_total: plan.bytes_total,
+            check_total,
         });
         p
     }
@@ -279,6 +297,48 @@ fn bytes_never_count_twice() {
     p.end(0, OpOutcome::Done);
     assert_eq!(p.folders(&[])[0].bytes_done, 100);
     assert_eq!((p.view().bytes_done, p.view().bytes_left), (100, 0));
+}
+
+#[test]
+fn checking_is_work_of_its_own() {
+    let mut p = Probe::checking(plan(vec![copy("a/x", 100), copy("a/y", 50)]), 150);
+    let checks = |p: &Probe| {
+        let v = p.view();
+        (v.check_total, v.check_done, v.check_left)
+    };
+    let file = |p: &Probe| {
+        let f = p.view().active.remove(0);
+        (f.done, f.size, f.checking)
+    };
+    p.start(0);
+    p.bytes(0, 100, 100);
+    assert_eq!((checks(&p), file(&p)), ((150, 0, 150), (100, 100, false)));
+    p.send(Event::Checking { op: 0, done: 0 });
+    assert_eq!(file(&p), (0, 100, true));
+    p.send(Event::Checking { op: 0, done: 60 });
+    assert_eq!((checks(&p), file(&p)), ((150, 60, 90), (60, 100, true)));
+    p.end(0, OpOutcome::Done);
+    assert_eq!(checks(&p), (150, 100, 50));
+    // What a skipped file is not checked for is not left to do either.
+    p.start(1);
+    p.end(1, skipped(ProblemKind::InUse));
+    assert_eq!(checks(&p), (150, 100, 0));
+}
+
+#[test]
+fn a_file_is_checked_before_it_is_moved() {
+    let mut p = Probe::checking(plan(vec![moved("a/x", "b/x", 100)]), 100);
+    p.start(0);
+    p.send(Event::Checking { op: 0, done: 40 });
+    let f = &p.view().active[0];
+    assert_eq!(
+        (f.action, f.done, f.size, f.checking),
+        (LogAction::Move, 40, 100, true)
+    );
+    // It was another file.
+    p.send(Event::CopiesInstead { op: 0 });
+    let f = &p.view().active[0];
+    assert_eq!((f.action, f.size, f.checking), (LogAction::Copy, 0, false));
 }
 
 #[test]

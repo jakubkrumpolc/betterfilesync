@@ -66,7 +66,8 @@ export default function TransferLog(p: {
   const notDone = list.page?.notDone ?? 0;
   const filters: { value: LogFilter; label: string }[] = [
     { value: "all", label: "All" },
-    { value: "problems", label: `Problems (${fmtCount(problems)})` },
+    // Without an answer there is no number.
+    { value: "problems", label: list.page ? `Problems (${fmtCount(problems)})` : "Problems" },
   ];
   if (notDone > 0 || filter === "notDone") {
     filters.push({ value: "notDone", label: `Not done (${fmtCount(notDone)})` });

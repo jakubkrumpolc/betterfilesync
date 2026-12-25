@@ -114,6 +114,9 @@ pub enum Event {
     Started {
         ops: usize,
         bytes_total: u64,
+        /// The bytes to compare in full ([`ExecOptions::check_copies`]): all
+        /// that is copied or moved, or 0.
+        check_total: u64,
     },
     /// `path` is the op's path; for a rename, the old name.
     OpStarted {
@@ -364,6 +367,14 @@ fn problems(plan: &Plan, outcomes: &[OpOutcome], old_stays: &BTreeSet<usize>) ->
         .collect()
 }
 
+/// How many bytes [`ExecOptions::check_copies`] compares for an op.
+fn checked_size(kind: &OpKind) -> u64 {
+    match kind {
+        OpKind::Copy { expect, .. } | OpKind::Move { expect, .. } => expect.size,
+        _ => 0,
+    }
+}
+
 /// Runs the plan's ops. `bins` must have the same roots as `roots`.
 ///
 /// Renames, removes, moves and folder creations run first, one at a time in plan
@@ -426,6 +437,10 @@ pub fn execute(
     sink.emit(Event::Started {
         ops: plan.ops.len(),
         bytes_total: plan.bytes_total,
+        check_total: match opts.check_copies {
+            true => plan.ops.iter().map(|op| checked_size(&op.kind)).sum(),
+            false => 0,
+        },
     });
     let mut outcomes = vec![OpOutcome::NotRun; plan.ops.len()];
     // The plan puts copies last.

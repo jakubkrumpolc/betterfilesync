@@ -5,10 +5,10 @@ FileSync is a Windows desktop app that compares two folders and syncs them: a fo
 It has three modes:
 
 - **Mirror**: the right side becomes an exact copy of the left.
-- **Update**: new and newer files are copied to the right. Nothing is removed. This is the app's default.
+- **Update**: new and newer files are copied to the right. No files are removed. This is the app's default.
 - **Two-way**: changes on either side are copied to the other, and what was deleted on one side is removed from the other. A file that changed on both sides is a conflict: FileSync leaves it alone until you choose what to keep.
 
-Files that were moved or renamed on one side since the last sync are moved on the other side instead of being copied again. You can turn this off in Settings, and you can have every copy read back and checked.
+Files that were moved or renamed on the left since the last sync are moved on the right instead of being copied again; in Two-way this works in both directions. You can turn this off in Settings, and you can have every copy read back and checked.
 
 Windows 11 is the main target. Windows 10 22H2 is also targeted, with a plain window background.
 
@@ -68,7 +68,7 @@ The app and the command-line tool keep their data in `FILESYNC_DATA_DIR` if it i
 |---|---|
 | `pairs\` | What each pair of folders looked like after the last Update or Two-way sync |
 | `logs\` | One log per sync |
-| `history.json` | The app's History: the last 500 syncs |
+| `history.json` | The app's History: the last 500 syncs done with the app |
 | `recent.json` | The app's Recent list |
 | `settings.json` | The app's settings, such as the theme and the "Always leave out" names |
 
