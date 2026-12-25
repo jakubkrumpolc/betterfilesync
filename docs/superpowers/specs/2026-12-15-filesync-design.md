@@ -227,6 +227,7 @@ Extended by `2026-12-24-live-progress-design.md`: numbers, folders, the log and 
 - **Before acting on each file,** the engine checks that the source still matches what the comparison saw. If it changed in the meantime, that file is skipped and reported, not copied blindly.
 - **Locked or inaccessible files** are skipped and reported. One bad file never stops the whole sync.
 - **Symlinks and junctions are not followed.** They're listed as skipped (my call).
+- **Several at once:** up to 32 small files, and 4 of 1 MB or more. Folders are made before the files that go into them, and removed after them.
 - **Long paths** (over 260 characters) and Unicode names work.
 - **Case-only renames** (`Photo.JPG` → `photo.jpg`) are applied as renames, not as remove-and-copy.
 

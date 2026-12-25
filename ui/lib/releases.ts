@@ -17,6 +17,7 @@ export const RELEASES: Release[] = [
       "Files moved or renamed on the left are moved on the right too, instead of being copied again. In Two-way this works in both directions. You can switch this off in Settings.",
       "Check copies after copying: reads each copy back and compares it with the original. Switch it on in Settings.",
       "Safely remove an external drive when the transfer is done.",
+      "Faster: comparing large folders, and copying many small files.",
     ],
     fixed: [
       "A transfer that only made folders no longer says that nothing needed copying.",

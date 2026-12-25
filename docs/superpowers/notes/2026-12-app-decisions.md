@@ -137,3 +137,37 @@ The design is in `../specs/2026-12-25-v0.3.0-design.md`. What was settled on the
 - No average speed below half a second: a few bytes in no time say nothing.
 - "Nothing needed copying" is said only when nothing was done at all.
 - In a window under 900 px, five or six totals tiles have no dots, so that long numbers fit. The buttons at the bottom may take two lines.
+
+**From the review**
+- In Update, a file that was deleted on the left stays on the right as an archive. If a file like it appears on the left later, it is copied, and the archived one stays where it is. So after an upgrade the first Update sync of a pair recognises no moves: only the state saved by 0.3.0 tells which files were in sync.
+- A file that can't be moved, or turns out to differ, is copied.
+- Reading copies back counts as work: it is in the progress and in the time left.
+
+**Speed**
+- Measured on the owner's PC only (Windows 11, one NVMe SSD, Windows Defender on). No NAS and no external drive were there to measure on.
+
+| | Before | After |
+|---|---|---|
+| Listing 100,000 files | 2.4–2.8 s | 0.45–0.55 s |
+| Comparing 1,000,000 files on each side, after listing | 2.3 s | 0.32 s |
+| Copying 4,000 files of 10 KB | 6.5–9.0 s | 3.6–3.7 s |
+| Moving 2,000 files of a renamed folder | 21 s | 1.6 s |
+| Replacing 2,000 changed files | 6.4–6.8 s | 2.9–3.8 s |
+| Removing 2,000 files | 0.8–1.1 s | the same |
+| Copying one file of 1 GB | 1.0 s | the same |
+
+- 32 small files at once, and 4 of 1 MB or more. The screen shows at most 4 of them.
+- Renames between folders on one drive take turns: overlapping ones take Windows about ten times longer.
+- Each copy is still written through to the drive before it gets its name. Without that, small files would take half the time, but a power cut could leave damaged files that look right.
+- Sizes and times come from the folder listing, except on drives with hard links (NTFS), where the listing can be out of date for a file with two names. A NAS is trusted.
+- Tried without a gain, and left out: stricter compiler settings, writing files in batches and renaming them afterwards, showing the window before its first frame. Opening the app takes 1.1–1.7 s, of which 0.15 s is FileSync's own; the rest is the web view of Windows.
+
+**Known small things, left for later**
+- Two windows, or a reload in the middle of a sync, are not looked after specially.
+- A damaged `history.json` is rebuilt from the logs without a word, and one that can't be read looks empty.
+- Syncs read from old logs are matched to Recent by path only.
+- A double click, or holding Enter, on a row in History opens it twice.
+- After Back, and after a drive was removed, the keyboard focus starts at the top.
+- A very large past log is held in memory as a whole.
+- A folder's row doesn't say how many files were moved out of it, and a search doesn't find a moved file by its old place.
+- "Safely remove" says "in use" for every refusal of Windows.
