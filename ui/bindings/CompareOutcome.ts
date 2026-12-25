@@ -2,4 +2,4 @@
 import type { CompareView } from "./CompareView";
 import type { Side } from "./Side";
 
-export type CompareOutcome = { "type": "compared", view: CompareView, } | { "type": "overlap" } | { "type": "unreachable", side: Side, detail: string, } | { "type": "cancelled" };
+export type CompareOutcome = { "type": "compared", view: CompareView, } | { "type": "overlap" } | { "type": "unreachable", side: Side, detail: string, } | { "type": "otherDrive", side: Side, } | { "type": "cancelled" };

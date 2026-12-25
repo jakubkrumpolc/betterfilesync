@@ -33,12 +33,14 @@ export const fixtureDevices: DeviceTile[] = [
 export const fixtureLeftStatus: FolderStatus = {
   type: "ready",
   path: "E:\\Projects\\Website",
+  place: "samsung/Website",
   device: samsung,
   space: { free: 412 * GB, total: 1 * TB },
 };
 export const fixtureRightStatus: FolderStatus = {
   type: "ready",
   path: "\\\\HOMENAS\\Backup\\Website",
+  place: "homenas/Website",
   device: homenas,
   space: { free: 2.1 * TB, total: 4 * TB },
 };
@@ -98,8 +100,8 @@ export const fixtureCompare: CompareView = {
   mode: "mirror",
   options: { keepOld: true, checkCopies: false },
   sides: {
-    left: { path: "E:\\Projects\\Website", device: samsung },
-    right: { path: "\\\\HOMENAS\\Backup\\Website", device: homenas },
+    left: { path: "E:\\Projects\\Website", place: "samsung/Website", device: samsung },
+    right: { path: "\\\\HOMENAS\\Backup\\Website", place: "homenas/Website", device: homenas },
   },
   review: {
     totals: {
@@ -142,24 +144,24 @@ export const fixtureCompare: CompareView = {
 export const fixtureRecent: RecentView[] = [
   {
     id: "r1",
-    left: { device: thisPc, path: "D:\\Photos\\2026", shortPath: "D:\\Photos\\2026" },
-    right: { device: homenas, path: "\\\\HOMENAS\\Media\\Photos", shortPath: "Media\\Photos" },
+    left: { device: thisPc, place: "thisPc/2026", path: "D:\\Photos\\2026", shortPath: "D:\\Photos\\2026" },
+    right: { device: homenas, place: "homenas/Photos", path: "\\\\HOMENAS\\Media\\Photos", shortPath: "Media\\Photos" },
     mode: "mirror",
     options: { keepOld: true, checkCopies: true },
     usedAtMs: Date.now() - 2 * DAY_MS,
   },
   {
     id: "r2",
-    left: { device: samsung, path: "E:\\Projects", shortPath: "Projects" },
-    right: { device: thisPc, path: "C:\\Users\\jan\\Projects", shortPath: "C:\\Users\\\u2026\\Projects" },
+    left: { device: samsung, place: "samsung/Projects", path: "E:\\Projects", shortPath: "Projects" },
+    right: { device: thisPc, place: "thisPc/Projects", path: "C:\\Users\\jan\\Projects", shortPath: "C:\\Users\\\u2026\\Projects" },
     mode: "twoWay",
     options: { keepOld: true, checkCopies: false },
     usedAtMs: Date.now() - 9 * DAY_MS,
   },
   {
     id: "r3",
-    left: { device: studioLaptop, path: "C:\\Exports", shortPath: "Exports" },
-    right: { device: samsung, path: "E:\\Exports", shortPath: "Exports" },
+    left: { device: studioLaptop, place: "studioLaptop/Exports", path: "C:\\Exports", shortPath: "Exports" },
+    right: { device: samsung, place: "samsung/Exports", path: "E:\\Exports", shortPath: "Exports" },
     mode: "update",
     options: { keepOld: false, checkCopies: false },
     usedAtMs: Date.now() - 14 * DAY_MS,
@@ -237,6 +239,7 @@ export const fixtureReport: ReportView = {
   hasLog: true,
   restoreSides: ["right"],
   checked: 0,
+  keptAnyway: 0,
   externalSides: ["left"],
   stateError: null,
 };

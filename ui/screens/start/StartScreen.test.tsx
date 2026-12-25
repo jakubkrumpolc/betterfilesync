@@ -105,6 +105,7 @@ test("compare starts the comparison and shows the comparing view", async () => {
     "\\\\HOMENAS\\Backup\\Website",
     "mirror",
     { keepOld: true, checkCopies: false },
+    { left: "samsung/Website", right: "homenas/Website" },
   );
   expect(screen.getByRole("main")).toHaveAttribute("data-view", "comparing");
 });
@@ -147,8 +148,8 @@ test("swap exchanges the panels", async () => {
 test("recent click fills panels and mode but never compares", async () => {
   const website: RecentView = {
     id: "w1",
-    left: { device: samsung, path: "E:\\Projects\\Website", shortPath: "Website" },
-    right: { device: homenas, path: "\\\\HOMENAS\\Backup\\Website", shortPath: "Website" },
+    left: { device: samsung, place: "samsung/Website", path: "E:\\Projects\\Website", shortPath: "Website" },
+    right: { device: homenas, place: "homenas/Website", path: "\\\\HOMENAS\\Backup\\Website", shortPath: "Website" },
     mode: "mirror",
     options: { keepOld: true, checkCopies: false },
     usedAtMs: Date.now(),
@@ -171,8 +172,8 @@ test("recent entry for an unplugged drive shows not connected", async () => {
   const recent: RecentView[] = [
     {
       id: "u1",
-      left: { device: samsung, path: null, shortPath: "Projects" },
-      right: { device: thisPc, path: "D:\\Projects", shortPath: "Projects" },
+      left: { device: samsung, place: "samsung/Projects", path: null, shortPath: "Projects" },
+      right: { device: thisPc, place: "thisPc/Projects", path: "D:\\Projects", shortPath: "Projects" },
       mode: "update",
       options: { keepOld: true, checkCopies: false },
       usedAtMs: Date.now() - 3 * 86_400_000,
@@ -263,8 +264,8 @@ test("drives-changed re-inspects only local panels and refreshes Recent", async 
 test("drives-changed locates a remembered drive that is now plugged in", async () => {
   const unplugged: RecentView = {
     id: "u1",
-    left: { device: samsung, path: null, shortPath: "Projects" },
-    right: { device: thisPc, path: "D:\\Projects", shortPath: "Projects" },
+    left: { device: samsung, place: "samsung/Projects", path: null, shortPath: "Projects" },
+    right: { device: thisPc, place: "thisPc/Projects", path: "D:\\Projects", shortPath: "Projects" },
     mode: "update",
     options: { keepOld: true, checkCopies: false },
     usedAtMs: Date.now(),
@@ -283,8 +284,8 @@ test("drives-changed locates a remembered drive that is now plugged in", async (
 /** A Recent entry on E:, and the same drive plugged in again as F:. */
 const onDrive = (letter: string): RecentView => ({
   id: "u1",
-  left: { device: samsung, path: `${letter}:\\Projects`, shortPath: "Projects" },
-  right: { device: thisPc, path: "D:\\Projects", shortPath: "Projects" },
+  left: { device: samsung, place: "samsung/Projects", path: `${letter}:\\Projects`, shortPath: "Projects" },
+  right: { device: thisPc, place: "thisPc/Projects", path: "D:\\Projects", shortPath: "Projects" },
   mode: "update",
   options: { keepOld: true, checkCopies: false },
   usedAtMs: Date.now(),
@@ -457,13 +458,14 @@ function slowApi(slow: string, overrides: Partial<Api> = {}) {
 const stale: FolderStatus = {
   type: "ready",
   path: "D:\\Slow",
+  place: "stale/Slow",
   device: { kind: "external", name: "STALE" },
   space: null,
 };
 const recentOf = (leftPath: string | null): RecentView => ({
   id: "w1",
-  left: { device: samsung, path: leftPath, shortPath: "Website" },
-  right: { device: homenas, path: "\\\\HOMENAS\\Backup\\Website", shortPath: "Website" },
+  left: { device: samsung, place: "samsung/Website", path: leftPath, shortPath: "Website" },
+  right: { device: homenas, place: "homenas/Website", path: "\\\\HOMENAS\\Backup\\Website", shortPath: "Website" },
   mode: "mirror",
   options: { keepOld: true, checkCopies: false },
   usedAtMs: Date.now(),
@@ -674,8 +676,8 @@ test("subscriptions are removed when the screen goes away", async () => {
 
 const recentPair: RecentView = {
   id: "p1",
-  left: { device: samsung, path: "E:\\Projects\\Website", shortPath: "Website" },
-  right: { device: homenas, path: "\\\\HOMENAS\\Backup\\Website", shortPath: "Website" },
+  left: { device: samsung, place: "samsung/Website", path: "E:\\Projects\\Website", shortPath: "Website" },
+  right: { device: homenas, place: "homenas/Website", path: "\\\\HOMENAS\\Backup\\Website", shortPath: "Website" },
   mode: "mirror",
   options: { keepOld: false, checkCopies: true },
   usedAtMs: Date.now(),
@@ -696,6 +698,7 @@ test("Compare again in Recent compares at once, as last time, and never syncs", 
     "\\\\HOMENAS\\Backup\\Website",
     "mirror",
     { keepOld: false, checkCopies: true },
+    { left: "samsung/Website", right: "homenas/Website" },
   );
   expect(api.startSync).not.toHaveBeenCalled();
 });

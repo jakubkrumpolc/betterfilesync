@@ -143,6 +143,7 @@ impl RecentStore {
     pub fn views(&self, platform: &dyn Platform) -> Vec<RecentView> {
         let side = |m: &SideMemo| RecentSideView {
             device: device_view(&m.device),
+            place: m.location.id(),
             path: platform.locate(&m.location).map(|p| display_path(&p)),
             short_path: short_path(&m.location),
         };

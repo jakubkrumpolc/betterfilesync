@@ -519,15 +519,17 @@ export const STATE_ERROR =
 
 /**
  * What a sync did, in one line. `past` is for one in the history, whose old
- * files may be gone by now. Without `keepOld` they are gone already.
+ * files may be gone by now. Without `keepOld` they are gone already, but for
+ * `keptAnyway`.
  */
 export function doneLine(
-  report: { end: RunEndView; counts: DoneCountsView },
+  report: { end: RunEndView; counts: DoneCountsView; keptAnyway?: number },
   names: Sides<string>,
   { past = false, keepOld = true } = {},
 ): string {
   const { copied, replaced, moved, renamed, removed, removedFolders, createdFolders, skipped } =
     report.counts;
+  const kept = report.keptAnyway ?? 0;
   const parts: string[] = [];
   /** The first part says what is counted; the rest are bare numbers. */
   const count = (n: number) => (parts.length === 0 ? files(n) : fmtCount(n));
@@ -538,7 +540,7 @@ export function doneLine(
   }
   if (moved > 0) parts.push(`${count(moved)} moved`);
   if (removed > 0) {
-    const fate = keepOld ? " (restorable for 30 days)" : " for good";
+    const fate = keepOld ? " (restorable for 30 days)" : kept > 0 ? "" : " for good";
     parts.push(`${count(removed)} removed${past ? "" : fate}`);
   }
   if (removedFolders > 0) {
@@ -568,6 +570,12 @@ export function doneLine(
     }
   }
 }
+
+/** After overwriting: the old files that were kept to be safe. */
+export const keptAnywayText = (n: number): string | null =>
+  n === 0
+    ? null
+    : `${plural(n, "old file was", "old files were")} kept in the restore folder, to be safe: ${n === 1 ? "it" : "they"} changed after the comparison, or had to be copied instead of moved.`;
 
 function problemText(kind: ProblemKind, n: number): string {
   const one = n === 1;

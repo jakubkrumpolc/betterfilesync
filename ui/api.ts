@@ -61,6 +61,8 @@ export interface Api {
     right: string,
     mode: Mode,
     options: TransferOptions,
+    /** What was seen behind the paths (`FolderStatus.place`). */
+    places: Sides<string>,
   ): Promise<CompareOutcome>;
   cancelCompare(): Promise<void>;
   folderRows(parent: string): Promise<FolderRowView[]>;
@@ -147,8 +149,8 @@ export const realApi: Api = {
   windowLook: () => invoke("window_look"),
   listDevices: () => invoke("list_devices"),
   inspectFolder: (path) => invoke("inspect_folder", { path }),
-  startCompare: (left, right, mode, options) =>
-    invoke("start_compare", { left, right, mode, options }),
+  startCompare: (left, right, mode, options, places) =>
+    invoke("start_compare", { left, right, mode, options, places }),
   cancelCompare: () => invoke("cancel_compare"),
   folderRows: (parent) => invoke("folder_rows", { parent }),
   setLeftOut: (key, leftOut, expanded) => invoke("set_left_out", { key, leftOut, expanded }),

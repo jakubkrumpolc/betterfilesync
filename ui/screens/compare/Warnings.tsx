@@ -18,6 +18,9 @@ const FOLDER_REMOVALS: (typeof REVIEWS)["removes"] = {
   title: "Folders to remove",
 };
 
+/** What overwriting deletes. In Two-way, also the losers of conflicts. */
+const GONE: Category[] = ["changed", "replacesNewer", "remove"];
+
 /** The amber box of risks, then the lines about what will be left alone. */
 export default function Warnings(p: {
   view: CompareView;
@@ -53,7 +56,7 @@ export default function Warnings(p: {
                 <b>{gone.strong}</b>
                 {gone.rest}
               </p>
-              {reviewButton(["changed", "replacesNewer", "remove"], "Files to replace or remove")}
+              {reviewButton(mode === "twoWay" ? [...GONE, "conflict"] : GONE, "Files to replace or remove")}
             </div>
           )}
           {review.warnings.map((w, i) => {

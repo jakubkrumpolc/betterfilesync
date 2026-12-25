@@ -9,7 +9,7 @@ import type { SpeedView } from "../../bindings/SpeedView";
 import { Button } from "../../components/controls";
 import { Icon } from "../../components/Icon";
 import { fmtBytes, fmtCount, fmtSpan } from "../../lib/format";
-import { doneLine, ejectProblem, problemLines, STATE_ERROR } from "../../lib/text";
+import { doneLine, ejectProblem, keptAnywayText, problemLines, STATE_ERROR } from "../../lib/text";
 import { subscription } from "../../lib/subscribe";
 import { type Action, sideNames } from "../../state";
 import "../compare/compare.css";
@@ -111,6 +111,7 @@ export function DoneSummary(p: {
   const { view, report, speed } = p;
   const api = useApi();
   const line = doneLine(report, sideNames(view), { keepOld: view.options.keepOld });
+  const kept = keptAnywayText(report.keptAnyway);
   const problems = useMemo(() => problemLines(report.problems), [report]);
 
   useEffect(() => {
@@ -123,6 +124,7 @@ export function DoneSummary(p: {
   return (
     <div className="sync done">
       <h1>{line}</h1>
+      {kept !== null && <p className="done-kept">{kept}</p>}
       {report.stateError !== null && (
         <p className="sync-error" title={report.stateError}>
           {STATE_ERROR}

@@ -57,6 +57,7 @@ const report = {
   hasLog: true,
   restoreSides: [],
   checked: 0,
+  keptAnyway: 0,
   externalSides: [],
   stateError: null,
 };

@@ -1,7 +1,7 @@
 //! Totals, warnings, folder rows and the file-list query behind the Review screen.
 
 use crate::compare::{Action, Comparison, Item, Note, Way};
-use crate::exec::LARGE_AT_ONCE;
+use crate::exec::{LARGE, LARGE_AT_ONCE, SMALL_AT_ONCE};
 use crate::kept::KeptFolders;
 use crate::model::{Kind, PerSide, Side};
 use crate::paths::{Key, RelPath};
@@ -159,21 +159,29 @@ impl Summary {
     }
 }
 
-/// How much more room is in use than before the sync, as the plan's copies
-/// run one after the other. The few that run at the same time make little
-/// difference, and a full drive stops the sync cleanly.
-#[derive(Default)]
-struct Room {
-    removed: u64,
+/// The most room that copies need which start in this order, with up to
+/// `BESIDE` others going on at the same time.
+struct Queue<const BESIDE: usize> {
     written: u64,
     replaced: u64,
     /// The highest `written - replaced` was.
     peak: u64,
     /// The largest replaced files, which may all still be there at the peak.
-    beside: [u64; LARGE_AT_ONCE - 1],
+    beside: [u64; BESIDE],
 }
 
-impl Room {
+impl<const BESIDE: usize> Default for Queue<BESIDE> {
+    fn default() -> Self {
+        Queue {
+            written: 0,
+            replaced: 0,
+            peak: 0,
+            beside: [0; BESIDE],
+        }
+    }
+}
+
+impl<const BESIDE: usize> Queue<BESIDE> {
     fn copy(&mut self, new: u64, old: u64) {
         self.written += new;
         self.peak = self.peak.max(self.written.saturating_sub(self.replaced));
@@ -187,7 +195,32 @@ impl Room {
 
     fn need(&self) -> u64 {
         let peak = self.peak + self.beside.iter().sum::<u64>();
-        peak.min(self.written).saturating_sub(self.removed)
+        peak.min(self.written)
+    }
+}
+
+/// How much more room is in use on a side than before the sync, at most.
+/// Removals come first. Then large and small copies run in two queues at the
+/// same time (see `run_group` in [`crate::exec`]), and how far one has come
+/// when the other needs its room is anyone's guess. So neither counts on what
+/// the other frees.
+#[derive(Default)]
+struct Room {
+    removed: u64,
+    large: Queue<{ LARGE_AT_ONCE - 1 }>,
+    small: Queue<{ LARGE_AT_ONCE * SMALL_AT_ONCE - 1 }>,
+}
+
+impl Room {
+    fn copy(&mut self, large: bool, new: u64, old: u64) {
+        match large {
+            true => self.large.copy(new, old),
+            false => self.small.copy(new, old),
+        }
+    }
+
+    fn need(&self) -> u64 {
+        (self.large.need() + self.small.need()).saturating_sub(self.removed)
     }
 }
 
@@ -320,6 +353,10 @@ pub fn summarize(cmp: &Comparison, sel: &Selection) -> Summary {
         let is_file = item_is_file(item);
         let action = kept.apply(key, sel.effective_action_at(key, item));
         let work = work(item, action);
+        // Both copies of "Keep both" are in the same queue.
+        let large = [Side::Left, Side::Right]
+            .iter()
+            .any(|&to| *work.writes_file.get(to) && size_on(item, to.other()) >= LARGE);
         for side in [Side::Left, Side::Right] {
             let (there, room) = (size_on(item, side), room.get_mut(side));
             if *work.removes_file.get(side) {
@@ -332,6 +369,7 @@ pub fn summarize(cmp: &Comparison, sel: &Selection) -> Summary {
                 // "Keep both" keeps the file that is there.
                 let replaces = is_file_on(item, side) && !matches!(action, Action::KeepBoth);
                 room.copy(
+                    large,
                     size_on(item, side.other()),
                     if replaces { there } else { 0 },
                 );

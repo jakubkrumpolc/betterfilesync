@@ -75,6 +75,9 @@ pub enum UnreachableReason {
 pub enum FolderStatus {
     Ready {
         path: String,
+        // Which folder on which drive this is, whatever its letter. Only to
+        // be compared with another one.
+        place: String,
         device: DeviceView,
         space: Option<SpaceView>,
     },
@@ -109,6 +112,8 @@ pub struct ScanProgressView {
 #[ts(export)]
 pub struct SideView {
     pub path: String,
+    // As in FolderStatus.
+    pub place: String,
     pub device: DeviceView,
 }
 
@@ -283,9 +288,18 @@ pub struct CompareView {
 #[ts(export)]
 #[allow(clippy::large_enum_variant)] // built once per compare; boxing would change the contract shape
 pub enum CompareOutcome {
-    Compared { view: CompareView },
+    Compared {
+        view: CompareView,
+    },
     Overlap,
-    Unreachable { side: Side, detail: String },
+    Unreachable {
+        side: Side,
+        detail: String,
+    },
+    /// Overwriting was chosen for the folder of another drive.
+    OtherDrive {
+        side: Side,
+    },
     Cancelled,
 }
 
@@ -675,6 +689,9 @@ pub struct ReportView {
     pub bytes_copied: u64,
     /// Files compared with their original after copying.
     pub checked: u64,
+    /// Files that went into the restore folder although old versions aren't
+    /// kept.
+    pub kept_anyway: u64,
     /// From start to end.
     pub seconds: f64,
     /// The same without pauses and lost connections.
@@ -765,6 +782,8 @@ pub enum SyncOutcome {
 #[ts(export)]
 pub struct RecentSideView {
     pub device: DeviceView,
+    // As in FolderStatus.
+    pub place: String,
     pub path: Option<String>,
     pub short_path: String,
 }
@@ -953,6 +972,7 @@ pub fn device_view(info: &DeviceInfo) -> DeviceView {
 pub fn side_view(folder: &FolderRef) -> SideView {
     SideView {
         path: display_path(&folder.path),
+        place: folder.location.id(),
         device: device_view(&folder.device),
     }
 }
@@ -1253,6 +1273,7 @@ pub fn report_view(r: &RunReport, active_seconds: f64, folders: &PerSide<FolderR
             .collect(),
         bytes_copied: r.bytes_copied,
         checked: r.checked,
+        kept_anyway: r.kept_anyway,
         seconds: millis as f64 / 1000.0,
         active_seconds,
         has_log: r.log_path.is_some(),
@@ -1390,6 +1411,7 @@ mod tests {
             "copiedInstead": [],
             "oldStays": [],
             "checked": 1,
+            "keptAnyway": 0,
             "started": "2026-12-16T10:00:00+00:00",
             "finished": "2026-12-16T10:00:02.500+00:00",
             "logPath": log.then_some("log.txt"),

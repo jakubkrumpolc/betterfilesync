@@ -1281,6 +1281,19 @@ fn overwriting_keeps_no_old_versions() {
         assert_eq!(attrs(r.path(), &name), (false, false));
     }
     assert_eq!(rep.restore_dirs, PerSide::new(None, None));
+    assert_eq!(rep.kept_anyway, 0);
+}
+/// A file reported as skipped is still the old one.
+#[cfg(windows)]
+#[test]
+fn overwriting_loses_nothing_when_the_new_capitals_fail() {
+    let (l, r) = dirs();
+    write_file(l.path(), "Photo.JPG", b"new", T0 + 100);
+    write_file(r.path(), "photo.jpg", b"old", T0);
+    let fs = HookFs::default().before_rename(|_, _| Err(io::Error::other("no")));
+    let rep = overwrite(&l, &r, &mirror_plan(&l, &r), &fs);
+    assert_eq!(rep.problems.len(), 1);
+    assert_eq!(read(r.path(), "photo.jpg"), b"old");
 }
 /// The user agreed to lose the file that the comparison showed, not one that
 /// was changed since.
@@ -1296,7 +1309,8 @@ fn overwriting_keeps_a_file_that_changed_after_the_comparison() {
     for name in ["chg.txt", "gone.txt", "new.txt"] {
         write_file(r.path(), name, b"edited", T0 + 500);
     }
-    overwrite(&l, &r, &plan, &RealFs);
+    let rep = overwrite(&l, &r, &plan, &RealFs);
+    assert_eq!(rep.kept_anyway, 3);
     assert_eq!(read(r.path(), "chg.txt"), b"new");
     assert_eq!(read(r.path(), "new.txt"), b"new");
     assert!(!r.path().join("gone.txt").exists());

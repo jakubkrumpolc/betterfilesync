@@ -46,8 +46,8 @@ export const comparing: AppState = {
   comparing: {
     run: 0,
     sides: {
-      left: { path: "E:\\Projects\\Website", device: samsung },
-      right: { path: "\\\\HOMENAS\\Backup\\Website", device: homenas },
+      left: { path: "E:\\Projects\\Website", place: "samsung", device: samsung },
+      right: { path: "\\\\HOMENAS\\Backup\\Website", place: "homenas", device: homenas },
     },
   },
 };

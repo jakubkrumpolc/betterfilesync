@@ -124,6 +124,7 @@ pub fn report(plan: &Plan, f: impl Fn(&Op) -> OpOutcome) -> RunReport {
         copied_instead: Default::default(),
         old_stays: Default::default(),
         checked: 0,
+        kept_anyway: 0,
         started: now,
         finished: now,
         log_path: None,

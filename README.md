@@ -12,7 +12,7 @@ Files that were moved or renamed on the left since the last sync are moved on th
 
 Two choices sit on the start screen, for each pair of folders:
 
-- **Old versions**: *Keep 30 days* puts replaced and removed files into a [restore folder](#the-restore-folder). *Overwrite* deletes them for good and needs less space. FastFileSync says how many files that is before you sync, and a new pair always starts with keeping them.
+- **Old versions**: *Keep 30 days* puts replaced and removed files into a [restore folder](#the-restore-folder). *Overwrite* deletes them for good and needs less space (a NAS with a recycle bin of its own may still keep them). FastFileSync says how many files that is before you sync, and a new pair always starts with keeping them.
 - **After copying**: *Quick check* looks at the size and date of each copy. *Check every file* reads each copy back and compares it with the original.
 
 **Compare again** in Recent compares a pair at once, with the choices you made last time.
@@ -114,7 +114,9 @@ To get a file back, show hidden items in File Explorer and copy it out. When a s
 
 Versions are kept for 30 days. Older ones are deleted at the start of the next sync into that folder; nothing runs in the background. The restore folder is never compared or synced.
 
-With *Overwrite*, a new version is still written in full before it takes the old one's place, so a transfer that breaks off leaves the old or the new file, never half of one. A file that changed after the comparison is not one you agreed to lose, so it goes into the restore folder all the same.
+With *Overwrite*, a new version is still written in full before it takes the old one's place, so a transfer that breaks off leaves the old or the new file, not half of one. If the power fails at the very moment a file changes places, a drive without a journal (FAT32, exFAT) can lose that one file; the original is still on the other side.
+
+A file that changed after the comparison is not one you agreed to lose, so it goes into the restore folder all the same. And if another drive gets the letter of the one you chose *Overwrite* for, old versions are kept again.
 
 ## Demo mode
 

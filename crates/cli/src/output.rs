@@ -249,12 +249,16 @@ pub fn closing_text(c: &Compared, r: &RunReport, speed: Option<String>) -> Strin
         counts.copied,
         counts.replaced,
         counts.removed,
-        if c.keep_old {
-            " (restorable for 30 days)"
-        } else {
-            " for good"
+        match (c.keep_old, r.kept_anyway) {
+            (true, _) => " (restorable for 30 days)",
+            (false, 0) => " for good",
+            _ => "",
         }
     )];
+    if r.kept_anyway > 0 {
+        let kept = plural(r.kept_anyway, "old file is", "old files are");
+        lines.push(format!("{kept} in the restore folder."));
+    }
     if counts.moved > 0 {
         let moved = plural(counts.moved, "file", "files");
         lines.push(format!("Moved {moved} without copying."));

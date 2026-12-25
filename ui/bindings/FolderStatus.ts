@@ -3,4 +3,4 @@ import type { DeviceView } from "./DeviceView";
 import type { SpaceView } from "./SpaceView";
 import type { UnreachableReason } from "./UnreachableReason";
 
-export type FolderStatus = { "type": "ready", path: string, device: DeviceView, space: SpaceView | null, } | { "type": "unreachable", path: string, reason: UnreachableReason, server: string | null, };
+export type FolderStatus = { "type": "ready", path: string, place: string, device: DeviceView, space: SpaceView | null, } | { "type": "unreachable", path: string, reason: UnreachableReason, server: string | null, };

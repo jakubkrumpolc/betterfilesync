@@ -208,19 +208,27 @@ impl Engine {
     }
 
     /// The room a sync has on each side: what is free, and what the old
-    /// versions take that it deletes before it starts. Free space the
-    /// platform can't tell counts as unlimited.
+    /// versions and the leftovers of a broken-off run take that it deletes
+    /// before it starts. Free space the platform can't tell counts as
+    /// unlimited.
     pub fn room(&self, c: &Compared) -> PerSide<u64> {
         let now = Local::now();
         let room = |s: Side| {
             let root = &c.sides.get(s).path;
-            let expired = match written_sides(c.mode).contains(&s) {
-                true => restore::expired_bytes(root, now),
+            let leftover = |rel: &RelPath| match self.fs.stat(&rel.to_os(root)) {
+                Ok(Some((Kind::File, m))) if Excludes::is_tmp(rel.name()) => m.size,
+                _ => 0,
+            };
+            let goes = match written_sides(c.mode).contains(&s) {
+                true => {
+                    let leftovers = c.tmp_leftovers.get(s).iter().map(leftover);
+                    restore::expired_bytes(root, now) + leftovers.sum::<u64>()
+                }
                 false => 0,
             };
             self.platform
                 .space(root)
-                .map_or(u64::MAX, |sp| sp.free.saturating_add(expired))
+                .map_or(u64::MAX, |sp| sp.free.saturating_add(goes))
         };
         PerSide::new(room(Side::Left), room(Side::Right))
     }

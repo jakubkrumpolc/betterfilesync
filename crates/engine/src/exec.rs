@@ -31,7 +31,7 @@ const MIN_RETRY: Duration = Duration::from_millis(10);
 /// drives' speed, and more at once would only make a hard disk jump about.
 /// Smaller ones are read at one go, and most of the time goes into waiting
 /// for answers, such as that a file is safely on the drive.
-const LARGE: u64 = 1024 * 1024;
+pub(crate) const LARGE: u64 = 1024 * 1024;
 
 /// See [`ExecOptions::parallel_copies`].
 pub const SMALL_AT_ONCE: usize = 8;
@@ -318,6 +318,10 @@ pub struct RunReport {
     /// How many of the files copied or moved were compared with their source
     /// in full ([`ExecOptions::check_copies`]).
     pub checked: u64,
+    /// How many files went into the restore folder although old versions
+    /// aren't kept, as they weren't the ones the comparison saw, or were the
+    /// old files of moves.
+    pub kept_anyway: u64,
     pub started: DateTime<Local>,
     pub finished: DateTime<Local>,
     /// The run log, once it is written.
@@ -457,6 +461,7 @@ pub fn execute(
         moved_aside: Mutex::default(),
         check_copies: opts.check_copies,
         keep_old: opts.keep_old,
+        kept_anyway: AtomicU64::new(0),
         copied_instead: Mutex::default(),
         old_stays: Mutex::default(),
         turns: PerSide::new(turns_on(&roots.left), turns_on(&roots.right)),
@@ -504,6 +509,7 @@ pub fn execute(
         problems,
         outcomes,
         end,
+        kept_anyway: ctx.kept_anyway.into_inner(),
         restore_dirs: PerSide::new(bins.left.run_dir(), bins.right.run_dir()),
         moved_aside,
         copied_instead,
@@ -557,6 +563,8 @@ struct Ctx<'a> {
     check_copies: bool,
     /// [`ExecOptions::keep_old`].
     keep_old: bool,
+    /// [`RunReport::kept_anyway`].
+    kept_anyway: AtomicU64,
     /// Moves that a copy took the place of, whatever became of it.
     copied_instead: Mutex<BTreeSet<usize>>,
     /// See [`RunReport::old_stays`].
@@ -1316,7 +1324,11 @@ fn writable(
 /// Moves the file at `path` into the restore folder.
 fn set_aside(ctx: &Ctx, side: Side, path: &RelPath) -> io::Result<()> {
     let _turn = ctx.turn(side);
-    ctx.bins.get(side).stash_file(ctx.fs, path)
+    ctx.bins.get(side).stash_file(ctx.fs, path)?;
+    if !ctx.keep_old {
+        ctx.kept_anyway.fetch_add(1, Ordering::Relaxed);
+    }
+    Ok(())
 }
 
 /// Spec 6.4, in this order:
@@ -1535,13 +1547,13 @@ fn put_in_place(
             ));
         }
         Some((Kind::File, now)) if ctx.may_go(seen, &now) => {
+            // The new name may be written in other capitals. They come first:
+            // should they fail, the old file is still whole.
             let there = old.to_os(root);
-            writable(fs, &there, &now, || fs.replace(tmp, &there))?;
-            // The new name may be written in other capitals.
-            return match there == dest {
-                true => Ok(()),
-                false => Ok(fs.rename(&there, &dest)?),
-            };
+            if there != dest {
+                fs.rename(&there, &dest)?;
+            }
+            return Ok(writable(fs, &dest, &now, || fs.replace(tmp, &dest))?);
         }
         Some((Kind::File, _)) => {
             set_aside(ctx, side, old)?;

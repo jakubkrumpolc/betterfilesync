@@ -27,6 +27,8 @@ export type View =
 export type PanelState = {
   path: string | null;
   status: { type: "empty" } | { type: "checking" } | FolderStatus;
+  /** Which folder on which drive was last seen at `path`; another drive can get its letter. */
+  place?: string;
   memo: DeviceView | null;
   recentId: string | null;
   /** Which side of the Recent entry this panel came from; a swap takes it along. */
@@ -200,12 +202,16 @@ function step(s: AppState, a: Action): AppState {
       return { ...s, chooser: a.side };
     case "closeChooser":
       return { ...s, chooser: null };
-    case "setPanel":
-      return {
-        ...(a.panel.path === s.panels[a.side].path ? s : forNewPair(s)),
-        panels: { ...s.panels, [a.side]: a.panel },
-        picks: { ...s.picks, [a.side]: s.picks[a.side] + 1 },
-      };
+    case "setPanel": {
+      const before = s.panels[a.side];
+      const picks = { ...s.picks, [a.side]: s.picks[a.side] + 1 };
+      if (a.panel.path !== before.path) {
+        return { ...forNewPair(s), panels: { ...s.panels, [a.side]: seen(a.panel) }, picks };
+      }
+      const same = { ...a.panel, place: before.place };
+      const next = { ...s, panels: { ...s.panels, [a.side]: same }, picks };
+      return a.panel.status.type === "ready" ? look(next, a.side, a.panel.status) : next;
+    }
     case "folderChecked":
       return applyFolderChecked(s, a.path, a.status);
     case "swapPanels":
@@ -355,12 +361,12 @@ function forNewPair(s: AppState): AppState {
 
 function applyRecent(s: AppState, entry: RecentView, compare: boolean): AppState {
   const panel = (side: Side): PanelState => {
-    const { path, device } = entry[side];
+    const { path, place, device } = entry[side];
     const status: PanelState["status"] =
       path === null
         ? { type: "unreachable", path: "", reason: { type: "notConnected" }, server: null }
         : { type: "checking" };
-    return { path, status, memo: device, recentId: entry.id, recentSide: side };
+    return { path, status, place, memo: device, recentId: entry.id, recentSide: side };
   };
   return {
     ...s,
@@ -389,12 +395,42 @@ function toCheck(p: PanelState): PanelState {
  * when there is none.
  */
 function applyFolderChecked(s: AppState, path: string, status: FolderStatus): AppState {
-  const fill = (p: PanelState): PanelState =>
-    p.path === path ? { ...p, status, memo: status.type === "ready" ? status.device : p.memo } : p;
-  const left = fill(s.panels.left);
-  const right = fill(s.panels.right);
-  if (left === s.panels.left && right === s.panels.right) return s;
-  return { ...s, panels: { left, right } };
+  return (["left", "right"] as const)
+    .filter((side) => s.panels[side].path === path)
+    .reduce((s, side) => look(s, side, status), s);
+}
+
+/** A panel with the place its status tells. */
+function seen(p: PanelState): PanelState {
+  return p.status.type === "ready" ? { ...p, place: p.status.place } : p;
+}
+
+/** Gives a panel the status of its folder. */
+function look(s: AppState, side: Side, status: FolderStatus): AppState {
+  const before = s.panels[side];
+  const memo = status.type === "ready" ? status.device : before.memo;
+  const panel = seen({ ...before, status, memo });
+  const next = { ...s, panels: { ...s.panels, [side]: panel } };
+  if (before.place === undefined || before.place === panel.place) return next;
+  // Nothing was chosen that another drive could change.
+  if (s.options.keepOld && !s.compareWhenReady) return next;
+  return otherDrive(next, side);
+}
+
+/**
+ * The folder is on another drive than the one the choices were made for. So
+ * old versions are kept, and nothing starts, until the user says otherwise.
+ */
+function otherDrive(s: AppState, side: Side): AppState {
+  const overwrote = !s.options.keepOld;
+  return {
+    ...s,
+    options: { ...s.options, keepOld: true },
+    compareWhenReady: false,
+    banner:
+      `The ${side === "left" ? "From" : "To"} folder is on a different drive now.` +
+      (overwrote ? " Old versions will be kept unless you choose Overwrite again." : ""),
+  };
 }
 
 /** Which compare the one on screen is; answers about an earlier one are dropped. */
@@ -471,6 +507,10 @@ function applyCompared(s: AppState, run: number, outcome: CompareOutcome): AppSt
         banner:
           "These folders overlap: one is inside the other. Pick two separate folders.",
       };
+    case "otherDrive": {
+      const panels = { left: toCheck(s.panels.left), right: toCheck(s.panels.right) };
+      return otherDrive({ ...toStart, panels }, outcome.side);
+    }
     case "unreachable": {
       // The start screen looks at the folder again, and has the plain words
       // for what is wrong. `detail` is the system's.

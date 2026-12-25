@@ -10,6 +10,11 @@ export type ReportView = { end: RunEndView, counts: DoneCountsView, problems: Ar
  */
 checked: number, 
 /**
+ * Files that went into the restore folder although old versions aren't
+ * kept.
+ */
+keptAnyway: number, 
+/**
  * From start to end.
  */
 seconds: number, 

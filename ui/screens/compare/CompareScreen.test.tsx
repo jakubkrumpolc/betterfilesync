@@ -284,6 +284,7 @@ test("compare again reruns the compare", async () => {
     "\\\\HOMENAS\\Backup\\Website",
     "update",
     { keepOld: true, checkCopies: false },
+    { left: "samsung/Website", right: "homenas/Website" },
   );
   await waitFor(() => expect(main()).toHaveAttribute("data-view", "compare"));
 });

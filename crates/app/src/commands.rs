@@ -117,6 +117,7 @@ pub async fn start_compare(
     core: Core<'_>,
     left: String,
     right: String,
+    places: Sides<String>,
     mode: Mode,
     options: TransferOptions,
 ) -> Result<CompareOutcome, AppError> {
@@ -131,7 +132,7 @@ pub async fn start_compare(
                 let _ = app.emit(COMPARE_PROGRESS, view);
             }
         };
-        core.compare(&left, &right, mode, options, &progress)
+        core.compare_shown(&left, &right, Some(&places), mode, options, &progress)
     })
     .await
     .map_err(io)?

@@ -4,7 +4,7 @@
 use filesync_app::core::AppCore;
 use filesync_app::views::{
     ActionView, AppError, CompareOutcome, CompareView, ConflictView, FolderRowView, ItemPage,
-    ItemQueryView, NoteView, SettingsProblem, TransferOptions,
+    ItemQueryView, NoteView, RecentView, SettingsProblem, Sides, TransferOptions,
 };
 use filesync_engine::fs::RealFs;
 use filesync_engine::platform::{self, AwakeGuard, Device, Space};
@@ -60,6 +60,11 @@ impl Env {
                 &|_| {},
             )
             .unwrap()
+    }
+
+    fn recent(&self) -> Vec<RecentView> {
+        let platform = platform::current();
+        self.core.recent.lock().unwrap().views(&*platform)
     }
 
     fn view(&self, mode: Mode) -> CompareView {
@@ -540,4 +545,38 @@ fn a_compare_without_the_settings_names_says_so_until_they_are_back() {
     let view = env.view(Mode::Mirror);
     assert_eq!(view.settings_problem, None);
     assert_eq!(paths(&view.rows), ["a"]);
+}
+
+/// Another drive can get the letter of the one that was on screen.
+#[test]
+fn overwriting_is_only_for_the_folders_that_were_shown() {
+    let env = Env::new();
+    let CompareView { sides, .. } = env.view(Mode::Mirror);
+    let shown = Sides {
+        left: sides.left.place,
+        right: sides.right.place,
+    };
+    let other = Sides {
+        right: "vol:00000001/r".to_string(),
+        ..shown.clone()
+    };
+    let compare = |places: &Sides<String>, keep_old: bool| {
+        let options = TransferOptions {
+            keep_old,
+            check_copies: false,
+        };
+        let (left, right) = (s(&env.left), s(&env.right));
+        env.core
+            .compare_shown(left, right, Some(places), Mode::Update, options, &|_| {})
+            .unwrap()
+    };
+    let out = compare(&other, false);
+    assert_eq!(out, CompareOutcome::OtherDrive { side: Side::Right });
+    let recent = env.recent();
+    assert_eq!(recent[0].mode, Mode::Mirror, "nothing was remembered");
+    assert_eq!(recent[0].right.place, shown.right);
+    for (places, keep_old) in [(&other, true), (&shown, false)] {
+        let out = compare(places, keep_old);
+        assert!(matches!(out, CompareOutcome::Compared { .. }), "{out:?}");
+    }
 }

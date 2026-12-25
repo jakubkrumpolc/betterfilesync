@@ -91,6 +91,7 @@ pub fn inspect_folder(platform: &dyn Platform, path: &str, timeout: Duration) ->
         Err(e) => unreachable(reason_of(&e)),
         Ok(folder) => FolderStatus::Ready {
             path: path.to_string(),
+            place: folder.location.id(),
             device: device_view(&folder.device),
             space: platform.space(&owned).ok().map(|s| SpaceView {
                 free: s.free,

@@ -34,7 +34,10 @@ export function runCompare(
 
   const start = () =>
     wanted.get(api) === run
-      ? api.startCompare(sides.left.path, sides.right.path, mode, options)
+      ? api.startCompare(sides.left.path, sides.right.path, mode, options, {
+          left: sides.left.place,
+          right: sides.right.place,
+        })
       : Promise.resolve({ type: "cancelled" as const });
   const earlier = unanswered.get(api) ?? 0;
   unanswered.set(api, earlier + 1);

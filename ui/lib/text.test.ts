@@ -10,7 +10,7 @@ import type { ReportView } from "../bindings/ReportView";
 import type { RunStateView } from "../bindings/RunStateView";
 import type { ReviewView } from "../bindings/ReviewView";
 import type { WarningView } from "../bindings/WarningView";
-import { fixtureCompare, fixtureHistory } from "../demo/fixtures";
+import { fixtureCompare, fixtureHistory, fixtureReport } from "../demo/fixtures";
 import type { PanelState } from "../state";
 import {
   actionLabel,
@@ -19,6 +19,7 @@ import {
   doneLine,
   ejectProblem,
   goneText,
+  keptAnywayText,
   historySummary,
   logText,
   infoLines,
@@ -577,6 +578,7 @@ const report = (
   hasLog: true,
   restoreSides: [],
   checked: 0,
+  keptAnyway: 0,
   externalSides: [],
   stateError: null,
 });
@@ -846,4 +848,12 @@ describe("without old versions", () => {
       expect(warningText(w, names, "mirror").rest).toMatch(/You can restore/);
     }
   });
+});
+
+test("old files that were kept after all are not said to be gone", () => {
+  const counts = { ...fixtureReport.counts, copied: 0, replaced: 2, removed: 3 };
+  const line = doneLine({ ...fixtureReport, counts, keptAnyway: 1 }, NAMES, { keepOld: false });
+  expect(line).toBe("Done. 2 files replaced, 3 removed.");
+  expect(keptAnywayText(0)).toBeNull();
+  expect(keptAnywayText(1)).toMatch(/^1 old file was kept in the restore folder, to be safe: it changed/);
 });

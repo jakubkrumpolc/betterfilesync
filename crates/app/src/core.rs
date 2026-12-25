@@ -22,7 +22,7 @@ use filesync_engine::fs::{Fs, RealFs};
 use filesync_engine::tree::{TreeQuery, query_tree};
 use filesync_engine::{
     CompareError, CompareRequest, Compared, ConflictKind, Engine, Key, Mode, Note, Platform,
-    RelPath, Resolution, ScanProgress, Selection, platform,
+    RelPath, Resolution, ScanProgress, Selection, Side, platform,
 };
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -136,16 +136,31 @@ impl AppCore {
         lock(&self.session).as_ref().is_some_and(|s| s.syncing)
     }
 
+    /// As [`AppCore::compare_shown`], for folders not looked at before.
+    pub fn compare(
+        &self,
+        left: &str,
+        right: &str,
+        mode: Mode,
+        options: TransferOptions,
+        progress: &(dyn Fn(ScanProgress) + Sync),
+    ) -> Result<CompareOutcome, AppError> {
+        self.compare_shown(left, right, None, mode, options, progress)
+    }
+
     /// Compares the two folders, leaving out the Settings names. A finished
     /// compare becomes the session: free space is read once here (ruling
     /// A3), the pair goes to the front of Recent, and the folders left out
     /// last time are left out again. A failed or cancelled compare keeps the
     /// previous session. A compare that a newer one has replaced counts as
-    /// cancelled, even if it finished its scan.
-    pub fn compare(
+    /// cancelled, even if it finished its scan. `shown` says which places the
+    /// user saw behind the paths. Not keeping old versions was chosen for
+    /// those, so with others there the compare counts for nothing.
+    pub fn compare_shown(
         &self,
         left: &str,
         right: &str,
+        shown: Option<&Sides<String>>,
         mode: Mode,
         options: TransferOptions,
         progress: &(dyn Fn(ScanProgress) + Sync),
@@ -180,6 +195,16 @@ impl AppCore {
             }
             Err(CompareError::Cancelled) => return Ok(CompareOutcome::Cancelled),
         };
+        if let Some(shown) = shown.filter(|_| !options.keep_old) {
+            let other = |side: Side, shown: &String| {
+                (compared.sides.get(side).location.id() != *shown).then_some(side)
+            };
+            if let Some(side) =
+                other(Side::Left, &shown.left).or_else(|| other(Side::Right, &shown.right))
+            {
+                return Ok(CompareOutcome::OtherDrive { side });
+            }
+        }
         let free = self.engine.room(&compared);
         let mut slot = lock(&self.session);
         // The engine looks at the flag only while it waits and scans, and a

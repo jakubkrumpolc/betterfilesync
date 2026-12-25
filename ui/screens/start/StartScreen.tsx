@@ -68,8 +68,8 @@ export default function StartScreen(p: { state: AppState; dispatch: Dispatch<Act
   const compare = () => {
     if (left.status.type !== "ready" || right.status.type !== "ready") return;
     const sides = {
-      left: { path: left.status.path, device: left.status.device },
-      right: { path: right.status.path, device: right.status.device },
+      left: { path: left.status.path, place: left.status.place, device: left.status.device },
+      right: { path: right.status.path, place: right.status.place, device: right.status.device },
     };
     runCompare(api, dispatch, sides, state.mode, options);
   };

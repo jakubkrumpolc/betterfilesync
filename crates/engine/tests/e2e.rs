@@ -1,6 +1,7 @@
 mod support;
 
 use chrono::TimeDelta;
+use filesync_engine::fs::tmp_name;
 use filesync_engine::plan::{PlanOptions, build_plan};
 use filesync_engine::platform::{
     self, AwakeGuard, Device, EjectError, FolderRef, Location, Platform, Space,
@@ -364,6 +365,41 @@ fn overwriting_needs_less_room() {
         let space = |g: &Guard| matches!(g, Guard::NotEnoughSpace { .. });
         assert_eq!(!guards.iter().any(space), fits, "{guards:?}");
     }
+}
+
+/// Large files start first, so what small ones free can't be counted on for
+/// them, whatever their names.
+#[test]
+fn overwriting_a_large_file_does_not_wait_for_what_small_ones_free() {
+    const BIG: usize = 3 << 20;
+    for (free, fits) in [(BIG as u64 - 1, false), (2 * BIG as u64, true)] {
+        let inner = platform::current();
+        let env = Env::with_platform(Arc::new(SpacePlatform { inner, free })).overwriting();
+        write_file(env.left(), "z-new", &vec![1; BIG], T0);
+        for i in 0..40 {
+            write_file(env.left(), &format!("a-{i}"), &[1; 10], T0 + 100);
+            write_file(env.right(), &format!("a-{i}"), &[1; 100_000], T0);
+        }
+        let c = env.compare(Mode::Mirror);
+        let (_, guards) = env.engine.check(&c, &Selection::default());
+        assert_eq!(guards.is_empty(), fits, "{free}: {guards:?}");
+    }
+}
+
+/// What a broken-off run left behind is deleted before the next one starts,
+/// so it must not block that one.
+#[test]
+fn leftovers_of_a_crash_count_as_room() {
+    let env = Env::with_platform(Arc::new(SpacePlatform {
+        inner: platform::current(),
+        free: 1,
+    }));
+    write_file(env.left(), "sub/big", b"12345", T0);
+    let left_behind = format!("sub/{}", tmp_name());
+    write_file(env.right(), &left_behind, b"1234", T0);
+    env.sync(&env.compare(Mode::Mirror), &Selection::default());
+    assert_eq!(read(env.right(), "sub/big"), b"12345");
+    assert!(!env.right().join(&left_behind).exists());
 }
 
 /// Only folders that will be empty are offered for removal, and all of them.

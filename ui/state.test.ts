@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { fixtureCompare, fixtureLeftStatus, fixtureRecent, fixtureRightStatus } from "./demo/fixtures";
+import type { FolderStatus } from "./bindings/FolderStatus";
+import { fixtureCompare, fixtureLeftStatus, fixtureRecent, fixtureRightStatus, samsung } from "./demo/fixtures";
 import { type AppState, type PanelState, initialState, reducer, sideNames } from "./state";
 
 test("goTo switches the view", () => {
@@ -242,5 +243,65 @@ describe("old versions", () => {
   test("the saved check doesn't undo a choice", () => {
     const s = reducer(overwriting(null, null), { type: "settingsLoaded", checkCopies: false });
     expect(s.options).toEqual({ keepOld: false, checkCopies: true });
+  });
+
+  const ready = (path: string, place: string): FolderStatus => ({
+    type: "ready",
+    path,
+    place,
+    device: samsung,
+    space: null,
+  });
+  const check = (s: AppState, place: string) =>
+    reducer(s, { type: "folderChecked", path: "F:\\a", status: ready("F:\\a", place) });
+
+  test("are kept again when another drive has got the letter", () => {
+    const first = check(overwriting("E:\\a", "F:\\a"), "disk 1");
+    expect(first.options.keepOld).toBe(false);
+    // Looked at again after a transfer: still the same one.
+    const same = check(reducer(first, { type: "newTransfer" }), "disk 1");
+    expect(same.options.keepOld).toBe(false);
+    expect(same.banner).toBeNull();
+    const other = check(reducer(same, { type: "newTransfer" }), "disk 2");
+    expect(other.options.keepOld).toBe(true);
+    expect(other.banner).toBe(
+      "The To folder is on a different drive now. Old versions will be kept unless you choose Overwrite again.",
+    );
+    // Chosen again, it holds for the new one.
+    const again = reducer(other, { type: "setOptions", options: { keepOld: false } });
+    expect(check(again, "disk 2").options.keepOld).toBe(false);
+    // Picked again under the same path.
+    const picked = { ...panel("F:\\a"), status: ready("F:\\a", "disk 3") };
+    const s = reducer(again, { type: "setPanel", side: "right", panel: picked });
+    expect(s.options.keepOld).toBe(true);
+  });
+
+  test("Compare again doesn't start on another drive", () => {
+    const [pair] = fixtureRecent;
+    const path = "F:\\a";
+    const entry = {
+      ...pair,
+      right: { ...pair.right, path, place: "disk 1" },
+      options: { keepOld: false, checkCopies: false },
+    };
+    const s = reducer(initialState, { type: "openRecent", entry, compare: true });
+    expect(check(s, "disk 1").compareWhenReady).toBe(true);
+    const other = check(s, "disk 2");
+    expect(other.compareWhenReady).toBe(false);
+    expect(other.options.keepOld).toBe(true);
+  });
+
+  test("a drive swapped just before the compare is found by the compare", () => {
+    const sides = fixtureCompare.sides;
+    const s = reducer(overwriting("E:\\a", "F:\\a"), { type: "compareStarted", run: 7, sides });
+    const back = reducer(s, {
+      type: "compared",
+      run: 7,
+      outcome: { type: "otherDrive", side: "right" },
+    });
+    expect(back.view).toEqual({ name: "start" });
+    expect(back.options.keepOld).toBe(true);
+    expect(back.panels.right.status).toEqual({ type: "checking" });
+    expect(back.banner).toMatch(/^The To folder is on a different drive now\./);
   });
 });
