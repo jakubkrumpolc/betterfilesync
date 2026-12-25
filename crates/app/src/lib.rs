@@ -44,11 +44,18 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         Some(dir) => dir,
         None => app.path().app_local_data_dir()?,
     };
+    let mut left_behind = None;
     // A data folder someone chose is theirs alone.
     if std::env::var_os("FILESYNC_DATA_DIR").is_none() {
         let old = dir.with_file_name(takeover::OLD_NAME);
+        if takeover::is_due(&old, &dir) && !takeover::old_app_is_closed() {
+            std::process::exit(0);
+        }
         for (path, e) in takeover::bring_over(&old, &dir) {
             eprintln!("FastFileSync: can't bring over {}: {e}", path.display());
+            if path.ends_with(takeover::SETTINGS) {
+                left_behind = Some((path, e));
+            }
         }
     }
     // Without the folder, Recent, settings and logs aren't saved, but
@@ -61,6 +68,9 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     }
     app.manage(update::Updates::new(&dir));
     let core = Arc::new(AppCore::for_os(dir));
+    if let Some((old, e)) = left_behind {
+        core::lock(&core.settings).left_behind(old, &e);
+    }
     let theme = core::lock(&core.settings).choices().theme;
     // Reading many logs takes a moment, so it doesn't wait for History.
     let first = Arc::clone(&core);

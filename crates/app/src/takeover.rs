@@ -1,6 +1,7 @@
 //! Brings over what the app kept while it was still called FileSync: its
 //! folder pairs, logs, History, Recent and settings.
 
+use crate::settings::{READ_TRIES, READ_WAIT};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -8,17 +9,24 @@ use std::path::{Path, PathBuf};
 pub const OLD_NAME: &str = "FileSync";
 const FOLDERS: [&str; 2] = ["pairs", "logs"];
 /// Only the app writes these; the command-line tool leaves them alone.
-const FILES: [&str; 3] = ["history.json", "recent.json", "settings.json"];
+const FILES: [&str; 3] = ["history.json", "recent.json", SETTINGS];
+pub const SETTINGS: &str = "settings.json";
+/// Written once everything has been copied.
+const DONE: &str = "taken-over";
 
-/// Copies the data in `old` to `new`, unless the app has been used there
-/// already. Nothing in `old` changes and nothing in `new` is replaced.
+/// Whether `old` has data that `new` still lacks.
+pub fn is_due(old: &Path, new: &Path) -> bool {
+    old.is_dir() && !new.join(DONE).exists()
+}
+
+/// Copies the data in `old` to `new`, once. Nothing in `old` changes and
+/// nothing in `new` is replaced.
 ///
-/// The three files get their names last, so a start that breaks off is made
-/// up for by the next one. What can't be copied is returned and left behind:
-/// a pair that is missing counts as never synced, which removes nothing.
+/// What can't be copied is returned, and the next start tries again. Until
+/// then a missing pair counts as never synced, which removes nothing.
 pub fn bring_over(old: &Path, new: &Path) -> Vec<(PathBuf, io::Error)> {
     let mut failed = Vec::new();
-    if !old.is_dir() || FILES.iter().any(|f| new.join(f).exists()) {
+    if !is_due(old, new) {
         return failed;
     }
     for folder in FOLDERS {
@@ -31,56 +39,99 @@ pub fn bring_over(old: &Path, new: &Path) -> Vec<(PathBuf, io::Error)> {
                 continue;
             }
             let to = new.join(folder).join(entry.file_name());
-            if to.exists() {
-                continue;
-            }
-            if let Err(e) = copy_whole(&entry.path(), &to) {
+            if let Err(e) = bring_file(&entry.path(), &to) {
                 failed.push((entry.path(), e));
             }
         }
     }
-    let mut ready = Vec::new();
     for file in FILES {
-        let (from, to) = (old.join(file), new.join(file));
-        if !from.is_file() {
-            continue;
-        }
-        match copy_aside(&from, &to) {
-            Ok(tmp) => ready.push((from, tmp, to)),
-            Err(e) => failed.push((from, e)),
+        let from = old.join(file);
+        if let Err(e) = bring_file(&from, &new.join(file)) {
+            failed.push((from, e));
         }
     }
-    for (from, tmp, to) in ready {
-        if let Err(e) = std::fs::rename(&tmp, &to) {
-            let _ = std::fs::remove_file(&tmp);
-            failed.push((from, e));
+    if failed.is_empty() {
+        let done = new.join(DONE);
+        if let Err(e) = std::fs::create_dir_all(new).and_then(|()| std::fs::write(&done, "")) {
+            failed.push((done, e));
         }
     }
     failed
 }
 
-/// Never leaves a part of a file under its real name.
-fn copy_whole(from: &Path, to: &Path) -> io::Result<()> {
-    let tmp = copy_aside(from, to)?;
-    std::fs::rename(&tmp, to).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+/// Copies one file, unless `to` is there already or `from` isn't. Never
+/// leaves a part of it under its real name. Tries again for a while: a virus
+/// scanner or a backup may hold the file for a moment.
+pub fn bring_file(from: &Path, to: &Path) -> io::Result<()> {
+    let mut tries = 1;
+    loop {
+        if to.exists() {
+            return Ok(());
+        }
+        match copy_whole(from, to) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !from.exists() => return Ok(()),
+            Err(_) if tries < READ_TRIES => {
+                tries += 1;
+                std::thread::sleep(READ_WAIT);
+            }
+            result => return result,
+        }
+    }
 }
 
-/// Copies `from` to `<to>.tmp`, and returns that path.
-fn copy_aside(from: &Path, to: &Path) -> io::Result<PathBuf> {
+fn copy_whole(from: &Path, to: &Path) -> io::Result<()> {
     if let Some(dir) = to.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let mut tmp = to.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
-    match std::fs::copy(from, &tmp) {
-        Ok(_) => Ok(tmp),
-        Err(e) => {
+    std::fs::copy(from, &tmp)
+        .and_then(|_| std::fs::rename(&tmp, to))
+        .inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
-            Err(e)
+        })
+}
+
+/// What it copies while the old app still syncs would soon be out of date, so
+/// this asks to close that first. `false` when the user would rather not.
+#[cfg(windows)]
+pub fn old_app_is_closed() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IDRETRY, MB_ICONINFORMATION, MB_RETRYCANCEL, MB_SETFOREGROUND, MessageBoxW,
+    };
+    use windows::core::w;
+    while is_open(OLD_MUTEX) {
+        let text = w!(
+            "FileSync is still open. Close it, then choose Retry.\n\nFastFileSync then brings over your settings, Recent list and History."
+        );
+        let style = MB_RETRYCANCEL | MB_ICONINFORMATION | MB_SETFOREGROUND;
+        // SAFETY: both texts are constants that end in a zero.
+        if unsafe { MessageBoxW(None, text, w!("FastFileSync"), style) } != IDRETRY {
+            return false;
         }
+    }
+    true
+}
+
+#[cfg(not(windows))]
+pub fn old_app_is_closed() -> bool {
+    true
+}
+
+/// What the old app holds while it is open, so that it only opens once.
+#[cfg(windows)]
+const OLD_MUTEX: windows::core::PCWSTR = windows::core::w!("com.filesync.desktop-sim");
+
+#[cfg(windows)]
+fn is_open(mutex: windows::core::PCWSTR) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    // SAFETY: the name ends in a zero, and the handle is closed once.
+    unsafe {
+        OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, mutex)
+            .map(|handle| CloseHandle(handle))
+            .is_ok()
     }
 }
 
@@ -137,7 +188,8 @@ mod tests {
                 "logs",
                 "pairs",
                 "recent.json",
-                "settings.json"
+                "settings.json",
+                "taken-over"
             ]
         );
         assert_eq!(read(new.path(), "pairs/ab.json"), "pair");
@@ -149,10 +201,21 @@ mod tests {
     #[test]
     fn it_happens_once() {
         let (old, new) = (old_data(), tempfile::tempdir().unwrap());
+        assert!(bring_over(old.path(), new.path()).is_empty());
+        fs::remove_file(new.path().join("recent.json")).unwrap();
+        write(old.path(), "pairs/later.json", "pair");
+        assert!(bring_over(old.path(), new.path()).is_empty());
+        assert!(!new.path().join("recent.json").exists());
+        assert_eq!(names(&new.path().join("pairs")), ["ab.json"]);
+    }
+
+    #[test]
+    fn what_is_newer_is_never_replaced() {
+        let (old, new) = (old_data(), tempfile::tempdir().unwrap());
         write(new.path(), "settings.json", "newer");
         assert!(bring_over(old.path(), new.path()).is_empty());
-        assert_eq!(names(new.path()), ["settings.json"]);
         assert_eq!(read(new.path(), "settings.json"), "newer");
+        assert_eq!(read(new.path(), "recent.json"), "recent");
     }
 
     /// The command-line tool may have synced here first.
@@ -184,11 +247,25 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn a_locked_file_is_reported_and_the_rest_comes_along() {
+    fn an_open_app_is_seen() {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::CreateMutexW;
+        use windows::core::w;
+        let name = w!("com.fastfilesync.takeover-test-sim");
+        assert!(!is_open(name));
+        let held = unsafe { CreateMutexW(None, true, name) }.unwrap();
+        assert!(is_open(name));
+        unsafe { CloseHandle(held) }.unwrap();
+        assert!(!is_open(name));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_locked_file_is_reported_and_comes_along_the_next_time() {
         use std::os::windows::fs::OpenOptionsExt;
         let (old, new) = (old_data(), tempfile::tempdir().unwrap());
         let locked = old.path().join("recent.json");
-        let _open = fs::OpenOptions::new()
+        let open = fs::OpenOptions::new()
             .read(true)
             .share_mode(0)
             .open(&locked)
@@ -199,5 +276,9 @@ mod tests {
             names(new.path()),
             ["history.json", "logs", "pairs", "settings.json"]
         );
+        drop(open);
+        assert!(bring_over(old.path(), new.path()).is_empty());
+        assert_eq!(read(new.path(), "recent.json"), "recent");
+        assert!(!is_due(old.path(), new.path()));
     }
 }

@@ -1,6 +1,7 @@
 //! The "always leave out" names the user added, the theme and how to compare
 //! and copy, saved as `settings.json`.
 
+use crate::takeover;
 use crate::views::{SettingsError, SettingsProblem, SettingsView, ThemeChoice};
 use filesync_engine::excludes::DEFAULT_EXCLUDES;
 use serde::de::DeserializeOwned;
@@ -27,8 +28,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// How often a file is read before giving up on it, and the wait between
 /// tries: a virus scanner or a backup may hold it for a moment. Short, as the
 /// window opens after this.
-const READ_TRIES: u32 = 4;
-const READ_WAIT: Duration = Duration::from_millis(50);
+pub(crate) const READ_TRIES: u32 = 4;
+pub(crate) const READ_WAIT: Duration = Duration::from_millis(50);
 
 /// What [`load`] found.
 pub(crate) struct Loaded<T> {
@@ -166,6 +167,8 @@ pub struct SettingsStore {
     choices: Choices,
     no_save: Option<String>,
     problem: Option<SettingsProblem>,
+    /// FileSync's settings, while they still have to be brought over.
+    left_behind: Option<PathBuf>,
 }
 
 impl SettingsStore {
@@ -187,15 +190,29 @@ impl SettingsStore {
             choices,
             no_save: loaded.no_save,
             problem: loaded.problem,
+            left_behind: None,
         }
     }
 
     /// Reads the file again if it couldn't be read or kept before. Call it
     /// before using the names: whatever held the file may have let go of it.
     pub fn refresh(&mut self) {
+        if let Some(old) = &self.left_behind
+            && takeover::bring_file(old, &self.path).is_err()
+        {
+            return;
+        }
         if self.no_save.is_some() {
             *self = SettingsStore::read(self.path.clone());
         }
+    }
+
+    /// FileSync's settings, at `old`, couldn't be brought over. Without this
+    /// the names the user added would be missing without a word.
+    pub fn left_behind(&mut self, old: PathBuf, why: &io::Error) {
+        self.no_save = Some(format!("FileSync's settings couldn't be read ({why})."));
+        self.problem = Some(SettingsProblem::Unreadable);
+        self.left_behind = Some(old);
     }
 
     /// Why the names are missing, until they are read or saved again.
@@ -446,6 +463,27 @@ mod tests {
         assert_eq!(std::fs::read(&file).unwrap(), before);
         assert!(!dir.path().join("settings.json.bad").exists());
         assert_eq!(SettingsStore::open(dir.path()).names(), ["keep"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn settings_that_were_left_behind_are_missed_until_they_come() {
+        let (old, new) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        SettingsStore::open(old.path()).add("keep").unwrap();
+        let from = old.path().join("settings.json");
+        let held = hold(&from);
+        let mut s = SettingsStore::open(new.path());
+        s.left_behind(from, &io::Error::other("held"));
+        s.refresh();
+        assert_eq!(s.problem(), Some(SettingsProblem::Unreadable));
+        assert!(matches!(s.add("new"), Err(E::CouldNotSave { .. })));
+        drop(held);
+        s.refresh();
+        assert_eq!(s.names(), ["keep"]);
+        assert_eq!(s.problem(), None);
+        s.add("new").unwrap();
+        s.refresh();
+        assert_eq!(s.names(), ["keep", "new"]);
     }
 
     #[cfg(windows)]

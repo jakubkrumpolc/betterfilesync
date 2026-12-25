@@ -16,9 +16,9 @@ Windows 11 is the main target. Windows 10 22H2 is also targeted, with a plain wi
 
 Download the newest `FastFileSync_…_x64-setup.exe` from [Releases](https://github.com/jakubkrumpolc/betterfilesync/releases/latest) and run it. Windows may warn about an unknown publisher, as the installer has no paid certificate.
 
-After that, FastFileSync says when there is a new version and installs it when you click **Update and restart**. It asks GitHub at most once a day, and sends nothing about you or your folders. You can switch this off in Settings. Every update is checked against a signature before it is installed.
+After that, FastFileSync says when there is a new version and installs it when you click **Update and restart**. It asks GitHub when it opens, and sends nothing about you or your folders. You can switch this off in Settings. Every update is checked against a signature before it is installed.
 
-Up to 0.3.0 the app was called FileSync. FastFileSync takes over its settings, Recent list and History when it first opens. Uninstall FileSync after that.
+Up to 0.3.0 the app was called FileSync. FastFileSync takes over its settings, Recent list and History when it first opens, so close FileSync before that and uninstall it after. What FileSync does later doesn't come along.
 
 ## To build it you need
 
@@ -90,6 +90,7 @@ The app and the command-line tool keep their data in `FILESYNC_DATA_DIR` if it i
 | `history.json` | The app's History: the last 500 syncs done with the app |
 | `recent.json` | The app's Recent list |
 | `settings.json` | The app's settings, such as the theme and the "Always leave out" names |
+| `taken-over` | Says that the data of FileSync, the app's old name, has been brought over |
 | `last-update-check` | When the app last found that there was no new version |
 
 Unless you chose another folder, the installed program sits in `%LOCALAPPDATA%\FastFileSync` too. Uninstalling leaves the data above in place. The window's browser component (WebView2) keeps its own cache in `%LOCALAPPDATA%\com.fastfilesync.desktop`.

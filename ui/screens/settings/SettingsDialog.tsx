@@ -178,7 +178,7 @@ export default function SettingsDialog(p: { onClose(): void }) {
           {onOff(
             checkUpdates,
             "Look for updates",
-            "Asks GitHub for a new version when FastFileSync opens, at most once a day. Nothing is installed until you say so.",
+            "Asks GitHub for a new version when FastFileSync opens. Nothing is installed until you say so.",
           )}
           <h3>Always leave out</h3>
           <p>

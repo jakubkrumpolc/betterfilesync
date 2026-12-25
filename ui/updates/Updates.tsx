@@ -132,6 +132,8 @@ export function UpdatesProvider({ children }: { children: ReactNode }) {
       {children}
       {progress !== null && found !== null && (
         <Dialog
+          // A new one takes the focus, which its old buttons had.
+          key={failure === null ? "updating" : "failed"}
           title={`Updating to ${found.version}`}
           onClose={failure === null ? undefined : close}
         >

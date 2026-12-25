@@ -173,3 +173,19 @@ The design is in `../specs/2026-12-25-v0.3.0-design.md`. What was settled on the
 - A very large past log is held in memory as a whole.
 - A folder's row doesn't say how many files were moved out of it, and a search doesn't find a moved file by its old place.
 - "Safely remove" says "in use" for every refusal of Windows.
+
+## Version 0.4.0
+
+**The new name**
+- The app is FastFileSync. The crates, the command-line tool `filesync`, `FILESYNC_DATA_DIR`, and what is written on drives (`.filesync-restore`, `*.filesync-tmp`) keep their names, so drives used with 0.3.0 go on working.
+- It installs beside FileSync, and copies FileSync's data once. FileSync's folder is only read. If FileSync is still open, it asks to close it first.
+- What can't be copied is tried again at the next start. If that is the settings, the app says so, as names to leave out would be missing.
+
+**Updates**
+- A version that was found is asked for again at each start. Only "nothing new" is remembered, for a day.
+- Tried in a copy of the app with its own key and a local server, with a stand-in for the installer: a good update, a changed file, a signature for another version, an older version, no release, a broken and a stalled download. Only the good one was started.
+- The installer has no paid certificate, so Windows may warn at the first install by hand. An update the app downloads has no internet mark.
+- Losing the key means: every copy has to be installed by hand once more.
+
+**The icon**
+- `scripts/icons.mjs` makes all files from three drawings. macOS 26's light, dark and tinted versions need Apple's own tool, on a Mac.

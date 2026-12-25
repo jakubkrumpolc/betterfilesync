@@ -27,6 +27,7 @@ const run = (command, args, options = {}) =>
 const read = (command, args) =>
   execFileSync(command, args, { cwd: root, encoding: "utf8" }).trim();
 const commit = () => read("git", ["rev-parse", "HEAD"]);
+const clean = () => read("git", ["status", "--porcelain"]) === "";
 
 function stop(why) {
   console.error(why);
@@ -35,11 +36,12 @@ function stop(why) {
 
 const release = RELEASES[0];
 if (release.version !== version) stop(`ui/lib/releases.ts has no entry for ${version}.`);
-if (read("git", ["status", "--porcelain"]) !== "") stop("There are changes that aren't committed.");
+if (!clean()) stop("There are changes that aren't committed.");
 
 function build() {
   const key = join(homedir(), ".tauri", "fastfilesync.key");
   if (!existsSync(key)) stop(`The signing key is missing: ${key}`);
+  const from = commit();
   const cli = join(root, "node_modules/@tauri-apps/cli/tauri.js");
   run(process.execPath, [cli, "build"], {
     env: {
@@ -48,7 +50,11 @@ function build() {
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: "",
     },
   });
+  if (commit() !== from || !clean()) stop("The code changed during the build. Build it again.");
   const built = join(root, "target/release/bundle/nsis", installer);
+  const signature = readFileSync(`${built}.sig`, "utf8").trim();
+  const signed = Buffer.from(signature, "base64").toString().split(/\s+/);
+  if (!signed.includes(`version:${version}`)) stop(`The signature isn't for ${version}.`);
   mkdirSync(out, { recursive: true });
   copyFileSync(built, join(out, installer));
   const latest = {
@@ -58,12 +64,12 @@ function build() {
     platforms: {
       "windows-x86_64": {
         url: `https://github.com/${repo}/releases/download/${tag}/${installer}`,
-        signature: readFileSync(`${built}.sig`, "utf8"),
+        signature,
       },
     },
   };
   writeFileSync(manifest, `${JSON.stringify(latest, null, 2)}\n`);
-  writeFileSync(join(out, "commit"), commit());
+  writeFileSync(join(out, "commit"), from);
   const sha = createHash("sha256").update(readFileSync(built)).digest("hex");
   console.log(`\n${join(out, installer)}\nSHA-256 ${sha}\nNothing is published yet.`);
 }
@@ -81,10 +87,9 @@ function publish() {
   const fixed = release.fixed.length > 0 ? `\n\n**Fixed**\n\n${list(release.fixed)}` : "";
   const files = [join(out, installer), manifest];
   const notes = `${list(release.added)}${fixed}`;
-  // A draft first, so nobody gets a release that is still without its files.
+  // gh uploads to a draft first, and refuses a version that is already out.
   run("gh", ["release", "create", tag, ...files, "--repo", repo, "--target", commit(),
-    "--title", `${productName} ${version}`, "--notes", notes, "--draft"]);
-  run("gh", ["release", "edit", tag, "--repo", repo, "--draft=false", "--latest"]);
+    "--title", `${productName} ${version}`, "--notes", notes, "--latest"]);
 }
 
 if (process.argv.includes("--publish")) publish();

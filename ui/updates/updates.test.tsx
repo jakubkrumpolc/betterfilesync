@@ -68,6 +68,8 @@ test("a failed update says why, and can be tried again or left", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't download the update.");
   await user.click(button("Try again"));
   await waitFor(() => expect(api.updateInstall).toHaveBeenCalledTimes(2));
+  // The clicked button is gone, but the focus stays in the dialog.
+  expect(screen.getByRole("dialog")).toContainElement(document.activeElement as HTMLElement);
   await user.click(await screen.findByRole("button", { name: "Not now" }));
   expect(screen.queryByRole("dialog")).toBeNull();
   // A late event doesn't bring it back.
