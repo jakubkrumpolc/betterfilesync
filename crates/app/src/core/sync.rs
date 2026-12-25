@@ -62,7 +62,7 @@ impl AppCore {
         let (compared, selection) = {
             let mut slot = lock(&self.session);
             let session = slot.as_mut().ok_or(AppError::NoSession)?;
-            if session.syncing {
+            if session.syncing || self.updating.load(Ordering::Relaxed) {
                 return Err(AppError::Busy);
             }
             session.syncing = true;

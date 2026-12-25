@@ -766,9 +766,63 @@ pub struct SettingsView {
     pub check_copies: bool,
     // Recognise moved and renamed files.
     pub find_moves: bool,
+    // Look for a new version when the app opens.
+    pub check_updates: bool,
 }
 
-// Whether FileSync is light or dark. Auto follows the system.
+// A version newer than this one, and what's new in it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct UpdateView {
+    pub version: String,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum UpdateCheck {
+    Available { update: UpdateView },
+    UpToDate,
+    // Switched off in Settings, or checked not long ago.
+    NotNow,
+    Failed { detail: String },
+}
+
+// `total` is null when the server doesn't say.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct UpdateProgress {
+    #[ts(type = "number")]
+    pub done: u64,
+    #[ts(type = "number | null")]
+    pub total: Option<u64>,
+}
+
+// Why an update wasn't installed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum UpdateFailure {
+    // A sync is running.
+    Busy,
+    Download { detail: String },
+    // Not signed with this app's key, or signed for another version.
+    NotTrusted { detail: String },
+    Install { detail: String },
+}
+
+// Whether FastFileSync is light or dark. Auto follows the system.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]

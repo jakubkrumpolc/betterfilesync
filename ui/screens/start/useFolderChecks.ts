@@ -71,7 +71,7 @@ export function useFolderChecks(state: AppState, dispatch: Dispatch<Action>) {
           if (found && found !== path) dispatch({ type: "locatePanel", side, path: found });
         }
       },
-      (error) => console.error("FileSync: could not read Recent", error),
+      (error) => console.error("FastFileSync: could not read Recent", error),
     );
   }, [api, dispatch]);
 

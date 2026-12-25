@@ -11,6 +11,7 @@ import SettingsDialog from "./screens/settings/SettingsDialog";
 import StartScreen from "./screens/start/StartScreen";
 import TransferScreen from "./screens/sync/TransferScreen";
 import { type AppState, initialState, reducer } from "./state";
+import { UpdatesProvider } from "./updates/Updates";
 
 type Props = {
   api?: Api;
@@ -31,7 +32,7 @@ export default function App({ api = realApi, initial = initialState, theme }: Pr
     const frame = requestAnimationFrame(() => {
       if (shown.current) return;
       shown.current = true;
-      api.showWindow().catch((error) => console.error("FileSync: could not show the window", error));
+      api.showWindow().catch((error) => console.error("FastFileSync: could not show the window", error));
     });
     return () => {
       cancelAnimationFrame(frame);
@@ -82,7 +83,7 @@ export default function App({ api = realApi, initial = initialState, theme }: Pr
     if (!closing || closed.current) return;
     closed.current = true;
     api.closeWindow().catch((error) => {
-      console.error("FileSync: could not close the window", error);
+      console.error("FastFileSync: could not close the window", error);
       closed.current = false;
       dispatch({ type: "closeFailed" });
     });
@@ -122,10 +123,14 @@ export default function App({ api = realApi, initial = initialState, theme }: Pr
 
   return (
     <ApiContext.Provider value={api}>
-      <main data-view={state.view.name}>
-        {screen()}
-      </main>
-      {state.settingsOpen && <SettingsDialog onClose={() => dispatch({ type: "closeSettings" })} />}
+      <UpdatesProvider>
+        <main data-view={state.view.name}>
+          {screen()}
+        </main>
+        {state.settingsOpen && (
+          <SettingsDialog onClose={() => dispatch({ type: "closeSettings" })} />
+        )}
+      </UpdatesProvider>
     </ApiContext.Provider>
   );
 }

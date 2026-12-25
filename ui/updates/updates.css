@@ -1,0 +1,64 @@
+/* The notice on the start screen */
+.update {
+  margin-bottom: 16px;
+  padding: 10px 12px 10px 16px;
+  background: var(--accent-tint);
+  border: 1px solid var(--card-border);
+  border-radius: var(--r-card);
+}
+.update-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+.update-row p {
+  margin: 0;
+  font-weight: 600;
+}
+.update-actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+.update ul {
+  display: grid;
+  gap: 4px;
+  max-height: 160px;
+  margin: 8px 0 4px;
+  padding-left: 18px;
+  overflow: auto;
+  color: var(--text-2);
+}
+
+/* While it downloads */
+.updating p {
+  margin: 12px 0 0;
+  color: var(--text-2);
+}
+.updating p[role="alert"] {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.updating-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+/* In Settings */
+.settings-version > div {
+  display: flex;
+  gap: 16px;
+  margin-left: auto;
+}
+.settings .settings-update {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 16px;
+}

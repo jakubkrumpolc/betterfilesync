@@ -55,7 +55,7 @@ export default function FolderChooser(p: {
           setListFailed(false);
         },
         (error) => {
-          console.error("FileSync: could not list the drives", error);
+          console.error("FastFileSync: could not list the drives", error);
           if (live && request === asked) setListFailed(true);
         },
       );
@@ -93,7 +93,7 @@ export default function FolderChooser(p: {
           if (open.current && path !== null) choose(path);
         },
         (error) => {
-          console.error("FileSync: could not open the folder picker", error);
+          console.error("FastFileSync: could not open the folder picker", error);
           if (open.current) setPickFailed(true);
         },
       )

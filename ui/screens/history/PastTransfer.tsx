@@ -51,7 +51,7 @@ export default function PastTransfer(p: {
   const open = (sent: () => Promise<void>, failure: string) => {
     setError(null);
     sent().catch((reason) => {
-      console.error(`FileSync: ${failure}`, reason);
+      console.error(`FastFileSync: ${failure}`, reason);
       setError(failure);
     });
   };

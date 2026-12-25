@@ -1,18 +1,26 @@
-# FileSync
+# <img src="crates/app/icons/128x128@2x.png" width="36" alt=""> FastFileSync
 
-FileSync is a Windows desktop app that compares two folders and syncs them: a folder on this PC, an external drive or a network share such as a NAS. You see what will happen first, and nothing is copied until you press Sync.
+FastFileSync is a Windows desktop app that compares two folders and syncs them: a folder on this PC, an external drive or a network share such as a NAS. You see what will happen first, and nothing is copied until you press Sync.
 
 It has three modes:
 
 - **Mirror**: the right side becomes an exact copy of the left.
 - **Update**: new and newer files are copied to the right. No files are removed. This is the app's default.
-- **Two-way**: changes on either side are copied to the other, and what was deleted on one side is removed from the other. A file that changed on both sides is a conflict: FileSync leaves it alone until you choose what to keep.
+- **Two-way**: changes on either side are copied to the other, and what was deleted on one side is removed from the other. A file that changed on both sides is a conflict: FastFileSync leaves it alone until you choose what to keep.
 
 Files that were moved or renamed on the left since the last sync are moved on the right instead of being copied again; in Two-way this works in both directions. You can turn this off in Settings, and you can have every copy read back and checked.
 
 Windows 11 is the main target. Windows 10 22H2 is also targeted, with a plain window background.
 
-## Requirements
+## Install it
+
+Download the newest `FastFileSync_…_x64-setup.exe` from [Releases](https://github.com/jakubkrumpolc/betterfilesync/releases/latest) and run it. Windows may warn about an unknown publisher, as the installer has no paid certificate.
+
+After that, FastFileSync says when there is a new version and installs it when you click **Update and restart**. It asks GitHub at most once a day, and sends nothing about you or your folders. You can switch this off in Settings. Every update is checked against a signature before it is installed.
+
+Up to 0.3.0 the app was called FileSync. FastFileSync takes over its settings, Recent list and History when it first opens. Uninstall FileSync after that.
+
+## To build it you need
 
 - Windows.
 - [Rust](https://rustup.rs) stable with the MSVC toolchain (developed with 1.100).
@@ -46,7 +54,18 @@ If Cargo reports a missing `dist` folder, run `npm run build` once.
 npm run tauri build
 ```
 
-The installer lands in `target\release\bundle\nsis\FileSync_0.3.0_x64-setup.exe`. It installs for the current user only, by default into `%LOCALAPPDATA%\FileSync`, and isn't signed. The first build downloads NSIS, the installer builder.
+The installer lands in `target\release\bundle\nsis`. It installs for the current user only, by default into `%LOCALAPPDATA%\FastFileSync`. The first build downloads NSIS, the installer builder. At the end it says that a signing key is missing: only a release needs one.
+
+## Make a release
+
+1. Raise the version in `package.json`, `crates\app\tauri.conf.json` and the three `Cargo.toml` files, and add what's new to `ui\lib\releases.ts`.
+2. Merge into `main` and push.
+3. `npm run release` builds the signed installer. Try it.
+4. `npm run release -- --publish` puts it on GitHub. From then on, installed copies offer it.
+
+The signing key is `%USERPROFILE%\.tauri\fastfilesync.key`. Keep a backup of it somewhere safe, and never share it: without it, installed copies can't be updated any more.
+
+`node scripts\icons.mjs` makes the icon files from the drawings in `crates\app\icons`.
 
 ## Command-line tool
 
@@ -62,7 +81,7 @@ Unlike the app, it defaults to `--mode mirror`, which removes files from the rig
 
 ## Where data lives
 
-The app and the command-line tool keep their data in `FILESYNC_DATA_DIR` if it is set, and otherwise in `%LOCALAPPDATA%\FileSync`:
+The app and the command-line tool keep their data in `FILESYNC_DATA_DIR` if it is set, and otherwise in `%LOCALAPPDATA%\FastFileSync`:
 
 | Name | What it holds |
 |---|---|
@@ -71,8 +90,9 @@ The app and the command-line tool keep their data in `FILESYNC_DATA_DIR` if it i
 | `history.json` | The app's History: the last 500 syncs done with the app |
 | `recent.json` | The app's Recent list |
 | `settings.json` | The app's settings, such as the theme and the "Always leave out" names |
+| `last-update-check` | When the app last found that there was no new version |
 
-Unless you chose another folder, the installed program sits in `%LOCALAPPDATA%\FileSync` too. Uninstalling leaves the data above in place. The window's browser component (WebView2) keeps its own cache in `%LOCALAPPDATA%\com.filesync.desktop`.
+Unless you chose another folder, the installed program sits in `%LOCALAPPDATA%\FastFileSync` too. Uninstalling leaves the data above in place. The window's browser component (WebView2) keeps its own cache in `%LOCALAPPDATA%\com.fastfilesync.desktop`.
 
 ## The restore folder
 
@@ -94,7 +114,7 @@ Demo mode shows the real screens with made-up data, without touching any folder.
 npm run dev
 ```
 
-Then open `http://localhost:1420/?demo=<screen>` in a browser, where `<screen>` is `start`, `chooser`, `comparing`, `compare`, `mixed` (the compare with a subfolder left out), `moved` (with moved files), `files`, `syncing`, `done`, `history` or `settings`. Add `&theme=light` or `&theme=dark` to force a theme.
+Then open `http://localhost:1420/?demo=<screen>` in a browser, where `<screen>` is `start`, `chooser`, `comparing`, `compare`, `mixed` (the compare with a subfolder left out), `moved` (with moved files), `files`, `syncing`, `done`, `history` or `settings`. Add `&update` to show that a new version is there. Add `&theme=light` or `&theme=dark` to force a theme.
 
 `scripts\shot.ps1` saves a screenshot of a demo screen, using headless Microsoft Edge, to `shots\<screen>-<theme>.png`:
 

@@ -140,7 +140,7 @@ fn main() -> ExitCode {
 fn data_dir() -> Result<PathBuf, Failure> {
     std::env::var_os("FILESYNC_DATA_DIR")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("FileSync")))
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("FastFileSync")))
         .ok_or_else(|| Failure::error("Can't find a data folder. Set FILESYNC_DATA_DIR."))
 }
 

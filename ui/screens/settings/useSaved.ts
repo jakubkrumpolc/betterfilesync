@@ -29,7 +29,7 @@ export function useSaved<T>(
     setError(null);
     const save = async () => {
       const result = await send(picked).catch((e): SettingsResult => {
-        console.error("FileSync: could not change a setting", e);
+        console.error("FastFileSync: could not change a setting", e);
         return { type: "rejected", error: { type: "couldNotSave", detail: String(e) } };
       });
       if (result.type === "saved") {

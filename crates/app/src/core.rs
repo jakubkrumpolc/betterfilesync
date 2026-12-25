@@ -85,6 +85,19 @@ pub struct AppCore {
     /// The running sync as the interface shows it, or the last one until the
     /// next compare finishes.
     live: Mutex<Arc<LiveRun>>,
+    /// The app is being replaced by a newer version: no sync may start. Set
+    /// and looked at while `session` is held.
+    updating: AtomicBool,
+}
+
+/// No sync starts while this is held; see [`AppCore::hold_syncs`].
+pub struct SyncsHeld<'a>(&'a AppCore);
+
+impl Drop for SyncsHeld<'_> {
+    fn drop(&mut self) {
+        let _session = lock(&self.0.session);
+        self.0.updating.store(false, Ordering::Relaxed);
+    }
 }
 
 impl AppCore {
@@ -98,12 +111,25 @@ impl AppCore {
             compare_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             running: Mutex::new(None),
             live: Mutex::default(),
+            updating: AtomicBool::new(false),
         }
     }
 
     /// This computer's platform and the real file system.
     pub fn for_os(data_dir: PathBuf) -> AppCore {
         AppCore::new(data_dir, platform::current(), Arc::new(RealFs))
+    }
+
+    /// Keeps syncs from starting until the answer is dropped. `None` while
+    /// one runs, or while they are held already.
+    pub fn hold_syncs(&self) -> Option<SyncsHeld<'_>> {
+        let session = lock(&self.session);
+        if session.as_ref().is_some_and(|s| s.syncing) {
+            return None;
+        }
+        let held = self.updating.swap(true, Ordering::Relaxed);
+        // Not `then_some`: a second one made and dropped here would let syncs go.
+        (!held).then(|| SyncsHeld(self))
     }
 
     fn syncing(&self) -> bool {

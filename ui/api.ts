@@ -30,6 +30,9 @@ import type { Sides } from "./bindings/Sides";
 import type { SpeedView } from "./bindings/SpeedView";
 import type { SyncOutcome } from "./bindings/SyncOutcome";
 import type { ThemeChoice } from "./bindings/ThemeChoice";
+import type { UpdateCheck } from "./bindings/UpdateCheck";
+import type { UpdateFailure } from "./bindings/UpdateFailure";
+import type { UpdateProgress } from "./bindings/UpdateProgress";
 import type { WindowLook } from "./bindings/WindowLook";
 
 export type DropEvent =
@@ -96,6 +99,12 @@ export interface Api {
   settingsSetTheme(theme: ThemeChoice): Promise<SettingsResult>;
   settingsSetCheckCopies(on: boolean): Promise<SettingsResult>;
   settingsSetFindMoves(on: boolean): Promise<SettingsResult>;
+  settingsSetCheckUpdates(on: boolean): Promise<SettingsResult>;
+  /** Unless the user `asked`, only when Settings allows it and the last one is a day ago. */
+  updateCheck(asked: boolean): Promise<UpdateCheck>;
+  /** The app closes and opens again before this answers, unless it fails. */
+  updateInstall(): Promise<UpdateFailure | null>;
+  onUpdateProgress(cb: (p: UpdateProgress) => void): Promise<() => void>;
   onCompareProgress(cb: (p: ScanProgressView) => void): Promise<() => void>;
   onSyncProgress(cb: (p: ProgressView) => void): Promise<() => void>;
   onDrivesChanged(cb: () => void): Promise<() => void>;
@@ -105,7 +114,7 @@ export interface Api {
   onCloseRequested(cb: () => boolean): Promise<() => void>;
   /** Opens "Choose a folder"; null when the user cancels. */
   pickFolder(defaultPath: string | null): Promise<string | null>;
-  /** Title "FileSync". Silently skipped without permission. */
+  /** Title "FastFileSync". Silently skipped without permission. */
   notify(body: string): Promise<void>;
   showWindow(): Promise<void>;
   /** Destroys the window, so the close handler does not run again. */
@@ -164,6 +173,10 @@ export const realApi: Api = {
   settingsSetTheme: (theme) => invoke("settings_set_theme", { theme }),
   settingsSetCheckCopies: (on) => invoke("settings_set_check_copies", { on }),
   settingsSetFindMoves: (on) => invoke("settings_set_find_moves", { on }),
+  settingsSetCheckUpdates: (on) => invoke("settings_set_check_updates", { on }),
+  updateCheck: (asked) => invoke("update_check", { asked }),
+  updateInstall: () => invoke("update_install"),
+  onUpdateProgress: (cb) => listen<UpdateProgress>("update-progress", (e) => cb(e.payload)),
   onCompareProgress: (cb) => listen<ScanProgressView>("compare-progress", (e) => cb(e.payload)),
   onSyncProgress: (cb) => listen<ProgressView>("sync-progress", (e) => cb(e.payload)),
   onDrivesChanged: (cb) => listen("drives-changed", () => cb()),
@@ -189,7 +202,7 @@ export const realApi: Api = {
     return typeof picked === "string" ? picked : null;
   },
   notify: async (body) => {
-    if (await isPermissionGranted()) sendNotification({ title: "FileSync", body });
+    if (await isPermissionGranted()) sendNotification({ title: "FastFileSync", body });
   },
   showWindow: () => getCurrentWindow().show(),
   closeWindow: () => getCurrentWindow().destroy(),

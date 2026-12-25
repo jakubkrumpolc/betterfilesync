@@ -12,7 +12,7 @@ export function subscription(pending: Promise<() => void>): () => void {
       if (stopped) un();
       else unlisten = un;
     },
-    (error) => console.error("FileSync: could not subscribe", error),
+    (error) => console.error("FastFileSync: could not subscribe", error),
   );
   return () => {
     stopped = true;

@@ -64,7 +64,7 @@ fn io(detail: String) -> AppError {
 
 /// For a command whose return type can't carry an error.
 fn log_failure(command: &str, detail: &str) {
-    eprintln!("FileSync: {command} failed: {detail}");
+    eprintln!("FastFileSync: {command} failed: {detail}");
 }
 
 #[tauri::command]
@@ -446,7 +446,7 @@ pub async fn settings_get(app: AppHandle) -> SettingsView {
     blocking(core_of(&app), move |core| {
         let mut settings = lock(&core.settings);
         settings.refresh();
-        // The file may have been unreadable when FileSync started.
+        // The file may have been unreadable when FastFileSync started.
         if let Some(window) = window {
             look::set_theme(&window, settings.choices().theme);
         }
@@ -462,6 +462,7 @@ pub async fn settings_get(app: AppHandle) -> SettingsView {
             theme: ThemeChoice::Auto,
             check_copies: false,
             find_moves: true,
+            check_updates: true,
         }
     })
 }
@@ -502,6 +503,14 @@ pub async fn settings_set_check_copies(app: AppHandle, on: bool) -> SettingsResu
 pub async fn settings_set_find_moves(app: AppHandle, on: bool) -> SettingsResult {
     edit_settings(app, "settings_set_find_moves", move |s| {
         s.choose(|c| c.find_moves = on)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn settings_set_check_updates(app: AppHandle, on: bool) -> SettingsResult {
+    edit_settings(app, "settings_set_check_updates", move |s| {
+        s.choose(|c| c.check_updates = on)
     })
     .await
 }

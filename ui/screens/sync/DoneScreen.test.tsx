@@ -67,7 +67,7 @@ test("shows line, problems and buttons", async () => {
   expect(screen.queryByText("docs\\file-6.txt")).not.toBeInTheDocument();
   expect(
     screen.getByText(
-      "FileSync couldn't save what was synced, so the next compare may show some of these changes again.",
+      "FastFileSync couldn't save what was synced, so the next compare may show some of these changes again.",
     ),
   ).toBeInTheDocument();
 

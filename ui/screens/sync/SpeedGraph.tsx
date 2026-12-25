@@ -20,7 +20,7 @@ export function useSpeedHistory(live: boolean): SpeedView | null {
         if (!stopped) setSpeed(fresh);
       } catch (error) {
         // The graph can wait for the next answer; the numbers above go on.
-        console.error("FileSync: could not load the speed", error);
+        console.error("FastFileSync: could not load the speed", error);
       }
       if (live && !stopped) timer = setTimeout(ask, EVERY_MS);
     };

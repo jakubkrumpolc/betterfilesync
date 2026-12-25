@@ -145,6 +145,8 @@ pub struct Choices {
     pub check_copies: bool,
     /// Recognise moved and renamed files.
     pub find_moves: bool,
+    /// Look for a new version of the app when it opens.
+    pub check_updates: bool,
 }
 
 impl Default for Choices {
@@ -153,6 +155,7 @@ impl Default for Choices {
             theme: ThemeChoice::Auto,
             check_copies: false,
             find_moves: true,
+            check_updates: true,
         }
     }
 }
@@ -212,6 +215,7 @@ impl SettingsStore {
             theme: self.choices.theme,
             check_copies: self.choices.check_copies,
             find_moves: self.choices.find_moves,
+            check_updates: self.choices.check_updates,
         }
     }
 
@@ -371,6 +375,7 @@ mod tests {
         assert_eq!(
             s.choices(),
             Choices {
+                check_updates: true,
                 theme: ThemeChoice::Dark,
                 check_copies: true,
                 find_moves: false

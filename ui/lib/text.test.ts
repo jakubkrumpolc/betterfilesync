@@ -94,12 +94,12 @@ test.each<[string, PanelState, { title: string; hint: string | null }]>([
   [
     "no access, local",
     panel({ status: gone({ type: "noAccess" }) }),
-    { title: "FileSync isn't allowed to open this folder.", hint: null },
+    { title: "FastFileSync isn't allowed to open this folder.", hint: null },
   ],
   [
     "no access, UNC",
     panel({ path: "\\\\NAS\\x", status: gone({ type: "noAccess" }, "\\\\NAS\\x") }),
-    { title: "FileSync isn't allowed to open this folder.", hint: UNC_HINT },
+    { title: "FastFileSync isn't allowed to open this folder.", hint: UNC_HINT },
   ],
   [
     "can't reach",
@@ -766,7 +766,7 @@ test("ejectProblem has a sentence for every answer but the good one", () => {
   expect(texts).toEqual([
     "Another program is still using T7. Close what is open on it, then try again.",
     "Windows can't remove T7 safely from here. Try the icon in the taskbar.",
-    "FileSync can't find the folder on T7 any more. It may be unplugged already.",
+    "FastFileSync can't find the folder on T7 any more. It may be unplugged already.",
   ]);
   expect(ejectProblem({ type: "failed", detail: "Error 5" }, "T7")).toBe(
     "Couldn't remove T7: Error 5",

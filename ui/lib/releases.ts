@@ -10,6 +10,15 @@ export type Release = {
 /** Newest first. A test fails while the app's version has no entry here. */
 export const RELEASES: Release[] = [
   {
+    version: "0.4.0",
+    date: "2026-12-25",
+    added: [
+      "FileSync is now called FastFileSync, and has a new icon. Your settings, Recent list and History come along by themselves. You can uninstall FileSync once this version has opened.",
+      "Updates: FastFileSync tells you when there is a new version, and installs it when you say so. You can switch this off in Settings.",
+    ],
+    fixed: [],
+  },
+  {
     version: "0.3.0",
     date: "2026-12-25",
     added: [

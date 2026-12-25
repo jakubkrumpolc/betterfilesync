@@ -121,6 +121,29 @@ fn sync_mirror_copies_and_reports() {
 }
 
 #[test]
+fn no_sync_starts_during_an_update_and_no_update_during_a_sync() {
+    let env = Env::new();
+    write(&env.left, "a.txt", b"a");
+    env.compare(Mode::Mirror);
+    let held = env.core.hold_syncs().unwrap();
+    assert!(env.core.hold_syncs().is_none(), "one update at a time");
+    let refused = env.core.sync(false, Box::new(|_| {})).unwrap_err();
+    assert_eq!(refused, AppError::Busy);
+    assert!(!env.right.join("a.txt").exists());
+    drop(held);
+
+    let core = Arc::clone(&env.core);
+    let seen = Arc::new(Mutex::new(None));
+    let saw = Arc::clone(&seen);
+    let progress = once_at(RunStateView::Connecting, move || {
+        *saw.lock().unwrap() = Some(core.hold_syncs().is_some());
+    });
+    done(env.core.sync(false, progress).unwrap());
+    assert_eq!(*seen.lock().unwrap(), Some(false));
+    assert!(env.core.hold_syncs().is_some());
+}
+
+#[test]
 fn large_removal_needs_confirmation_then_runs() {
     let env = Env::new();
     write(&env.left, "keep.txt", b"k");

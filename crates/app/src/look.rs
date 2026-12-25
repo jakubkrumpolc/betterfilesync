@@ -38,7 +38,7 @@ pub fn set_theme<R: Runtime>(window: &WebviewWindow<R>, theme: ThemeChoice) {
         ThemeChoice::Dark => Some(Theme::Dark),
     };
     if let Err(e) = window.set_theme(theme) {
-        eprintln!("FileSync: can't set the window's theme: {e}");
+        eprintln!("FastFileSync: can't set the window's theme: {e}");
     }
 }
 

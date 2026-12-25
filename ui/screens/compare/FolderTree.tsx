@@ -282,7 +282,7 @@ export default function FolderTree(p: { state: AppState; dispatch: Dispatch<Acti
               }
             },
             (error) => {
-              console.error("FileSync: could not save the setting", error);
+              console.error("FastFileSync: could not save the setting", error);
               dispatch({ type: "setBanner", text: "Couldn't save the setting." });
             },
           )

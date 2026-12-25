@@ -24,7 +24,7 @@ impl AppCore {
         lock(&self.history).take_over_logs(&known);
     }
 
-    /// Adds a run. One that can't be saved is only there until FileSync
+    /// Adds a run. One that can't be saved is only there until FastFileSync
     /// closes; its log is still kept.
     pub(super) fn record(&self, c: &Compared, report: &RunReport, seconds: f64) {
         let side = |side: Side| PastSide::Known(memo(c.sides.get(side)));
@@ -43,7 +43,7 @@ impl AppCore {
             restore: PerSide::new(restore(Side::Left), restore(Side::Right)),
         };
         if let Err(e) = lock(&self.history).add(run) {
-            eprintln!("FileSync: can't save the history: {e}");
+            eprintln!("FastFileSync: can't save the history: {e}");
         }
     }
 

@@ -130,8 +130,9 @@ impl LoggedRun {
     /// Fails with `InvalidData` for a file that is no run log.
     pub fn read(path: &Path) -> io::Result<LoggedRun> {
         let text = std::fs::read(path)?;
-        LoggedRun::parse(&String::from_utf8_lossy(&text))
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "this is not a FileSync log"))
+        LoggedRun::parse(&String::from_utf8_lossy(&text)).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "this is not a FastFileSync log")
+        })
     }
 
     /// Lines it does not know are left out.

@@ -7,6 +7,7 @@ import { Icon } from "../../components/Icon";
 import { modeLabel, modeSentence } from "../../lib/text";
 import { runCompare } from "../../runs";
 import type { Action, AppState, PanelState } from "../../state";
+import UpdateNotice from "../../updates/UpdateNotice";
 import FolderChooser from "./FolderChooser";
 import FolderPanel from "./FolderPanel";
 import RecentList from "./RecentList";
@@ -61,10 +62,10 @@ export default function StartScreen(p: { state: AppState; dispatch: Dispatch<Act
       ({ list, problem }) => {
         dispatch({ type: "loadRecent", recent: list });
         if (problem === null) return;
-        console.error("FileSync: could not save Recent", problem);
+        console.error("FastFileSync: could not save Recent", problem);
         dispatch({ type: "setBanner", text: `Couldn't save the Recent list: ${problem}` });
       },
-      (error) => console.error("FileSync: could not remove from Recent", error),
+      (error) => console.error("FastFileSync: could not remove from Recent", error),
     );
   };
 
@@ -116,6 +117,7 @@ export default function StartScreen(p: { state: AppState; dispatch: Dispatch<Act
         </div>
       </header>
 
+      <UpdateNotice />
       {state.banner !== null && (
         <Banner text={state.banner} onClose={() => dispatch({ type: "setBanner", text: null })} />
       )}

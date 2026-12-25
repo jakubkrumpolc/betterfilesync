@@ -44,7 +44,7 @@ export function runCompare(
     .then(
       (result) => dispatch({ type: "compared", run, outcome: result }),
       (error) => {
-        console.error("FileSync: could not compare", error);
+        console.error("FastFileSync: could not compare", error);
         dispatch({ type: "compareFailed", run });
       },
     )
@@ -54,7 +54,7 @@ export function runCompare(
 /** Back to Start at once; the compare's answer no longer counts. */
 export function cancelCompare(api: Api, dispatch: Dispatch<Action>) {
   wanted.set(api, ++lastRun);
-  api.cancelCompare().catch((error) => console.error("FileSync: could not cancel", error));
+  api.cancelCompare().catch((error) => console.error("FastFileSync: could not cancel", error));
   dispatch({ type: "goTo", view: { name: "start" } });
 }
 
@@ -87,7 +87,7 @@ export function changeSelection(
       dispatch({ type: "reviewUpdated", run, result: await send() });
     } catch (error) {
       failed = true;
-      console.error("FileSync: could not change the selection", error);
+      console.error("FastFileSync: could not change the selection", error);
     }
   }).finally(() => {
     changing.set(api, (changing.get(api) ?? 1) - 1);
@@ -101,7 +101,7 @@ export function loadRows(api: Api, dispatch: Dispatch<Action>, run: number, pare
     try {
       dispatch({ type: "rowsLoaded", run, parent, rows: await api.folderRows(parent) });
     } catch (error) {
-      console.error("FileSync: could not read a folder", error);
+      console.error("FastFileSync: could not read a folder", error);
       dispatch({ type: "rowsFailed", run, parent });
     }
   });
@@ -122,7 +122,7 @@ export function runSync(api: Api, dispatch: Dispatch<Action>, confirmed: boolean
     },
     (error) => {
       syncing.delete(api);
-      console.error("FileSync: could not sync", error);
+      console.error("FastFileSync: could not sync", error);
       dispatch({ type: "syncFailed" });
     },
   );

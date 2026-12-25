@@ -91,7 +91,7 @@ export function useLiveRows<P extends Page>(source: Source<P>): LiveRows<P> {
         (error) => {
           busy = false;
           if (stopped) return;
-          console.error("FileSync: could not load the sync's list", error);
+          console.error("FastFileSync: could not load the sync's list", error);
           setFailed(true);
           next();
         },

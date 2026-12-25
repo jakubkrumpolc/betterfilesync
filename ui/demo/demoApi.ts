@@ -2,6 +2,7 @@
 // so none of it (nor the fixtures) reaches the production bundle.
 import type { Api } from "../api";
 import type { AppState } from "../state";
+import { RELEASES } from "../lib/releases";
 import { initialState } from "../state";
 import { demoItems } from "./demoItems";
 import { demoFolders, demoLog, demoSpeed, setThrough } from "./demoTransfer";
@@ -31,7 +32,7 @@ const leftOut = new Set<string>();
 
 /** A fake Api that answers from the fixtures. Events never fire. */
 export const demoApi: Api = {
-  appVersion: async () => "0.3.0",
+  appVersion: async () => "0.4.0",
   // A browser has no Mica, so screenshots need the opaque background.
   windowLook: async () => ({ ...fixtureLook, mica: false }),
   listDevices: async () => fixtureDevices,
@@ -84,6 +85,16 @@ export const demoApi: Api = {
     type: "saved",
     settings: { ...fixtureSettings, findMoves },
   }),
+  settingsSetCheckUpdates: async (checkUpdates) => ({
+    type: "saved",
+    settings: { ...fixtureSettings, checkUpdates },
+  }),
+  updateCheck: async (asked) =>
+    asked || new URLSearchParams(window.location.search).has("update")
+      ? { type: "available", update: { version: "0.5.0", notes: RELEASES[0].added } }
+      : { type: "notNow" },
+  updateInstall: () => new Promise(() => {}),
+  onUpdateProgress: none,
   onCompareProgress: none,
   onSyncProgress: async (cb) => {
     // Three seconds of copying at 112 MB/s, up to the mockup's 8.8 GB.

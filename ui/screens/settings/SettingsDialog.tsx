@@ -14,6 +14,7 @@ import type { ThemeChoice } from "../../bindings/ThemeChoice";
 import { Button, Dialog, Segmented, Switch } from "../../components/controls";
 import { Icon } from "../../components/Icon";
 import { settingsErrorText, settingsProblemText } from "../../lib/text";
+import { useUpdates } from "../../updates/Updates";
 import "./settings.css";
 import { useSaved } from "./useSaved";
 import WhatsNew from "./WhatsNew";
@@ -55,6 +56,8 @@ export default function SettingsDialog(p: { onClose(): void }) {
   const theme = useSaved(api.settingsSetTheme, (view) => view.theme);
   const findMoves = useSaved(api.settingsSetFindMoves, (view) => view.findMoves);
   const checkCopies = useSaved(api.settingsSetCheckCopies, (view) => view.checkCopies);
+  const checkUpdates = useSaved(api.settingsSetCheckUpdates, (view) => view.checkUpdates);
+  const updates = useUpdates();
   const [version, setVersion] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -76,10 +79,10 @@ export default function SettingsDialog(p: { onClose(): void }) {
       (view) => {
         if (!live) return;
         setSettings(view);
-        for (const choice of [theme, findMoves, checkCopies]) choice.loaded(view);
+        for (const choice of [theme, findMoves, checkCopies, checkUpdates]) choice.loaded(view);
       },
       (e) => {
-        console.error("FileSync: could not read the settings", e);
+        console.error("FastFileSync: could not read the settings", e);
         if (live) setLoadFailed(true);
       },
     );
@@ -87,7 +90,7 @@ export default function SettingsDialog(p: { onClose(): void }) {
       (v) => {
         if (live) setVersion(v);
       },
-      (e) => console.error("FileSync: could not read the version", e),
+      (e) => console.error("FastFileSync: could not read the version", e),
     );
     return () => {
       live = false;
@@ -118,7 +121,7 @@ export default function SettingsDialog(p: { onClose(): void }) {
         setError(settingsErrorText(result.error));
       }
     } catch (e) {
-      console.error("FileSync: could not change the settings", e);
+      console.error("FastFileSync: could not change the settings", e);
       setError(settingsErrorText({ type: "couldNotSave", detail: String(e) }));
     } finally {
       changing.current = false;
@@ -171,6 +174,11 @@ export default function SettingsDialog(p: { onClose(): void }) {
             checkCopies,
             "Check copies after copying",
             "Reads each copy back and compares it with the original. Safer, but slower.",
+          )}
+          {onOff(
+            checkUpdates,
+            "Look for updates",
+            "Asks GitHub for a new version when FastFileSync opens, at most once a day. Nothing is installed until you say so.",
           )}
           <h3>Always leave out</h3>
           <p>
@@ -247,10 +255,27 @@ export default function SettingsDialog(p: { onClose(): void }) {
             </>
           )}
           <div className="settings-version">
-            {version !== null && <span>FileSync {version}</span>}
-            <Button variant="link" onClick={() => setShowNews(true)}>
-              What's new
-            </Button>
+            {version !== null && <span>FastFileSync {version}</span>}
+            <div>
+              <Button variant="link" onClick={updates.check}>
+                Check for updates
+              </Button>
+              <Button variant="link" onClick={() => setShowNews(true)}>
+                What's new
+              </Button>
+            </div>
+          </div>
+          <div className="settings-update" role="status">
+            {updates.checking && "Checking…"}
+            {!updates.checking && updates.answer}
+            {!updates.checking && updates.found !== null && (
+              <>
+                <span>FastFileSync {updates.found.version} is available</span>
+                <Button variant="primary" onClick={updates.install}>
+                  Update and restart
+                </Button>
+              </>
+            )}
           </div>
         </div>
       </Dialog>

@@ -117,7 +117,7 @@ export function DoneSummary(p: {
     if (notified.has(report)) return;
     notified.add(report);
     if (document.hasFocus()) return;
-    api.notify(line).catch((reason) => console.error("FileSync: could not notify", reason));
+    api.notify(line).catch((reason) => console.error("FastFileSync: could not notify", reason));
   }, [api, report, line]);
 
   return (
@@ -171,8 +171,8 @@ export function DoneBar(p: {
     setError(null);
     setEjected((all) => ({ ...all, [side]: "asked" }));
     const outcome = await api.ejectDrive(side).catch((reason): EjectOutcome => {
-      console.error("FileSync: could not remove the drive", reason);
-      return { type: "failed", detail: "FileSync had a problem." };
+      console.error("FastFileSync: could not remove the drive", reason);
+      return { type: "failed", detail: "FastFileSync had a problem." };
     });
     const problem = ejectProblem(outcome, names[side]);
     setError(problem);
@@ -204,7 +204,7 @@ export function DoneBar(p: {
   const open = (sent: () => Promise<void>, failure: string) => {
     setError(null);
     sent().catch((reason) => {
-      console.error(`FileSync: ${failure}`, reason);
+      console.error(`FastFileSync: ${failure}`, reason);
       setError(failure);
     });
   };

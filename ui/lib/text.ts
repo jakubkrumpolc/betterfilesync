@@ -20,6 +20,7 @@ import type { Side } from "../bindings/Side";
 import type { Sides } from "../bindings/Sides";
 import type { SpaceView } from "../bindings/SpaceView";
 import type { WarningView } from "../bindings/WarningView";
+import type { UpdateFailure } from "../bindings/UpdateFailure";
 import { type PanelState, sideNames } from "../state";
 import { fmtBytes, fmtCount, plural } from "./format";
 
@@ -86,7 +87,7 @@ export function panelStatusText(panel: PanelState): { title: string; hint: strin
     case "notAFolder":
       return plain("That's a file, not a folder.");
     case "noAccess":
-      return { title: "FileSync isn't allowed to open this folder.", hint: uncHint };
+      return { title: "FastFileSync isn't allowed to open this folder.", hint: uncHint };
     case "cantReach":
       return { title: `Can't reach ${status.server ?? status.path}.`, hint: uncHint };
     case "timedOut":
@@ -363,6 +364,19 @@ export function settingsErrorText(e: SettingsError): string {
   }
 }
 
+export function updateFailureText(f: UpdateFailure): string {
+  switch (f.type) {
+    case "busy":
+      return "A transfer is running. Update when it's done.";
+    case "download":
+      return "Couldn't download the update. Check your internet connection and try again.";
+    case "notTrusted":
+      return "The download isn't a genuine FastFileSync update, so it wasn't installed.";
+    case "install":
+      return `Couldn't install the update: ${f.detail}`;
+  }
+}
+
 export type LargeRemoval = Extract<GuardView, { type: "largeRemoval" }>;
 
 /** The question asked before a large removal. */
@@ -448,7 +462,7 @@ export const CLOSE_WHILE_SYNCING = {
 };
 
 export const STATE_ERROR =
-  "FileSync couldn't save what was synced, so the next compare may show some of these changes again.";
+  "FastFileSync couldn't save what was synced, so the next compare may show some of these changes again.";
 
 /**
  * What a sync did, in one line. `past` is for one in the history, whose old
@@ -606,7 +620,7 @@ export function ejectProblem(outcome: EjectOutcome, name: string): string | null
     case "notRemovable":
       return `Windows can't remove ${name} safely from here. Try the icon in the taskbar.`;
     case "gone":
-      return `FileSync can't find the folder on ${name} any more. It may be unplugged already.`;
+      return `FastFileSync can't find the folder on ${name} any more. It may be unplugged already.`;
     case "failed":
       return `Couldn't remove ${name}: ${outcome.detail}`;
   }

@@ -511,7 +511,7 @@ fn a_compare_without_the_settings_names_says_so_until_they_are_back() {
         .share_mode(0)
         .open(&file)
         .unwrap();
-    // FileSync starts while something else holds the file.
+    // FastFileSync starts while something else holds the file.
     let core = AppCore::new(
         env._tmp.path().join("data"),
         platform::current(),

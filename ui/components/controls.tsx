@@ -144,7 +144,12 @@ export function Bar({
 const FOCUSABLE =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-export function Dialog(p: { title: string; onClose(): void; children: ReactNode }) {
+export function Dialog(p: {
+  title: string;
+  /** Without it the dialog can't be closed. */
+  onClose?(): void;
+  children: ReactNode;
+}) {
   const titleId = useId();
   const box = useRef<HTMLDivElement>(null);
   const onClose = useRef(p.onClose);
@@ -160,7 +165,7 @@ export function Dialog(p: { title: string; onClose(): void; children: ReactNode 
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "Escape") {
       e.stopPropagation();
-      onClose.current();
+      onClose.current?.();
     } else if (e.key === "Tab" && box.current) {
       const items = [...box.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
         (el) => el.tabIndex >= 0,
@@ -183,7 +188,7 @@ export function Dialog(p: { title: string; onClose(): void; children: ReactNode 
   };
 
   return (
-    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && p.onClose()}>
+    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && p.onClose?.()}>
       <div
         ref={box}
         className="dialog"
@@ -195,9 +200,11 @@ export function Dialog(p: { title: string; onClose(): void; children: ReactNode 
       >
         <div className="dialog-head">
           <h2 id={titleId}>{p.title}</h2>
-          <button type="button" className="dialog-x" aria-label="Close" onClick={p.onClose}>
-            <Icon name="close" />
-          </button>
+          {p.onClose && (
+            <button type="button" className="dialog-x" aria-label="Close" onClick={p.onClose}>
+              <Icon name="close" />
+            </button>
+          )}
         </div>
         <div className="dialog-body">{p.children}</div>
       </div>

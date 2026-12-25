@@ -195,7 +195,7 @@ impl HistoryStore {
     }
 
     /// Adds a run at the front, under an id of its own. When it can't be
-    /// saved it is still there until FileSync closes.
+    /// saved it is still there until FastFileSync closes.
     pub fn add(&mut self, mut run: PastRun) -> io::Result<()> {
         let id = run.started_ms.to_string();
         run.id = (1..)

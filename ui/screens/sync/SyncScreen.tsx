@@ -79,7 +79,7 @@ export default function SyncScreen(p: {
   useEffect(() => setAsked(null), [run.type]);
 
   const failed = (text: string) => (reason: unknown) => {
-    console.error(`FileSync: ${text}`, reason);
+    console.error(`FastFileSync: ${text}`, reason);
     setError(text);
   };
   const waiting = run.type === "waiting";

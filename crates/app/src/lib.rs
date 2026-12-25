@@ -9,6 +9,8 @@ pub mod progress;
 pub mod recent;
 pub mod session;
 pub mod settings;
+pub mod takeover;
+pub mod update;
 pub mod views;
 
 use crate::core::AppCore;
@@ -23,7 +25,7 @@ use tauri::{App, Emitter, Manager};
 /// fails to start.
 const SHOW_ANYWAY_AFTER: Duration = Duration::from_secs(3);
 
-/// The data folder: `FILESYNC_DATA_DIR`, else `%LOCALAPPDATA%\FileSync`,
+/// The data folder: `FILESYNC_DATA_DIR`, else `%LOCALAPPDATA%\FastFileSync`,
 /// the same as the CLI. `None` when neither is set.
 pub fn data_dir(
     filesync_data_dir: Option<OsString>,
@@ -31,7 +33,7 @@ pub fn data_dir(
 ) -> Option<PathBuf> {
     filesync_data_dir
         .map(PathBuf::from)
-        .or_else(|| local_app_data.map(|p| PathBuf::from(p).join("FileSync")))
+        .or_else(|| local_app_data.map(|p| PathBuf::from(p).join("FastFileSync")))
 }
 
 fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
@@ -42,14 +44,22 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         Some(dir) => dir,
         None => app.path().app_local_data_dir()?,
     };
+    // A data folder someone chose is theirs alone.
+    if std::env::var_os("FILESYNC_DATA_DIR").is_none() {
+        let old = dir.with_file_name(takeover::OLD_NAME);
+        for (path, e) in takeover::bring_over(&old, &dir) {
+            eprintln!("FastFileSync: can't bring over {}: {e}", path.display());
+        }
+    }
     // Without the folder, Recent, settings and logs aren't saved, but
     // compare and sync still work.
     if let Err(e) = std::fs::create_dir_all(&dir) {
         eprintln!(
-            "FileSync: can't create the data folder {}: {e}",
+            "FastFileSync: can't create the data folder {}: {e}",
             dir.display()
         );
     }
+    app.manage(update::Updates::new(&dir));
     let core = Arc::new(AppCore::for_os(dir));
     let theme = core::lock(&core.settings).choices().theme;
     // Reading many logs takes a moment, so it doesn't wait for History.
@@ -83,7 +93,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Brings the open window to the front, for a second start of FileSync.
+/// Brings the open window to the front, for a second start of FastFileSync.
 #[cfg(desktop)]
 fn focus_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -105,6 +115,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
             commands::app_version,
@@ -143,9 +154,12 @@ pub fn run() {
             commands::settings_set_theme,
             commands::settings_set_check_copies,
             commands::settings_set_find_moves,
+            commands::settings_set_check_updates,
+            update::update_check,
+            update::update_install,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running FileSync");
+        .expect("error while running FastFileSync");
 }
 
 #[cfg(test)]
@@ -175,7 +189,7 @@ mod tests {
         );
         assert_eq!(
             data_dir(None, os(r"C:\Users\a\AppData\Local")),
-            Some(PathBuf::from(r"C:\Users\a\AppData\Local").join("FileSync"))
+            Some(PathBuf::from(r"C:\Users\a\AppData\Local").join("FastFileSync"))
         );
         assert_eq!(data_dir(None, None), None);
     }

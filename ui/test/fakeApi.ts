@@ -2,6 +2,7 @@ import { vi } from "vitest";
 import type { Api, DropEvent } from "../api";
 import type { ProgressView } from "../bindings/ProgressView";
 import type { ScanProgressView } from "../bindings/ScanProgressView";
+import type { UpdateProgress } from "../bindings/UpdateProgress";
 import {
   fixtureCompare,
   fixtureDevices,
@@ -16,6 +17,7 @@ import {
 type Emitters = {
   compareProgress(p: ScanProgressView): void;
   syncProgress(p: ProgressView): void;
+  updateProgress(p: UpdateProgress): void;
   drivesChanged(): void;
   focus(): void;
   dragDrop(e: DropEvent): void;
@@ -63,6 +65,7 @@ const report = {
 export function makeFakeApi(overrides: Partial<Api> = {}): Api & { emit: Emitters } {
   const compareProgress = channel<ScanProgressView>();
   const syncProgress = channel<ProgressView>();
+  const updateProgress = channel<UpdateProgress>();
   const drivesChanged = channel<void>();
   const focus = channel<void>();
   const dragDrop = channel<DropEvent>();
@@ -70,7 +73,7 @@ export function makeFakeApi(overrides: Partial<Api> = {}): Api & { emit: Emitter
   const done = () => Promise.resolve();
 
   const api: Api = {
-    appVersion: vi.fn(async () => "0.3.0"),
+    appVersion: vi.fn(async () => "0.4.0"),
     windowLook: vi.fn(async () => fixtureLook),
     listDevices: vi.fn(async () => fixtureDevices),
     inspectFolder: vi.fn(async () => fixtureLeftStatus),
@@ -118,6 +121,13 @@ export function makeFakeApi(overrides: Partial<Api> = {}): Api & { emit: Emitter
       type: "saved" as const,
       settings: { ...fixtureSettings, findMoves },
     })),
+    settingsSetCheckUpdates: vi.fn(async (checkUpdates) => ({
+      type: "saved" as const,
+      settings: { ...fixtureSettings, checkUpdates },
+    })),
+    updateCheck: vi.fn(async () => ({ type: "notNow" as const })),
+    updateInstall: vi.fn(async () => null),
+    onUpdateProgress: updateProgress.on,
     onCompareProgress: compareProgress.on,
     onSyncProgress: syncProgress.on,
     onDrivesChanged: vi.fn((cb) => drivesChanged.on(() => cb())),
@@ -135,6 +145,7 @@ export function makeFakeApi(overrides: Partial<Api> = {}): Api & { emit: Emitter
   const emit: Emitters = {
     compareProgress: compareProgress.send,
     syncProgress: syncProgress.send,
+    updateProgress: updateProgress.send,
     drivesChanged: () => drivesChanged.send(undefined),
     focus: () => focus.send(undefined),
     dragDrop: dragDrop.send,

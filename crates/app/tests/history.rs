@@ -105,7 +105,7 @@ impl Env {
         }
     }
 
-    /// As after closing FileSync and opening it again.
+    /// As after closing FastFileSync and opening it again.
     fn restart(&mut self) {
         self.core = core_in(self.tmp.path(), &self.platform);
     }

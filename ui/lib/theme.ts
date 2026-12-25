@@ -28,7 +28,7 @@ export function watchTheme(root: HTMLElement, api: Api, override?: "light" | "da
         look = fresh;
         apply();
       },
-      (error) => console.error("FileSync: could not read the window look", error),
+      (error) => console.error("FastFileSync: could not read the window look", error),
     );
   };
   apply();

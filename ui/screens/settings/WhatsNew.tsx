@@ -2,7 +2,7 @@ import { Dialog } from "../../components/controls";
 import { fmtDay } from "../../lib/format";
 import { RELEASES } from "../../lib/releases";
 
-/** What changed in each version of FileSync. */
+/** What changed in each version of FastFileSync. */
 export default function WhatsNew(p: { onClose(): void }) {
   const list = (items: string[]) => (
     <ul>
@@ -12,7 +12,7 @@ export default function WhatsNew(p: { onClose(): void }) {
     </ul>
   );
   return (
-    <Dialog title="What's new in FileSync" onClose={p.onClose}>
+    <Dialog title="What's new in FastFileSync" onClose={p.onClose}>
       <div className="news">
         {RELEASES.map((r) => (
           <section key={r.version}>

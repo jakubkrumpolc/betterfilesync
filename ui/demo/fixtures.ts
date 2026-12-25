@@ -183,6 +183,7 @@ export const fixtureSettings: SettingsView = {
   problem: null,
   theme: "auto",
   checkCopies: false,
+  checkUpdates: true,
   findMoves: true,
 };
 

@@ -1,6 +1,6 @@
 {
   "name": "filesync",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "directories": {
     "doc": "docs"
   },
@@ -9,7 +9,8 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "release": "node scripts/release.mjs"
   },
   "type": "module",
   "dependencies": {

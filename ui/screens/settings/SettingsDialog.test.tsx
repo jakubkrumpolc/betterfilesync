@@ -18,6 +18,7 @@ const view = (...alwaysLeaveOut: string[]): SettingsView => ({
   problem: null,
   theme: "auto",
   checkCopies: false,
+  checkUpdates: true,
   findMoves: true,
 });
 const savedTheme = (theme: ThemeChoice) => ({
@@ -197,21 +198,21 @@ test("built-in names behind a disclosure", async () => {
 
 test("shows version", async () => {
   show({ appVersion: vi.fn(async () => "1.2.3") });
-  expect(await screen.findByText("FileSync 1.2.3")).toBeInTheDocument();
+  expect(await screen.findByText("FastFileSync 1.2.3")).toBeInTheDocument();
 });
 
 test("What's new opens over the settings, newest version first", async () => {
   const { onClose, user } = show();
   const link = await screen.findByRole("button", { name: "What's new" });
   await user.click(link);
-  const news = screen.getByRole("dialog", { name: "What's new in FileSync" });
+  const news = screen.getByRole("dialog", { name: "What's new in FastFileSync" });
   const versions = within(news).getAllByRole("heading", { level: 3 });
   expect(versions.map((h) => h.textContent)).toEqual(RELEASES.map((r) => `Version ${r.version}`));
   expect(within(news).getAllByRole("listitem").length).toBeGreaterThan(RELEASES.length);
 
   // Closing it goes back to the settings.
   await user.keyboard("{Escape}");
-  expect(screen.queryByRole("dialog", { name: "What's new in FileSync" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "What's new in FastFileSync" })).toBeNull();
   expect(screen.getByRole("dialog", { name: "Settings" })).toBeInTheDocument();
   expect(link).toHaveFocus();
   expect(onClose).not.toHaveBeenCalled();
@@ -223,7 +224,7 @@ test("settings that can't be read show a message, not an empty list", async () =
   expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load your settings.");
   expect(screen.queryByRole("list")).toBeNull();
   expect(screen.queryByRole("textbox")).toBeNull();
-  expect(screen.getByText("FileSync 0.3.0")).toBeInTheDocument();
+  expect(screen.getByText("FastFileSync 0.4.0")).toBeInTheDocument();
 });
 
 test("a double or held Enter adds once", async () => {

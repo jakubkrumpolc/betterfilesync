@@ -83,7 +83,7 @@ export function useItemPages(
           }),
         (error) =>
           settle(() => {
-            console.error("FileSync: could not list the files", error);
+            console.error("FastFileSync: could not list the files", error);
             // Not asked for again until "Try again"; old rows would be wrong.
             store.failed.add(n);
             store.old.delete(n);

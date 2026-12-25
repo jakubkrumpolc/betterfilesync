@@ -26,7 +26,7 @@ export default function HistoryScreen(p: { dispatch: Dispatch<Action> }) {
     api.historyList().then(
       (all) => live && setList(all),
       (error) => {
-        console.error("FileSync: could not read the history", error);
+        console.error("FastFileSync: could not read the history", error);
         if (live) setFailed(true);
       },
     );

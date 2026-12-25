@@ -698,7 +698,7 @@ impl Platform for WindowsPlatform {
     }
 
     fn keep_awake(&self) -> io::Result<AwakeGuard> {
-        let mut reason = wide_str("FileSync is syncing folders");
+        let mut reason = wide_str("FastFileSync is syncing folders");
         let ctx = REASON_CONTEXT {
             Version: 0, // POWER_REQUEST_CONTEXT_VERSION
             Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
