@@ -108,3 +108,32 @@ Each is listed with what it costs if wrong.
 - The core sets the theme of the window. The title bar, Mica and the page's `prefers-color-scheme` follow it, so the interface has no theme setting of its own.
 - It is set before the window shows, so the other theme doesn't flash.
 - A theme that can't be saved is not used, and Settings says why.
+
+## Version 0.3.0 (2026-12-25, owner's request)
+
+The design is in `../specs/2026-12-25-v0.3.0-design.md`. What was settled on the way:
+
+**Moved and renamed files**
+- On by default. It saves copying and never removes more than the mode allows.
+- Update only moves a file that was in sync at its old place before. A file on the right that merely looks like a new one on the left is left alone, and the new one is copied.
+- Moves have their own tile and filter. They are not part of the size to copy, because nothing is copied.
+- A folder that a move left empty is removed, in Update too.
+
+**Checking copies**
+- Off by default, because every copy is read back, which about doubles the reading. A copy that differs is a problem of that file; the old version stays in place.
+- With checking on, a file is also compared before it is moved, so "all checked" can appear under both numbers.
+
+**History**
+- `history.json` keeps the last 500 syncs. The files of a sync come from its log, so an old entry without its log shows only the numbers.
+- Syncs from before 0.3.0 are read from their logs once. The logs don't say how long a sync took, how much it copied or where the restore folder is, so those are missing there.
+- "Use these folders" needs both drives connected. It finds them again by volume, not by letter.
+- A cancelled sync is listed. A compare without a sync isn't.
+
+**Safely remove**
+- The button is there for USB drives only, also when Windows calls the disk fixed, as it does for most SSDs. Never for the drive Windows is on.
+- The tests use a made-up drive. Ejecting a real one is part of the manual pass.
+
+**Numbers after a transfer**
+- No average speed below half a second: a few bytes in no time say nothing.
+- "Nothing needed copying" is said only when nothing was done at all.
+- In a window under 900 px, five or six totals tiles have no dots, so that long numbers fit. The buttons at the bottom may take two lines.

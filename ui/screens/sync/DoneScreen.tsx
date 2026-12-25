@@ -69,23 +69,33 @@ export function statsOf(t: {
   const bytes = t.bytesCopied ?? 0;
   const files = counts.copied + counts.replaced;
   const stats: Stat[] = [];
+  // With checking on, a file is also checked before it is moved.
+  const movesChecked = t.checked > 0 && t.checked === files + counts.moved;
   if (bytes > 0) stats.push({ label: "Copied", value: fmtBytes(bytes) });
   if (files > 0) {
-    const checked = t.checked === files ? "all checked" : `${fmtCount(t.checked)} checked`;
+    const all = movesChecked || t.checked === files;
+    const checked = all ? "all checked" : `${fmtCount(t.checked)} checked`;
     stats.push({
       label: "Files copied",
       value: fmtCount(files),
       sub: t.checked > 0 ? checked : undefined,
     });
   }
-  if (counts.moved > 0) stats.push({ label: "Files moved", value: fmtCount(counts.moved) });
+  if (counts.moved > 0) {
+    stats.push({
+      label: "Files moved",
+      value: fmtCount(counts.moved),
+      sub: movesChecked ? "all checked" : undefined,
+    });
+  }
   if (activeSeconds === null) return stats;
   stats.push({
     label: "Time taken",
     value: activeSeconds < 0.5 ? "Under 1 s" : fmtSpan(activeSeconds),
     sub: t.paused ? "without pauses" : undefined,
   });
-  if (bytes > 0 && activeSeconds > 0) {
+  // A few bytes in no time are no measure of speed.
+  if (bytes > 0 && activeSeconds >= 0.5) {
     stats.push({ label: "Average speed", value: `${fmtBytes(bytes / activeSeconds)}/s` });
   }
   return stats;

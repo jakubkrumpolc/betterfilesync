@@ -219,6 +219,16 @@ test("moved and checked files have their numbers", async () => {
   cleanup();
   await show(finished({ counts, checked: 3 }));
   expect(tiles()).toContain("Files copied: 4, 3 checked");
+  cleanup();
+  await show(finished({ counts, checked: 244 }));
+  expect(tiles()).toContain("Files copied: 4, all checked");
+  expect(tiles()).toContain("Files moved: 240, all checked");
+});
+
+test("a few bytes in no time have no average speed", async () => {
+  await show(finished({ bytesCopied: 3, seconds: 0.4, activeSeconds: 0.4 }));
+  expect(tiles()).toContain("Time taken: Under 1 s");
+  expect(tiles().join()).not.toContain("Average speed");
 });
 
 test("an external drive can be removed safely", async () => {

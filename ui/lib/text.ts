@@ -620,7 +620,8 @@ export function historySummary(h: HistoryView): { did: string; problem: string |
   const did = (): string => {
     if (written > 0) {
       const size = h.bytesCopied === null ? "" : `${fmtBytes(h.bytesCopied)}, `;
-      return `${size}${files(written)}`;
+      const also = moved > 0 ? `, ${fmtCount(moved)} moved` : "";
+      return `${size}${files(written)}${also}`;
     }
     if (moved > 0) return `${files(moved)} moved`;
     if (removed > 0) return `${files(removed)} removed`;

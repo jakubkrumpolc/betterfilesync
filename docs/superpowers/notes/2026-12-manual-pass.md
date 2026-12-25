@@ -76,3 +76,7 @@ Run these in the app, with test folders only, as in Setup above.
 | A17 | On Windows 10 the window has a plain background, if a Windows 10 PC is at hand. | pending (owner) | |
 | A18 | A long transfer to the NAS and to the SSD: speed, time left, folders and the log look right, and the time left settles. | pending (owner) | |
 | A19 | Pausing or losing the connection stops the clock; the summary's time says "without pauses". | pending (owner) | |
+| A20 | "Safely remove" on the SSD: it can be unplugged, and its tray icon is gone. With a file on it open, the message says that it is in use. | pending (owner) | |
+| A21 | "Check copies" on: a transfer to the SSD and to the NAS ends with "all checked", at a bearable speed. | pending (owner) | |
+| A22 | A renamed folder is moved on the exFAT SSD and on the NAS, not copied. | pending (owner) | |
+| A23 | History shows the transfers from before 0.3.0. "Use these folders" says which drive is missing when the SSD is unplugged. | pending (owner) | |

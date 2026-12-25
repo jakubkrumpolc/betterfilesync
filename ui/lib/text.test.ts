@@ -746,6 +746,7 @@ test("historySummary", () => {
   };
   expect(sum({ copied: 1185, removed: 6 })).toEqual(["18.3 GB, 1,185 files", null]);
   expect(sum({ copied: 1, skipped: 1 }, { bytesCopied: null })).toEqual(["1 file", "1 problem"]);
+  expect(sum({ copied: 3, moved: 1240 })).toEqual(["18.3 GB, 3 files, 1,240 moved", null]);
   expect(sum({ moved: 2, removed: 1 })).toEqual(["2 files moved", null]);
   expect(sum({ removed: 1 })).toEqual(["1 file removed", null]);
   expect(sum({ renamed: 1 })).toEqual(["1 item renamed", null]);

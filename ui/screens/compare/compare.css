@@ -167,6 +167,19 @@
   font-weight: 600;
   color: var(--text-2);
 }
+/* Five or six tiles leave no room for the dots beside long numbers. */
+@media (max-width: 900px) {
+  .totals:has(li:nth-child(5)) li {
+    padding: 14px 12px;
+  }
+  .totals:has(li:nth-child(5)) .dot {
+    display: none;
+  }
+  .totals:has(li:nth-child(5)) .total-n {
+    font-size: 18px;
+    line-height: 24px;
+  }
+}
 .dot {
   display: grid;
   flex-shrink: 0;
@@ -254,7 +267,10 @@
 
 .foot {
   display: flex;
+  /* Two drives can ask for more buttons than a small window has room for. */
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 10px;
   padding: 14px 32px;
   background: var(--card);
@@ -267,6 +283,7 @@
 }
 .foot .btn {
   flex-shrink: 0;
+  max-width: 100%;
   min-height: 34px;
   padding: 0 18px;
 }
