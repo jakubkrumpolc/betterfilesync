@@ -1,6 +1,6 @@
 [package]
 name = "filesync-cli"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 
 [lib]
@@ -14,7 +14,7 @@ path = "src/main.rs"
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
 ctrlc = "3.5.4"
-filesync-engine = { version = "0.4.0", path = "../engine" }
+filesync-engine = { version = "0.5.0", path = "../engine" }
 
 [dev-dependencies]
 tempfile = "3.27.0"

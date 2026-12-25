@@ -153,6 +153,7 @@ pub struct Env {
     right: PathBuf,
     data: PathBuf,
     find_moves: bool,
+    keep_old: bool,
     _dir: TempDir,
 }
 
@@ -180,6 +181,7 @@ impl Env {
             right,
             data,
             find_moves: false,
+            keep_old: true,
             _dir: dir,
         }
     }
@@ -187,6 +189,12 @@ impl Env {
     /// Compares recognise moved files from now on.
     pub fn finding_moves(mut self) -> Env {
         self.find_moves = true;
+        self
+    }
+
+    /// Its compares ask for syncs that don't keep old versions.
+    pub fn overwriting(mut self) -> Env {
+        self.keep_old = false;
         self
     }
 
@@ -218,6 +226,7 @@ impl Env {
             mode,
             always_leave_out: Vec::new(),
             find_moves: self.find_moves,
+            keep_old: self.keep_old,
         };
         self.engine
             .compare(&req, &|_| {}, &AtomicBool::new(false))

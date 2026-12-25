@@ -9,6 +9,7 @@ fn op(id: usize, key: &str, kind: OpKind) -> Op {
         id,
         key: RelPath::new(key).key(),
         kind,
+        old: None,
     }
 }
 

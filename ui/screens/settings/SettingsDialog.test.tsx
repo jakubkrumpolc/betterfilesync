@@ -19,6 +19,7 @@ const view = (...alwaysLeaveOut: string[]): SettingsView => ({
   theme: "auto",
   checkCopies: false,
   checkUpdates: true,
+  keepScreenOn: false,
   findMoves: true,
 });
 const savedTheme = (theme: ThemeChoice) => ({
@@ -224,7 +225,7 @@ test("settings that can't be read show a message, not an empty list", async () =
   expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load your settings.");
   expect(screen.queryByRole("list")).toBeNull();
   expect(screen.queryByRole("textbox")).toBeNull();
-  expect(screen.getByText("FastFileSync 0.4.0")).toBeInTheDocument();
+  expect(screen.getByText("FastFileSync 0.5.0")).toBeInTheDocument();
 });
 
 test("a double or held Enter adds once", async () => {
@@ -302,26 +303,26 @@ test("Esc closes", async () => {
 
 const switchOf = (name: string) => screen.getByRole("switch", { name });
 
-test("moves are recognised and copies unchecked, until switched", async () => {
+test("moves are recognised and the screen may go dark, until switched", async () => {
   const { api, user } = show();
   await input();
   const moves = switchOf("Recognise moved and renamed files");
-  const check = switchOf("Check copies after copying");
+  const check = switchOf("Keep the screen on during a transfer");
   expect(moves).toBeChecked();
   expect(check).not.toBeChecked();
   await user.click(moves);
   await user.click(check);
   expect(api.settingsSetFindMoves).toHaveBeenCalledExactlyOnceWith(false);
-  expect(api.settingsSetCheckCopies).toHaveBeenCalledExactlyOnceWith(true);
+  expect(api.settingsSetKeepScreenOn).toHaveBeenCalledExactlyOnceWith(true);
   expect(moves).not.toBeChecked();
   expect(check).toBeChecked();
 });
 
 test("a switch that can't be saved goes back, and says so", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
-  const { user } = show({ settingsSetCheckCopies: vi.fn(async () => Promise.reject("boom")) });
+  const { user } = show({ settingsSetKeepScreenOn: vi.fn(async () => Promise.reject("boom")) });
   await input();
-  await user.click(switchOf("Check copies after copying"));
+  await user.click(switchOf("Keep the screen on during a transfer"));
   expect(screen.getByRole("alert")).toHaveTextContent("Couldn't save the setting: boom");
-  expect(switchOf("Check copies after copying")).not.toBeChecked();
+  expect(switchOf("Keep the screen on during a transfer")).not.toBeChecked();
 });

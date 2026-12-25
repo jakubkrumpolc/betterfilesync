@@ -4,6 +4,9 @@ use std::os::windows::fs::MetadataExt;
 
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
 
+/// The right to delete or rename a file.
+const DELETE: u32 = 0x1_0000;
+
 pub fn is_hidden(md: &std::fs::Metadata) -> bool {
     md.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0
 }
@@ -11,8 +14,10 @@ pub fn is_hidden(md: &std::fs::Metadata) -> bool {
 use super::parse_unc;
 use crate::fs::ProblemKind;
 use crate::model::Meta;
+use std::fs::OpenOptions;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::OnceLock;
 use windows::Win32::Storage::FileSystem::{
@@ -45,6 +50,23 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
         )
     }
     .map_err(to_io)
+}
+
+/// Renames `from` over the file at `to`: at no moment is there no file at
+/// `to`, or a part of one.
+pub fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::rename(from, to).map_err(|e| {
+        // Windows says "access denied" for a file that a program has open
+        // too. Asking for the right to delete it tells the two apart.
+        if e.kind() != io::ErrorKind::PermissionDenied {
+            return e;
+        }
+        let asked = OpenOptions::new().access_mode(DELETE).open(to);
+        match asked {
+            Err(why) if why.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => why,
+            _ => e,
+        }
+    })
 }
 
 /// Sets the read-only and hidden attributes, leaving all others as they are.
@@ -224,7 +246,8 @@ use windows::Win32::System::Ioctl::{
     STORAGE_PROPERTY_QUERY, StorageDeviceProperty,
 };
 use windows::Win32::System::Power::{
-    PowerClearRequest, PowerCreateRequest, PowerRequestSystemRequired, PowerSetRequest,
+    PowerClearRequest, PowerCreateRequest, PowerRequestDisplayRequired, PowerRequestSystemRequired,
+    PowerSetRequest,
 };
 use windows::Win32::System::Threading::{
     POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0,
@@ -262,6 +285,7 @@ impl Drop for PowerRequest {
     fn drop(&mut self) {
         unsafe {
             let _ = PowerClearRequest(self.0, PowerRequestSystemRequired);
+            let _ = PowerClearRequest(self.0, PowerRequestDisplayRequired);
             let _ = CloseHandle(self.0);
         }
     }
@@ -697,7 +721,7 @@ impl Platform for WindowsPlatform {
         out
     }
 
-    fn keep_awake(&self) -> io::Result<AwakeGuard> {
+    fn keep_awake(&self, screen: bool) -> io::Result<AwakeGuard> {
         let mut reason = wide_str("FastFileSync is syncing folders");
         let ctx = REASON_CONTEXT {
             Version: 0, // POWER_REQUEST_CONTEXT_VERSION
@@ -709,6 +733,10 @@ impl Platform for WindowsPlatform {
         let handle = unsafe { PowerCreateRequest(&ctx) }.map_err(to_io)?;
         let request = PowerRequest(handle);
         unsafe { PowerSetRequest(request.0, PowerRequestSystemRequired) }.map_err(to_io)?;
+        if screen {
+            // Keeping the computer awake matters more than the screen.
+            let _ = unsafe { PowerSetRequest(request.0, PowerRequestDisplayRequired) };
+        }
         Ok(AwakeGuard {
             _request: Box::new(request),
         })

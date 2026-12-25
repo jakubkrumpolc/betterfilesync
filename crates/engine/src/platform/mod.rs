@@ -86,6 +86,17 @@ pub fn rename_no_replace(from: &std::path::Path, to: &std::path::Path) -> std::i
     std::fs::rename(from, to)
 }
 
+/// Renames `from` over the file at `to`.
+#[cfg(windows)]
+pub fn rename_over(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    windows::rename_over(from, to)
+}
+
+#[cfg(not(windows))]
+pub fn rename_over(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)
+}
+
 /// Sets the read-only and hidden attributes.
 #[cfg(windows)]
 pub fn set_attributes(path: &std::path::Path, readonly: bool, hidden: bool) -> std::io::Result<()> {
@@ -281,7 +292,9 @@ pub trait Platform: Send + Sync {
     fn space(&self, path: &Path) -> io::Result<Space>;
     /// Lists drives without touching any network share.
     fn devices(&self) -> Vec<Device>;
-    fn keep_awake(&self) -> io::Result<AwakeGuard>;
+    /// Keeps the computer awake until the guard is dropped, and with `screen`
+    /// its screen on.
+    fn keep_awake(&self, screen: bool) -> io::Result<AwakeGuard>;
     /// Makes the external drive with the folder `path` safe to unplug. Every
     /// volume on that drive goes. Can take a few seconds.
     fn eject(&self, path: &Path) -> Result<(), EjectError>;
@@ -327,7 +340,7 @@ impl Platform for Unsupported {
     fn devices(&self) -> Vec<Device> {
         Vec::new()
     }
-    fn keep_awake(&self) -> io::Result<AwakeGuard> {
+    fn keep_awake(&self, _screen: bool) -> io::Result<AwakeGuard> {
         Err(io::ErrorKind::Unsupported.into())
     }
     fn eject(&self, _path: &Path) -> Result<(), EjectError> {

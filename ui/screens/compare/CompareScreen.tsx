@@ -54,7 +54,11 @@ export default function CompareScreen(p: {
           {end("left")}
           <Icon name="arrowRight" />
           {end("right")}
-          <span className="modechip">{modeLabel(view.mode)}</span>
+          <span className="chips">
+            <span className="modechip">{modeLabel(view.mode)}</span>
+            {!view.options.keepOld && <span className="modechip overwrites">Overwrite</span>}
+            {view.options.checkCopies && <span className="modechip">Check every file</span>}
+          </span>
         </header>
 
         {state.banner !== null && (
@@ -78,7 +82,7 @@ export default function CompareScreen(p: {
         view={view}
         busy={state.changing > 0}
         outOfDate={state.outOfDate}
-        onCompare={() => runCompare(api, dispatch, view.sides, view.mode)}
+        onCompare={() => runCompare(api, dispatch, view.sides, view.mode, view.options)}
         onSync={sync}
       />
 
@@ -86,6 +90,7 @@ export default function CompareScreen(p: {
         <RemovalDialog
           removals={removals}
           names={names}
+          keepOld={view.options.keepOld}
           busy={state.changing > 0}
           onConfirm={() => runSync(api, dispatch, true)}
           onClose={() => dispatch({ type: "closeConfirmation" })}

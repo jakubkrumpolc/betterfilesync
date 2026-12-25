@@ -19,6 +19,7 @@ import type { SettingsProblem } from "../bindings/SettingsProblem";
 import type { Side } from "../bindings/Side";
 import type { Sides } from "../bindings/Sides";
 import type { SpaceView } from "../bindings/SpaceView";
+import type { TransferOptions } from "../bindings/TransferOptions";
 import type { WarningView } from "../bindings/WarningView";
 import type { UpdateFailure } from "../bindings/UpdateFailure";
 import { type PanelState, sideNames } from "../state";
@@ -44,6 +45,29 @@ export function modeSentence(m: Mode): string {
     case "twoWay":
       return "Changes on either side are copied to the other.";
   }
+}
+
+/** What becomes of old versions, under the choice on the start screen. */
+export function oldVersionsSentence(keepOld: boolean, mode: Mode): string {
+  const which = mode === "update" ? "Replaced files" : "Replaced and removed files";
+  return keepOld
+    ? `${which} can be restored for 30 days.`
+    : `${which} are deleted for good. This needs less space.`;
+}
+
+/** What happens after copying, under the choice on the start screen. */
+export const checkSentence = (checkCopies: boolean): string =>
+  checkCopies
+    ? "Reads every copy back and compares it with the original. Takes longer."
+    : "Only the size and date of each copy are checked.";
+
+/** How a pair in Recent was synced, if not in the usual way. */
+export function optionsNote(options: TransferOptions | null): string | null {
+  const notes = [
+    ...(options?.keepOld === false ? ["overwrite"] : []),
+    ...(options?.checkCopies ? ["check files"] : []),
+  ];
+  return notes.length > 0 ? notes.join(", ") : null;
 }
 
 /** `\\server\share` and anything below it. */
@@ -125,14 +149,14 @@ export function totalsLabels(mode: Mode) {
 
 /**
  * How much a sync will copy, and the room there is for it on each side that
- * gets files. Replaced and removed files stay in the restore folder, so they
- * free no space.
+ * gets files. Replaced and removed files free space only when old versions
+ * aren't kept.
  */
 export function transferSize(view: CompareView): {
   heading: string;
   lines: { text: string; room: string | null }[];
 } {
-  const { writeBytes, writeFiles, freeBytes, totals } = view.review;
+  const { writeBytes, writeFiles, freeBytes, needBytes, old, totals } = view.review;
   const names = sideNames(view);
   const { moved } = totals;
   const moves =
@@ -146,8 +170,9 @@ export function transferSize(view: CompareView): {
     const free = freeBytes[side];
     if (free === null) return null;
     const now = fmtBytes(free);
-    if (free < writeBytes[side]) return `only ${now} free`;
-    const after = fmtBytes(free - writeBytes[side]);
+    if (free < needBytes[side]) return `only ${now} free`;
+    const freed = view.options.keepOld ? 0 : old[side].bytes;
+    const after = fmtBytes(free - writeBytes[side] + freed);
     // With files going both ways, both folders may be on the same drive.
     return to.length > 1 || after === now ? `${now} free` : `${now} free, about ${after} after`;
   };
@@ -184,6 +209,7 @@ export function warningText(
   w: WarningView,
   names: Sides<string>,
   mode: Mode,
+  keepOld = true,
 ): { strong: string; rest: string; files: string } {
   const more = w.count + (w.type === "removes" ? w.folders : 0) - w.first.length;
   const list = w.first.join(", ") + (more > 0 ? ` and ${fmtCount(more)} more` : "");
@@ -196,14 +222,14 @@ export function warningText(
           : `they're no longer on ${other}`;
       return {
         strong: `${removals(w.count, w.folders)} will be removed from ${names[w.side]}`,
-        rest: ` because ${why}. You can restore them for 30 days.`,
+        rest: ` because ${why}.${keepOld ? " You can restore them for 30 days." : ""}`,
         files: list,
       };
     }
     case "replacesNewer":
       return {
         strong: `${files(w.count)} on ${names.right} ${w.count === 1 ? "is" : "are"} newer`,
-        rest: " and will be replaced. You can restore the old versions for 30 days.",
+        rest: ` and will be replaced.${keepOld ? " You can restore the old versions for 30 days." : ""}`,
         files: list,
       };
     case "conflicts":
@@ -213,6 +239,25 @@ export function warningText(
         files: list,
       };
   }
+}
+
+/** How much is lost when old versions aren't kept; null when nothing is. */
+export function goneText(view: CompareView): { strong: string; rest: string } | null {
+  if (view.options.keepOld) return null;
+  const { old, removeFiles } = view.review;
+  const names = sideNames(view);
+  const sides = (["left", "right"] as const).filter((side) => old[side].files > 0);
+  if (sides.length === 0) return null;
+  const removed = removeFiles.left + removeFiles.right;
+  const replaced = old.left.files + old.right.files - removed;
+  const how = [
+    ...(replaced > 0 ? [`${fmtCount(replaced)} replaced`] : []),
+    ...(removed > 0 ? [`${fmtCount(removed)} removed`] : []),
+  ];
+  return {
+    strong: `${joined(sides.map((side) => `${files(old[side].files)} on ${names[side]}`))} will be deleted for good`,
+    rest: `: ${joined(how)}. Old versions aren't kept, so you can't restore them.`,
+  };
 }
 
 export type InfoLine = { text: string; categories: Category[]; title: string };
@@ -380,10 +425,17 @@ export function updateFailureText(f: UpdateFailure): string {
 export type LargeRemoval = Extract<GuardView, { type: "largeRemoval" }>;
 
 /** The question asked before a large removal. */
-export function confirmText(g: LargeRemoval, names: Sides<string>) {
+export function confirmText(g: LargeRemoval, names: Sides<string>, keepOld = true) {
+  const share = `That's ${Math.round((g.count / g.of) * 100)}% of the files there.`;
+  if (!keepOld) {
+    return {
+      title: `Delete ${files(g.count)} from ${names[g.side]} for good?`,
+      body: `${share} You can't restore them afterwards.`,
+    };
+  }
   return {
     title: `Remove ${files(g.count)} from ${names[g.side]}?`,
-    body: `That's ${Math.round((g.count / g.of) * 100)}% of the files there. They go to the restore folder and can be restored for 30 days.`,
+    body: `${share} They go to the restore folder and can be restored for 30 days.`,
   };
 }
 
@@ -466,12 +518,12 @@ export const STATE_ERROR =
 
 /**
  * What a sync did, in one line. `past` is for one in the history, whose old
- * files may be gone by now.
+ * files may be gone by now. Without `keepOld` they are gone already.
  */
 export function doneLine(
   report: { end: RunEndView; counts: DoneCountsView },
   names: Sides<string>,
-  past = false,
+  { past = false, keepOld = true } = {},
 ): string {
   const { copied, replaced, moved, renamed, removed, removedFolders, createdFolders, skipped } =
     report.counts;
@@ -480,12 +532,13 @@ export function doneLine(
   const count = (n: number) => (parts.length === 0 ? files(n) : fmtCount(n));
   if (copied > 0) parts.push(`${count(copied)} copied`);
   if (replaced > 0) {
-    const restorable = removed === 0 && !past ? " (old versions restorable for 30 days)" : "";
+    const restorable = removed === 0 && !past && keepOld ? " (old versions restorable for 30 days)" : "";
     parts.push(`${count(replaced)} replaced${restorable}`);
   }
   if (moved > 0) parts.push(`${count(moved)} moved`);
   if (removed > 0) {
-    parts.push(`${count(removed)} removed${past ? "" : " (restorable for 30 days)"}`);
+    const fate = keepOld ? " (restorable for 30 days)" : " for good";
+    parts.push(`${count(removed)} removed${past ? "" : fate}`);
   }
   if (removedFolders > 0) {
     parts.push(`${plural(removedFolders, "empty folder", "empty folders")} removed`);

@@ -274,6 +274,98 @@ fn random_scenarios_keep_every_invariant() {
     }
 }
 
+/// Without old versions, only what was to be replaced or removed is gone.
+#[test]
+fn random_scenarios_overwrite_nothing_else() {
+    for seed in 0..30 {
+        for mode in [Mode::Mirror, Mode::Update, Mode::TwoWay] {
+            let env = Env::new().overwriting();
+            random(seed, env.left(), env.right());
+            let before = PerSide::new(Snapshot::take(env.left()), Snapshot::take(env.right()));
+            let c = env.compare(mode);
+            env.sync(&c, &Selection::default());
+            for (side, root) in [(Side::Left, env.left()), (Side::Right, env.right())] {
+                assert_no_engine_files(root);
+                let now = Snapshot::take(root);
+                for (key, (path, hash)) in &before.get(side).files {
+                    let goes = c.comparison.items.get(key).is_some_and(|i| match i.action {
+                        Action::Replace(way) => way.target() == side,
+                        Action::Remove(on) => on == side,
+                        _ => false,
+                    });
+                    let same = now.files.get(key).is_some_and(|(_, h)| h == hash);
+                    assert!(goes || same, "seed {seed} {mode:?}: {path} on the {side:?}");
+                }
+            }
+            if mode == Mode::Mirror {
+                assert_mirrored(env.left(), env.right(), &[]);
+            }
+            env.assert_nothing_left_to_do(mode);
+        }
+    }
+}
+
+/// Old versions that go before the sync starts are room it can use.
+#[test]
+fn expired_versions_count_as_room() {
+    let env = Env::with_platform(Arc::new(SpacePlatform {
+        inner: platform::current(),
+        free: 1,
+    }));
+    write_file(env.left(), "big", b"12345", T0);
+    let blocked = |env: &Env| {
+        let guards = env
+            .engine
+            .check(&env.compare(Mode::Mirror), &Selection::default())
+            .1;
+        !guards.is_empty()
+    };
+    // On the side that isn't written nothing is cleaned up.
+    write_file(
+        env.left(),
+        ".filesync-restore/2020-01-01 00-00-00/x",
+        b"1234",
+        T0,
+    );
+    let young = chrono::Local::now().format(".filesync-restore/%Y-%m-%d %H-%M-%S/x");
+    write_file(env.right(), &young.to_string(), b"1234", T0);
+    assert!(blocked(&env));
+    write_file(
+        env.right(),
+        ".filesync-restore/2020-01-01 00-00-00/a/x",
+        b"1234",
+        T0,
+    );
+    assert!(!blocked(&env));
+    env.sync(&env.compare(Mode::Mirror), &Selection::default());
+    assert_eq!(read(env.right(), "big"), b"12345");
+    assert_eq!(read(env.right(), &young.to_string()), b"1234");
+}
+
+/// Replacing a file in place needs room for the new one beside the old one;
+/// what is removed first makes room.
+#[test]
+fn overwriting_needs_less_room() {
+    let room = |free| {
+        let inner = platform::current();
+        Env::with_platform(Arc::new(SpacePlatform { inner, free }))
+    };
+    for (env, fits) in [
+        (room(4), false),
+        (room(4).overwriting(), true),
+        (room(3).overwriting(), false),
+    ] {
+        write_file(env.left(), "chg", b"123456789", T0 + 100);
+        write_file(env.right(), "chg", b"12345678", T0);
+        write_file(env.right(), "gone", b"12345", T0);
+        let (_, guards) = env
+            .engine
+            .check(&env.compare(Mode::Mirror), &Selection::default());
+        let space = |g: &Guard| matches!(g, Guard::NotEnoughSpace { .. });
+        assert_eq!(!guards.iter().any(space), fits, "{guards:?}");
+    }
+}
+
 /// Only folders that will be empty are offered for removal, and all of them.
 #[test]
 fn random_mirrors_remove_exactly_the_folders_they_offer() {
@@ -539,6 +631,7 @@ fn request(l: &Path, r: &Path) -> CompareRequest {
         mode: Mode::Mirror,
         always_leave_out: vec![],
         find_moves: false,
+        keep_old: true,
     }
 }
 
@@ -1043,6 +1136,8 @@ struct NamedPlatform {
     inner: Arc<dyn Platform>,
     name: &'static str,
     awake_fails: bool,
+    /// What keep-awake was asked about the screen.
+    screen: Mutex<Vec<bool>>,
 }
 
 impl Platform for NamedPlatform {
@@ -1060,11 +1155,12 @@ impl Platform for NamedPlatform {
     fn devices(&self) -> Vec<Device> {
         self.inner.devices()
     }
-    fn keep_awake(&self) -> io::Result<AwakeGuard> {
+    fn keep_awake(&self, screen: bool) -> io::Result<AwakeGuard> {
+        self.screen.lock().unwrap().push(screen);
         if self.awake_fails {
             return Err(io::Error::other("no power requests here"));
         }
-        self.inner.keep_awake()
+        self.inner.keep_awake(screen)
     }
     fn eject(&self, path: &Path) -> Result<(), EjectError> {
         self.inner.eject(path)
@@ -1077,6 +1173,7 @@ fn keep_both_names_are_safe_for_any_device_name() {
         inner: platform::current(),
         name: "Local Disk (D:)",
         awake_fails: false,
+        screen: Mutex::default(),
     }));
     write_file(env.left(), "a.txt", b"left", T0);
     write_file(env.right(), "a.txt", b"right", T0 + 100);
@@ -1096,6 +1193,7 @@ fn sync_runs_without_keep_awake() {
         inner: platform::current(),
         name: "This PC",
         awake_fails: true,
+        screen: Mutex::default(),
     }));
     write_file(env.left(), "a", b"a", T0);
     let rep = env.sync(&env.compare(Mode::Mirror), &Selection::default());
@@ -1396,4 +1494,32 @@ fn shuffled_after_a_sync(env: &Env, mode: Mode, seed: u64) {
             _ => {}
         }
     }
+}
+
+#[test]
+fn the_screen_is_kept_on_only_when_asked() {
+    let platform = Arc::new(NamedPlatform {
+        inner: platform::current(),
+        name: "PC",
+        awake_fails: false,
+        screen: Mutex::default(),
+    });
+    let env = Env::with_platform(platform.clone());
+    for keep_screen_on in [false, true] {
+        let opts = ExecOptions {
+            keep_screen_on,
+            ..ExecOptions::default()
+        };
+        env.engine
+            .sync(
+                &env.compare(Mode::Mirror),
+                &Selection::default(),
+                true,
+                &opts,
+                &Control::default(),
+                &NullSink,
+            )
+            .unwrap();
+    }
+    assert_eq!(*platform.screen.lock().unwrap(), [false, true]);
 }

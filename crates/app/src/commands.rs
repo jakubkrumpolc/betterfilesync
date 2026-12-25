@@ -17,8 +17,8 @@ use crate::views::{
     AppError, CompareOutcome, DeviceTile, EjectOutcome, FolderRowView, FolderStatus, HistoryView,
     ItemPage, ItemQueryView, LiveFolderPage, LogPage, LogQuery, ProgressView, RecentResult,
     RecentView, ScanProgressView, SelectionResult, SettingsError, SettingsProblem, SettingsResult,
-    SettingsView, Sides, SpeedView, SyncOutcome, ThemeChoice, UnreachableReason, WindowLook,
-    display_path,
+    SettingsView, Sides, SpeedView, SyncOutcome, ThemeChoice, TransferOptions, UnreachableReason,
+    WindowLook, display_path,
 };
 use filesync_engine::excludes::DEFAULT_EXCLUDES;
 use filesync_engine::platform::WAKE_TIMEOUT;
@@ -118,6 +118,7 @@ pub async fn start_compare(
     left: String,
     right: String,
     mode: Mode,
+    options: TransferOptions,
 ) -> Result<CompareOutcome, AppError> {
     blocking(Arc::clone(&core), move |core| {
         let throttle = PerSide::new(Throttle::new(PROGRESS_EVERY), Throttle::new(PROGRESS_EVERY));
@@ -130,7 +131,7 @@ pub async fn start_compare(
                 let _ = app.emit(COMPARE_PROGRESS, view);
             }
         };
-        core.compare(&left, &right, mode, &progress)
+        core.compare(&left, &right, mode, options, &progress)
     })
     .await
     .map_err(io)?
@@ -463,6 +464,7 @@ pub async fn settings_get(app: AppHandle) -> SettingsView {
             check_copies: false,
             find_moves: true,
             check_updates: true,
+            keep_screen_on: false,
         }
     })
 }
@@ -511,6 +513,14 @@ pub async fn settings_set_find_moves(app: AppHandle, on: bool) -> SettingsResult
 pub async fn settings_set_check_updates(app: AppHandle, on: bool) -> SettingsResult {
     edit_settings(app, "settings_set_check_updates", move |s| {
         s.choose(|c| c.check_updates = on)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn settings_set_keep_screen_on(app: AppHandle, on: bool) -> SettingsResult {
+    edit_settings(app, "settings_set_keep_screen_on", move |s| {
+        s.choose(|c| c.keep_screen_on = on)
     })
     .await
 }

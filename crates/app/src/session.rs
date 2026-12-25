@@ -1,6 +1,6 @@
 //! One finished compare and what the user chose on it.
 
-use crate::views::{FolderRowView, ReviewView, RowsUnder, SelectionResult};
+use crate::views::{FolderRowView, ReviewView, RowsUnder, SelectionResult, TransferOptions};
 use crate::views::{folder_row_view, review_view};
 use filesync_engine::guards::check_guards;
 use filesync_engine::summary::{folder_rows, summarize};
@@ -10,8 +10,11 @@ use std::sync::Arc;
 pub struct Session {
     pub compared: Arc<Compared>,
     pub selection: Selection,
-    /// Free bytes on each side, read once when the compare finished
-    /// (ruling A3); `u64::MAX` when unknown.
+    /// Read every copy back and compare it with its original.
+    pub check_copies: bool,
+    /// The room on each side ([`Engine::room`](filesync_engine::Engine::room)),
+    /// read once when the compare finished (ruling A3); `u64::MAX` when
+    /// unknown.
     pub free: PerSide<u64>,
     /// The pair's Recent entry, where left-out folders are remembered.
     pub recent_id: String,
@@ -27,8 +30,16 @@ impl Session {
     pub fn review(&self) -> ReviewView {
         let cmp = &self.compared.comparison;
         let summary = summarize(cmp, &self.selection);
-        let guards = check_guards(cmp, &summary, self.free);
-        review_view(&summary, &guards, &self.free)
+        let keep_old = self.compared.keep_old;
+        let guards = check_guards(cmp, &summary, self.free, keep_old);
+        review_view(&summary, &guards, &self.free, keep_old)
+    }
+
+    pub fn options(&self) -> TransferOptions {
+        TransferOptions {
+            keep_old: self.compared.keep_old,
+            check_copies: self.check_copies,
+        }
     }
 
     /// The folder rows directly under `parent`.

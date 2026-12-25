@@ -1,10 +1,9 @@
-import { type Dispatch, useRef } from "react";
+import { type Dispatch, useEffect, useRef } from "react";
 import { useApi } from "../../api";
-import type { RecentView } from "../../bindings/RecentView";
 import type { Side } from "../../bindings/Side";
 import { Banner, Button, Segmented } from "../../components/controls";
 import { Icon } from "../../components/Icon";
-import { modeLabel, modeSentence } from "../../lib/text";
+import { checkSentence, modeLabel, modeSentence, oldVersionsSentence } from "../../lib/text";
 import { runCompare } from "../../runs";
 import type { Action, AppState, PanelState } from "../../state";
 import UpdateNotice from "../../updates/UpdateNotice";
@@ -15,14 +14,23 @@ import "./start.css";
 import { useFolderChecks } from "./useFolderChecks";
 import { useFolderDrop } from "./useFolderDrop";
 
-const SIDES: Side[] = ["left", "right"];
 const MODES = (["mirror", "twoWay", "update"] as const).map((value) => ({
   value,
   label: modeLabel(value),
 }));
 
+const OLD_VERSIONS: { value: "keep" | "overwrite"; label: string }[] = [
+  { value: "keep", label: "Keep 30 days" },
+  { value: "overwrite", label: "Overwrite" },
+];
+const CHECKS: { value: "quick" | "full"; label: string }[] = [
+  { value: "quick", label: "Quick check" },
+  { value: "full", label: "Check every file" },
+];
+
 export default function StartScreen(p: { state: AppState; dispatch: Dispatch<Action> }) {
   const { state, dispatch } = p;
+  const { options } = state;
   const api = useApi();
   const picking = useRef(false);
   const { refreshRecent } = useFolderChecks(state, dispatch);
@@ -44,19 +52,6 @@ export default function StartScreen(p: { state: AppState; dispatch: Dispatch<Act
     else dispatch({ type: "setPanel", side, panel: { ...panel, status: { type: "checking" } } });
   };
 
-  const openRecent = (entry: RecentView) => {
-    for (const side of SIDES) {
-      const { path, device } = entry[side];
-      const status: PanelState["status"] =
-        path === null
-          ? { type: "unreachable", path: "", reason: { type: "notConnected" }, server: null }
-          : { type: "checking" };
-      const panel = { path, status, memo: device, recentId: entry.id, recentSide: side };
-      dispatch({ type: "setPanel", side, panel });
-    }
-    dispatch({ type: "setMode", mode: entry.mode });
-  };
-
   const removeRecent = (id: string) => {
     api.recentRemove(id).then(
       ({ list, problem }) => {
@@ -76,7 +71,20 @@ export default function StartScreen(p: { state: AppState; dispatch: Dispatch<Act
       left: { path: left.status.path, device: left.status.device },
       right: { path: right.status.path, device: right.status.device },
     };
-    runCompare(api, dispatch, sides, state.mode);
+    runCompare(api, dispatch, sides, state.mode, options);
+  };
+  const go = state.compareWhenReady && ready;
+  const compareNow = useRef(compare);
+  compareNow.current = compare;
+  useEffect(() => {
+    if (go) compareNow.current();
+  }, [go]);
+
+  const setCheckCopies = (checkCopies: boolean) => {
+    dispatch({ type: "setOptions", options: { checkCopies } });
+    api.settingsSetCheckCopies(checkCopies).catch((error) => {
+      console.error("FastFileSync: could not remember how to check copies", error);
+    });
   };
 
   const folderPanel = (side: Side, caption: string) => (
@@ -148,7 +156,37 @@ export default function StartScreen(p: { state: AppState; dispatch: Dispatch<Act
         </Button>
       </div>
 
-      <RecentList recent={state.recent} onOpen={openRecent} onRemove={removeRecent} />
+      <div className="start-options">
+        <div>
+          <h2>Old versions</h2>
+          <Segmented
+            label="Old versions"
+            options={OLD_VERSIONS}
+            value={options.keepOld ? "keep" : "overwrite"}
+            onChange={(v) => dispatch({ type: "setOptions", options: { keepOld: v === "keep" } })}
+          />
+          <p className={options.keepOld ? undefined : "start-risk"}>
+            {oldVersionsSentence(options.keepOld, state.mode)}
+          </p>
+        </div>
+        <div>
+          <h2>After copying</h2>
+          <Segmented
+            label="After copying"
+            options={CHECKS}
+            value={options.checkCopies ? "full" : "quick"}
+            onChange={(v) => setCheckCopies(v === "full")}
+          />
+          <p>{checkSentence(options.checkCopies)}</p>
+        </div>
+      </div>
+
+      <RecentList
+        recent={state.recent}
+        onOpen={(entry) => dispatch({ type: "openRecent", entry, compare: false })}
+        onCompare={(entry) => dispatch({ type: "openRecent", entry, compare: true })}
+        onRemove={removeRecent}
+      />
 
       {state.chooser !== null && (
         <FolderChooser

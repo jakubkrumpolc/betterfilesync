@@ -191,12 +191,37 @@ pub struct SkippedView {
     pub reason: SkipReasonView,
 }
 
+/// How the user wants a pair of folders to be synced, besides the mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct TransferOptions {
+    /// Keep replaced and removed files for 30 days. Otherwise they are gone
+    /// for good.
+    pub keep_old: bool,
+    /// Read every copy back and compare it with its original.
+    pub check_copies: bool,
+}
+
+impl Default for TransferOptions {
+    fn default() -> TransferOptions {
+        TransferOptions {
+            keep_old: true,
+            check_copies: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct ReviewView {
     pub totals: TotalsView,
     pub write_bytes: Sides<u64>,
+    // Files that are replaced on or removed from each side.
+    pub old: Sides<CountView>,
+    // The most room the sync needs on each side at any moment.
+    pub need_bytes: Sides<u64>,
     // Files to write into each side. Empty ones write no bytes.
     pub write_files: Sides<u64>,
     pub remove_files: Sides<u64>,
@@ -239,6 +264,7 @@ pub struct FolderRowView {
 #[ts(export)]
 pub struct CompareView {
     pub mode: Mode,
+    pub options: TransferOptions,
     pub sides: Sides<SideView>,
     pub review: ReviewView,
     pub rows: Vec<FolderRowView>,
@@ -751,6 +777,8 @@ pub struct RecentView {
     pub left: RecentSideView,
     pub right: RecentSideView,
     pub mode: Mode,
+    // None from a version that didn't have them.
+    pub options: Option<TransferOptions>,
     pub used_at_ms: i64,
 }
 
@@ -768,6 +796,8 @@ pub struct SettingsView {
     pub find_moves: bool,
     // Look for a new version when the app opens.
     pub check_updates: bool,
+    // Keep the screen on while a sync runs.
+    pub keep_screen_on: bool,
 }
 
 // A version newer than this one, and what's new in it.
@@ -1018,10 +1048,20 @@ fn sides(v: &PerSide<u64>) -> Sides<u64> {
     }
 }
 
-pub fn review_view(sum: &Summary, guards: &[Guard], free: &PerSide<u64>) -> ReviewView {
+pub fn review_view(
+    sum: &Summary,
+    guards: &[Guard],
+    free: &PerSide<u64>,
+    keep_old: bool,
+) -> ReviewView {
     ReviewView {
         totals: totals_view(&sum.totals),
         write_bytes: sides(&sum.write_bytes),
+        old: Sides {
+            left: count_view(&sum.old.left),
+            right: count_view(&sum.old.right),
+        },
+        need_bytes: sides(&sum.need_bytes(keep_old)),
         write_files: sides(&sum.write_files),
         remove_files: sides(&sum.remove_files),
         new_folders: sides(&sum.new_folders),
@@ -1309,6 +1349,8 @@ mod tests {
         Summary {
             totals: Totals::default(),
             write_bytes: PerSide::default(),
+            old: PerSide::default(),
+            peak_bytes: PerSide::default(),
             write_files: PerSide::default(),
             remove_files: PerSide::default(),
             new_folders: PerSide::default(),
@@ -1325,7 +1367,7 @@ mod tests {
 
     #[test]
     fn unknown_free_space_is_none() {
-        let v = review_view(&empty_summary(), &[], &PerSide::new(u64::MAX, 7));
+        let v = review_view(&empty_summary(), &[], &PerSide::new(u64::MAX, 7), true);
         assert_eq!(
             v.free_bytes,
             Sides {

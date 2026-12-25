@@ -30,6 +30,7 @@ import type { Sides } from "./bindings/Sides";
 import type { SpeedView } from "./bindings/SpeedView";
 import type { SyncOutcome } from "./bindings/SyncOutcome";
 import type { ThemeChoice } from "./bindings/ThemeChoice";
+import type { TransferOptions } from "./bindings/TransferOptions";
 import type { UpdateCheck } from "./bindings/UpdateCheck";
 import type { UpdateFailure } from "./bindings/UpdateFailure";
 import type { UpdateProgress } from "./bindings/UpdateProgress";
@@ -55,7 +56,12 @@ export interface Api {
   windowLook(): Promise<WindowLook>;
   listDevices(): Promise<DeviceTile[]>;
   inspectFolder(path: string): Promise<FolderStatus>;
-  startCompare(left: string, right: string, mode: Mode): Promise<CompareOutcome>;
+  startCompare(
+    left: string,
+    right: string,
+    mode: Mode,
+    options: TransferOptions,
+  ): Promise<CompareOutcome>;
   cancelCompare(): Promise<void>;
   folderRows(parent: string): Promise<FolderRowView[]>;
   setLeftOut(key: string, leftOut: boolean, expanded: string[]): Promise<SelectionResult>;
@@ -97,7 +103,9 @@ export interface Api {
   settingsRemove(name: string): Promise<SettingsResult>;
   /** Also makes the window light or dark; the page follows through `prefers-color-scheme`. */
   settingsSetTheme(theme: ThemeChoice): Promise<SettingsResult>;
+  /** For the next new pair of folders. */
   settingsSetCheckCopies(on: boolean): Promise<SettingsResult>;
+  settingsSetKeepScreenOn(on: boolean): Promise<SettingsResult>;
   settingsSetFindMoves(on: boolean): Promise<SettingsResult>;
   settingsSetCheckUpdates(on: boolean): Promise<SettingsResult>;
   /** Unless the user `asked`, only when Settings allows it and the last one is a day ago. */
@@ -139,7 +147,8 @@ export const realApi: Api = {
   windowLook: () => invoke("window_look"),
   listDevices: () => invoke("list_devices"),
   inspectFolder: (path) => invoke("inspect_folder", { path }),
-  startCompare: (left, right, mode) => invoke("start_compare", { left, right, mode }),
+  startCompare: (left, right, mode, options) =>
+    invoke("start_compare", { left, right, mode, options }),
   cancelCompare: () => invoke("cancel_compare"),
   folderRows: (parent) => invoke("folder_rows", { parent }),
   setLeftOut: (key, leftOut, expanded) => invoke("set_left_out", { key, leftOut, expanded }),
@@ -172,6 +181,7 @@ export const realApi: Api = {
   settingsRemove: (name) => invoke("settings_remove", { name }),
   settingsSetTheme: (theme) => invoke("settings_set_theme", { theme }),
   settingsSetCheckCopies: (on) => invoke("settings_set_check_copies", { on }),
+  settingsSetKeepScreenOn: (on) => invoke("settings_set_keep_screen_on", { on }),
   settingsSetFindMoves: (on) => invoke("settings_set_find_moves", { on }),
   settingsSetCheckUpdates: (on) => invoke("settings_set_check_updates", { on }),
   updateCheck: (asked) => invoke("update_check", { asked }),

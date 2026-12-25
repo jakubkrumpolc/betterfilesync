@@ -5,5 +5,6 @@ import type { ReviewView } from "./ReviewView";
 import type { SettingsProblem } from "./SettingsProblem";
 import type { SideView } from "./SideView";
 import type { Sides } from "./Sides";
+import type { TransferOptions } from "./TransferOptions";
 
-export type CompareView = { mode: Mode, sides: Sides<SideView>, review: ReviewView, rows: Array<FolderRowView>, settingsProblem: SettingsProblem | null, recentProblem: string | null, };
+export type CompareView = { mode: Mode, options: TransferOptions, sides: Sides<SideView>, review: ReviewView, rows: Array<FolderRowView>, settingsProblem: SettingsProblem | null, recentProblem: string | null, };

@@ -43,6 +43,9 @@ pub struct CompareRequest {
     pub always_leave_out: Vec<String>,
     /// Recognise files that were moved or renamed on one side.
     pub find_moves: bool,
+    /// Keep what the sync replaces or removes in the restore folder. Without
+    /// it that is gone for good.
+    pub keep_old: bool,
 }
 
 /// How far one side's scan has got.
@@ -65,6 +68,8 @@ pub struct Compared {
     pub state: Option<PairState>,
     /// The engine's temporary files left by an earlier run that stopped.
     pub tmp_leftovers: PerSide<Vec<RelPath>>,
+    /// As asked for in [`CompareRequest::keep_old`].
+    pub keep_old: bool,
 }
 
 impl Compared {
@@ -191,24 +196,33 @@ impl Engine {
             pair,
             state,
             tmp_leftovers,
+            keep_old: req.keep_old,
         })
     }
 
-    /// The Review screen's summary and the guard rails that fire. Free space
-    /// the platform can't tell counts as unlimited.
+    /// The Review screen's summary and the guard rails that fire.
     pub fn check(&self, c: &Compared, sel: &Selection) -> (Summary, Vec<Guard>) {
         let summary = summarize(&c.comparison, sel);
-        let free = |s: Side| {
-            self.platform
-                .space(&c.sides.get(s).path)
-                .map_or(u64::MAX, |sp| sp.free)
-        };
-        let guards = check_guards(
-            &c.comparison,
-            &summary,
-            PerSide::new(free(Side::Left), free(Side::Right)),
-        );
+        let guards = check_guards(&c.comparison, &summary, self.room(c), c.keep_old);
         (summary, guards)
+    }
+
+    /// The room a sync has on each side: what is free, and what the old
+    /// versions take that it deletes before it starts. Free space the
+    /// platform can't tell counts as unlimited.
+    pub fn room(&self, c: &Compared) -> PerSide<u64> {
+        let now = Local::now();
+        let room = |s: Side| {
+            let root = &c.sides.get(s).path;
+            let expired = match written_sides(c.mode).contains(&s) {
+                true => restore::expired_bytes(root, now),
+                false => 0,
+            };
+            self.platform
+                .space(root)
+                .map_or(u64::MAX, |sp| sp.free.saturating_add(expired))
+        };
+        PerSide::new(room(Side::Left), room(Side::Right))
     }
 
     /// Runs the sync. First each folder must still resolve to the location
@@ -225,7 +239,8 @@ impl Engine {
     /// connection or a pause is waited out like a lost connection.
     /// Afterwards the pair state is stored (Update and Two-way only) and the
     /// run log written; `report.log_path` stays `None` if the log can't be
-    /// written.
+    /// written. Whether old versions are kept is up to `c`, not `opts`, as
+    /// that is what the user was shown.
     pub fn sync(
         &self,
         c: &Compared,
@@ -273,7 +288,7 @@ impl Engine {
             }
         }
         // Not being able to keep the computer awake is no reason not to sync.
-        let awake = self.platform.keep_awake().ok();
+        let awake = self.platform.keep_awake(opts.keep_screen_on).ok();
         let plan = Arc::new(c.plan(sel));
         sink.planned(&plan);
         let roots = PerSide::new(c.sides.left.path.clone(), c.sides.right.path.clone());
@@ -287,7 +302,11 @@ impl Engine {
             platform: &*self.platform,
             sides: &c.sides,
         };
-        let mut report = exec::execute(&plan, &roots, &fs, &bins, opts, control, sink);
+        let opts = ExecOptions {
+            keep_old: c.keep_old,
+            ..*opts
+        };
+        let mut report = exec::execute(&plan, &roots, &fs, &bins, &opts, control, sink);
         drop(awake);
         if c.mode != Mode::Mirror {
             let next = next_state(c.state.as_ref(), &c.comparison, sel, &plan, &report);
@@ -367,6 +386,10 @@ impl Fs for SameFolders<'_> {
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.fs.rename(from, to)
+    }
+
+    fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.fs.replace(from, to)
     }
 
     fn create_dir_all(&self, p: &Path) -> io::Result<()> {

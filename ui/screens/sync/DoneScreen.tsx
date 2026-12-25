@@ -110,7 +110,7 @@ export function DoneSummary(p: {
 }) {
   const { view, report, speed } = p;
   const api = useApi();
-  const line = doneLine(report, sideNames(view));
+  const line = doneLine(report, sideNames(view), { keepOld: view.options.keepOld });
   const problems = useMemo(() => problemLines(report.problems), [report]);
 
   useEffect(() => {

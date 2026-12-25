@@ -4,7 +4,7 @@ use crate::compare::{Action, Comparison, Item};
 use crate::kept::KeptFolders;
 use crate::model::{Kind, Meta, Mode, PerSide, Side};
 use crate::paths::{Key, RelPath};
-use crate::selection::Selection;
+use crate::selection::{Selection, present};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -23,6 +23,10 @@ pub struct Op {
     /// The key of the comparison item this op came from.
     pub key: Key,
     pub kind: OpKind,
+    /// What the comparison saw of the file that the op removes or replaces.
+    /// Without it, that file is always kept in the restore folder. A move's
+    /// old file has none: the user was told that it moves, not that it goes.
+    pub old: Option<Meta>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -285,9 +289,30 @@ pub fn build_plan(cmp: &Comparison, sel: &Selection, opts: &PlanOptions) -> Plan
     let ops = ops
         .into_iter()
         .enumerate()
-        .map(|(id, (key, kind))| Op { id, key, kind })
+        .map(|(id, (key, kind))| Op {
+            id,
+            old: old_file(&cmp.items[&key], &kind),
+            key,
+            kind,
+        })
         .collect();
     Plan { ops, bytes_total }
+}
+
+/// See [`Op::old`].
+fn old_file(item: &Item, op: &OpKind) -> Option<Meta> {
+    let goes = matches!(
+        op,
+        OpKind::Remove {
+            kind: Kind::File,
+            ..
+        } | OpKind::Copy {
+            replace: Some(_),
+            ..
+        }
+    );
+    let there = present(item, op.target_side())?;
+    (goes && there.kind == Kind::File).then_some(there.meta)
 }
 
 fn side_of(item: &Item, side: Side) -> Option<&crate::model::Present> {

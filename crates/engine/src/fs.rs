@@ -64,10 +64,14 @@ pub trait Fs: Send + Sync {
     ) -> io::Result<bool>;
     /// Never replaces an existing `to` (`AlreadyExists`).
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+    /// Renames `from` over the file at `to`, which is gone then. If it fails,
+    /// both are as they were.
+    fn replace(&self, from: &Path, to: &Path) -> io::Result<()>;
     fn create_dir_all(&self, p: &Path) -> io::Result<()>;
     /// `DirectoryNotEmpty` when the folder has contents.
     fn remove_empty_dir(&self, p: &Path) -> io::Result<()>;
-    /// Used only for the engine's own temporary files.
+    /// For the engine's own temporary files, and for the user's only when old
+    /// versions aren't kept.
     fn remove_file(&self, p: &Path) -> io::Result<()>;
     fn set_attributes(&self, p: &Path, readonly: bool, hidden: bool) -> io::Result<()>;
     fn reachable(&self, root: &Path) -> bool;
@@ -315,6 +319,10 @@ impl Fs for RealFs {
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         platform::rename_no_replace(&long_path(from), &long_path(to))
+    }
+
+    fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        platform::rename_over(&long_path(from), &long_path(to))
     }
 
     fn create_dir_all(&self, p: &Path) -> io::Result<()> {

@@ -62,11 +62,25 @@ struct Case {
     setup: fn(&Env),
     /// Recognise moved files, and check every copy.
     moves_and_checks: bool,
+    /// Don't keep old versions.
+    overwrite: bool,
 }
 
 impl Case {
+    fn overwriting(self) -> Case {
+        Case {
+            overwrite: true,
+            ..self
+        }
+    }
+
     fn env(&self) -> Env {
         let env = Env::new();
+        let env = if self.overwrite {
+            env.overwriting()
+        } else {
+            env
+        };
         let env = if self.moves_and_checks {
             env.finding_moves()
         } else {
@@ -100,6 +114,11 @@ fn calls_of(case: Case) -> (Vec<Call>, PerSide<PathBuf>) {
     );
     if mode != Mode::TwoWay {
         assert_no_engine_files(env.left());
+    }
+    // A move that turns out not to be one still keeps the old file.
+    if case.overwrite && !case.moves_and_checks {
+        assert_no_engine_files(env.left());
+        assert_no_engine_files(env.right());
     }
     let roots = PerSide::new(c.sides.left.path.clone(), c.sides.right.path.clone());
     (fs.log(), roots)
@@ -140,6 +159,10 @@ fn panic_message(e: &(dyn Any + Send)) -> String {
         .cloned()
         .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
         .unwrap_or_else(|| "a panic without a message".to_string())
+}
+
+fn hashes(s: &Snapshot) -> HashSet<blake3::Hash> {
+    s.files.values().map(|(_, h)| *h).collect()
 }
 
 /// One faulted sync of a fresh setup, then a normal one, with every check.
@@ -193,6 +216,16 @@ fn check_point(case: Case, k: usize, fault: Fault, fires_at: Option<usize>) {
         }
     }
     left_unchanged();
+    // A file being replaced is there at every moment, old or new.
+    if case.overwrite {
+        for root in [env.left(), env.right()] {
+            let now = Snapshot::take(root);
+            for path in bl.files.keys().filter(|k| br.files.contains_key(*k)) {
+                let there = now.files.contains_key(path);
+                assert!(there, "{path:?} is missing under {}", root.display());
+            }
+        }
+    }
 
     // A normal sync afterwards converges.
     env.sync(&env.compare(mode), &Selection::default());
@@ -201,8 +234,18 @@ fn check_point(case: Case, k: usize, fault: Fault, fires_at: Option<usize>) {
     }
     left_unchanged();
     env.assert_nothing_left_to_do(mode);
-    assert_no_data_lost(&bl, env.left());
-    assert_no_data_lost(&br, env.right());
+    if case.overwrite {
+        // What both sides had, if only at another path, both still have.
+        let (had_l, had_r) = (hashes(&bl), hashes(&br));
+        for root in [env.left(), env.right()] {
+            let now = hashes(&Snapshot::take(root));
+            let kept = had_l.intersection(&had_r).all(|h| now.contains(h));
+            assert!(kept, "lost under {}", root.display());
+        }
+    } else {
+        assert_no_data_lost(&bl, env.left());
+        assert_no_data_lost(&br, env.right());
+    }
     for root in [env.left(), env.right()] {
         let tmp = tmp_files(root);
         assert!(tmp.is_empty(), "temporary files left: {tmp:?}");
@@ -231,7 +274,7 @@ fn check_every_fault_point(case: Case) {
     let (log, roots) = calls_of(case);
     let n = log.len();
     let copies: Vec<usize> = (0..n).filter(|&i| log[i].method == "copy_to_tmp").collect();
-    assert!(n >= 20 && !copies.is_empty(), "{mode:?}: only {n} calls");
+    assert!(n >= 15 && !copies.is_empty(), "{mode:?}: only {n} calls");
     let shown = |i: usize| describe(&log[i], &roots);
     let mut failures = Vec::new();
     for k in 0..n {
@@ -311,7 +354,25 @@ fn plain(mode: Mode, setup: fn(&Env)) -> Case {
         mode,
         setup,
         moves_and_checks: false,
+        overwrite: false,
     }
+}
+
+#[test]
+fn every_fault_point_is_safe_when_overwriting_in_mirror() {
+    let case = plain(Mode::Mirror, |e| all_differences(e.left(), e.right()));
+    check_every_fault_point(case.overwriting());
+}
+
+#[test]
+fn every_fault_point_is_safe_when_overwriting_in_two_way() {
+    check_every_fault_point(plain(Mode::TwoWay, two_way_changes).overwriting());
+}
+
+#[test]
+fn every_fault_point_is_safe_when_overwriting_with_moves() {
+    let mirror = moving(Mode::Mirror, |e| moved_files(e, Mode::Mirror));
+    check_every_fault_point(mirror.overwriting());
 }
 
 /// After a sync: a folder renamed on the left, a file renamed in place, a
@@ -337,6 +398,7 @@ fn moving(mode: Mode, setup: fn(&Env)) -> Case {
         mode,
         setup,
         moves_and_checks: true,
+        overwrite: false,
     }
 }
 

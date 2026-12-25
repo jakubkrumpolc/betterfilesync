@@ -41,6 +41,14 @@ export default function App({ api = realApi, initial = initialState, theme }: Pr
     };
   }, [api, theme]);
 
+  // How the last new pair was checked is how the next one starts.
+  useEffect(() => {
+    api.settingsGet().then(
+      ({ checkCopies }) => dispatch({ type: "settingsLoaded", checkCopies }),
+      (error) => console.error("FastFileSync: could not read the settings", error),
+    );
+  }, [api]);
+
   // Here rather than on the Comparing screen, so no early event is missed.
   useEffect(
     () =>

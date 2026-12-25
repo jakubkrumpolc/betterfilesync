@@ -82,3 +82,5 @@ Run these in the app, with test folders only, as in Setup above.
 | A23 | History shows the transfers from before 0.3.0. "Use these folders" says which drive is missing when the SSD is unplugged. | pending (owner) | |
 | A24 | The first start of FastFileSync brings over the settings, Recent and History of FileSync 0.3.0; after FileSync is uninstalled they are still there. | pending (owner) | |
 | A25 | The first real update (to the version after 0.4.0): the notice shows, the app closes, installs and opens again as the new version. | pending (owner) | |
+| A26 | "Overwrite" on the exFAT SSD and on the NAS: changed files are replaced, removed ones are gone, and there is no new restore folder. | pending (owner) | |
+| A27 | "Keep the screen on" on: the screen stays on during a transfer longer than the PC's screen timeout, and turns off as usual afterwards. | pending (owner) | |

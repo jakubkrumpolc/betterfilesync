@@ -3,7 +3,7 @@ import type { CompareView } from "../../bindings/CompareView";
 import type { WarningView } from "../../bindings/WarningView";
 import { Button } from "../../components/controls";
 import { Icon } from "../../components/Icon";
-import { infoLines, RECENT_PROBLEM, settingsProblemText, warningText } from "../../lib/text";
+import { goneText, infoLines, RECENT_PROBLEM, settingsProblemText, warningText } from "../../lib/text";
 import { sideNames } from "../../state";
 
 /** The files list each warning's Review opens. */
@@ -23,9 +23,10 @@ export default function Warnings(p: {
   view: CompareView;
   onReview(categories: Category[], title: string): void;
 }) {
-  const { review, mode, settingsProblem, recentProblem } = p.view;
+  const { review, mode, options, settingsProblem, recentProblem } = p.view;
   const settings = settingsProblem && settingsProblemText(settingsProblem);
   const names = sideNames(p.view);
+  const gone = goneText(p.view);
   const reviewButton = (categories: Category[], title: string) => (
     <Button variant="secondary" onClick={() => p.onReview(categories, title)}>
       Review
@@ -33,7 +34,7 @@ export default function Warnings(p: {
   );
   return (
     <>
-      {(settings || review.warnings.length > 0) && (
+      {(settings || gone || review.warnings.length > 0) && (
         <div className="warn">
           {settings && (
             <div className="warn-entry">
@@ -45,8 +46,18 @@ export default function Warnings(p: {
               </p>
             </div>
           )}
+          {gone && (
+            <div className="warn-entry">
+              <Icon name="warning" />
+              <p>
+                <b>{gone.strong}</b>
+                {gone.rest}
+              </p>
+              {reviewButton(["changed", "replacesNewer", "remove"], "Files to replace or remove")}
+            </div>
+          )}
           {review.warnings.map((w, i) => {
-            const text = warningText(w, names, mode);
+            const text = warningText(w, names, mode, options.keepOld);
             const { categories, title } =
               w.type === "removes" && w.count === 0 ? FOLDER_REMOVALS : REVIEWS[w.type];
             return (

@@ -4,7 +4,7 @@
 use filesync_app::core::AppCore;
 use filesync_app::views::{
     ActionView, AppError, CompareOutcome, CompareView, ConflictView, FolderRowView, ItemPage,
-    ItemQueryView, NoteView, SettingsProblem,
+    ItemQueryView, NoteView, SettingsProblem, TransferOptions,
 };
 use filesync_engine::fs::RealFs;
 use filesync_engine::platform::{self, AwakeGuard, Device, Space};
@@ -52,7 +52,13 @@ impl Env {
 
     fn compare(&self, mode: Mode) -> CompareOutcome {
         self.core
-            .compare(s(&self.left), s(&self.right), mode, &|_| {})
+            .compare(
+                s(&self.left),
+                s(&self.right),
+                mode,
+                TransferOptions::default(),
+                &|_| {},
+            )
             .unwrap()
     }
 
@@ -133,6 +139,7 @@ fn overlap_is_an_outcome() {
             s(&env.left),
             s(&env.left.join("inner")),
             Mode::Mirror,
+            TransferOptions::default(),
             &|_| {},
         )
         .unwrap();
@@ -148,6 +155,7 @@ fn missing_folder_is_unreachable() {
             s(&env.left.join("missing")),
             s(&env.right),
             Mode::Mirror,
+            TransferOptions::default(),
             &|_| {},
         )
         .unwrap();
@@ -177,7 +185,13 @@ fn cancel_from_progress_cancels() {
     };
     let out = env
         .core
-        .compare(s(&env.left), s(&env.right), Mode::Mirror, &progress)
+        .compare(
+            s(&env.left),
+            s(&env.right),
+            Mode::Mirror,
+            TransferOptions::default(),
+            &progress,
+        )
         .unwrap();
     assert_eq!(out, CompareOutcome::Cancelled);
     assert!(calls.load(Ordering::SeqCst) >= 1);
@@ -271,6 +285,7 @@ fn opt_in_only_for_deleted_on_right() {
         mode: Mode::Update,
         always_leave_out: vec![],
         find_moves: false,
+        keep_old: true,
     };
     let c = env
         .core
@@ -383,8 +398,8 @@ impl Platform for CountingPlatform {
     fn devices(&self) -> Vec<Device> {
         self.inner.devices()
     }
-    fn keep_awake(&self) -> io::Result<AwakeGuard> {
-        self.inner.keep_awake()
+    fn keep_awake(&self, _: bool) -> io::Result<AwakeGuard> {
+        self.inner.keep_awake(false)
     }
     fn eject(&self, path: &Path) -> Result<(), filesync_engine::EjectError> {
         self.inner.eject(path)

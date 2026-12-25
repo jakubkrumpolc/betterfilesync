@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import { fixtureCompare, fixtureLeftStatus, fixtureRecent, fixtureRightStatus } from "./demo/fixtures";
 import { type AppState, type PanelState, initialState, reducer, sideNames } from "./state";
 
@@ -193,4 +193,54 @@ test("a problem with Recent stays until the next compare", () => {
   expect(s.compare?.recentProblem).toBe("disk full");
   // A change that isn't saved says nothing about it.
   expect(change(s, null).compare?.recentProblem).toBe("disk full");
+});
+
+describe("old versions", () => {
+  const panel = (path: string | null): PanelState => ({
+    path,
+    status: path === null ? { type: "empty" } : { type: "checking" },
+    memo: null,
+    recentId: null,
+    recentSide: null,
+  });
+  const overwriting = (left: string | null, right: string | null): AppState => ({
+    ...initialState,
+    panels: { left: panel(left), right: panel(right) },
+    options: { keepOld: false, checkCopies: true },
+  });
+
+  test("are kept again once a folder of the pair is another one", () => {
+    const pick = (s: AppState, path: string) =>
+      reducer(s, { type: "setPanel", side: "right", panel: panel(path) }).options;
+    expect(pick(overwriting("E:\\a", "F:\\a"), "G:\\a")).toEqual({ keepOld: true, checkCopies: true });
+    // The same folder looked at again, or the pair's first two folders.
+    expect(pick(overwriting("E:\\a", "F:\\a"), "F:\\a").keepOld).toBe(false);
+    expect(pick(overwriting("E:\\a", null), "F:\\a").keepOld).toBe(false);
+  });
+
+  test("are kept again after a swap, which overwrites the other folder", () => {
+    const swapped = reducer(overwriting("E:\\a", "F:\\a"), { type: "swapPanels" });
+    expect(swapped.options.keepOld).toBe(true);
+  });
+
+  test("a Recent pair from an earlier version keeps them", () => {
+    const [entry] = fixtureRecent;
+    const s = reducer(overwriting(null, null), {
+      type: "openRecent",
+      entry: { ...entry, options: null },
+      compare: false,
+    });
+    expect(s.options).toEqual({ keepOld: true, checkCopies: true });
+    const again = reducer(s, {
+      type: "openRecent",
+      entry: { ...entry, options: { keepOld: false, checkCopies: false } },
+      compare: false,
+    });
+    expect(again.options).toEqual({ keepOld: false, checkCopies: false });
+  });
+
+  test("the saved check doesn't undo a choice", () => {
+    const s = reducer(overwriting(null, null), { type: "settingsLoaded", checkCopies: false });
+    expect(s.options).toEqual({ keepOld: false, checkCopies: true });
+  });
 });

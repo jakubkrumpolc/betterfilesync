@@ -27,7 +27,12 @@ impl Guard {
 }
 
 /// Guards that fire, in order: empty source, space (left, right), removals (left, right).
-pub fn check_guards(cmp: &Comparison, sum: &Summary, free: PerSide<u64>) -> Vec<Guard> {
+pub fn check_guards(
+    cmp: &Comparison,
+    sum: &Summary,
+    free: PerSide<u64>,
+    keep_old: bool,
+) -> Vec<Guard> {
     let mut out = Vec::new();
     let empty_source =
         cmp.mode == Mode::Mirror && cmp.entries.left == 0 && sum.side_files.right > 0;
@@ -35,7 +40,7 @@ pub fn check_guards(cmp: &Comparison, sum: &Summary, free: PerSide<u64>) -> Vec<
         out.push(Guard::EmptySourceMirror);
     }
     for side in [Side::Left, Side::Right] {
-        let (need, free) = (*sum.write_bytes.get(side), *free.get(side));
+        let (need, free) = (*sum.need_bytes(keep_old).get(side), *free.get(side));
         if need > free {
             out.push(Guard::NotEnoughSpace { side, need, free });
         }
@@ -69,6 +74,7 @@ mod tests {
             c,
             &summarize(c, &Selection::default()),
             PerSide::new(free, free),
+            true,
         )
     }
     fn mirror(l: &[(String, u64, i64)], r: &[(String, u64, i64)]) -> Comparison {
@@ -160,7 +166,13 @@ mod tests {
         let mut sel = Selection::default();
         sel.left_out.insert(key("old"));
         assert!(
-            check_guards(&c, &summarize(&c, &sel), PerSide::new(u64::MAX, u64::MAX)).is_empty()
+            check_guards(
+                &c,
+                &summarize(&c, &sel),
+                PerSide::new(u64::MAX, u64::MAX),
+                true
+            )
+            .is_empty()
         );
     }
 

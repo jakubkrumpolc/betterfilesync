@@ -163,6 +163,7 @@ pub fn run() {
             commands::settings_remove,
             commands::settings_set_theme,
             commands::settings_set_check_copies,
+            commands::settings_set_keep_screen_on,
             commands::settings_set_find_moves,
             commands::settings_set_check_updates,
             update::update_check,

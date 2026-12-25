@@ -73,7 +73,7 @@ export function makeFakeApi(overrides: Partial<Api> = {}): Api & { emit: Emitter
   const done = () => Promise.resolve();
 
   const api: Api = {
-    appVersion: vi.fn(async () => "0.4.0"),
+    appVersion: vi.fn(async () => "0.5.0"),
     windowLook: vi.fn(async () => fixtureLook),
     listDevices: vi.fn(async () => fixtureDevices),
     inspectFolder: vi.fn(async () => fixtureLeftStatus),
@@ -116,6 +116,10 @@ export function makeFakeApi(overrides: Partial<Api> = {}): Api & { emit: Emitter
     settingsSetCheckCopies: vi.fn(async (checkCopies) => ({
       type: "saved" as const,
       settings: { ...fixtureSettings, checkCopies },
+    })),
+    settingsSetKeepScreenOn: vi.fn(async (keepScreenOn) => ({
+      type: "saved" as const,
+      settings: { ...fixtureSettings, keepScreenOn },
     })),
     settingsSetFindMoves: vi.fn(async (findMoves) => ({
       type: "saved" as const,

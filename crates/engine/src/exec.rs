@@ -36,6 +36,9 @@ const LARGE: u64 = 1024 * 1024;
 /// See [`ExecOptions::parallel_copies`].
 pub const SMALL_AT_ONCE: usize = 8;
 
+/// How many large files are copied at the same time, unless told otherwise.
+pub const LARGE_AT_ONCE: usize = 4;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecOptions {
@@ -49,14 +52,23 @@ pub struct ExecOptions {
     /// Read every copy back from its drive and compare it with the source
     /// before it takes its place.
     pub check_copies: bool,
+    /// Keep what is replaced or removed in the restore folder. Without it
+    /// such a file is gone for good, if it is still the one the comparison
+    /// saw ([`Op::old`]); any other is kept all the same.
+    pub keep_old: bool,
+    /// Keep the screen on as well, not only the computer. For
+    /// [`Engine::sync`](crate::Engine::sync).
+    pub keep_screen_on: bool,
 }
 
 impl Default for ExecOptions {
     fn default() -> ExecOptions {
         ExecOptions {
-            parallel_copies: 4,
+            parallel_copies: LARGE_AT_ONCE,
             retry_every: Duration::from_secs(5),
             check_copies: false,
+            keep_old: true,
+            keep_screen_on: false,
         }
     }
 }
@@ -444,6 +456,7 @@ pub fn execute(
         bytes_done: Mutex::new(0),
         moved_aside: Mutex::default(),
         check_copies: opts.check_copies,
+        keep_old: opts.keep_old,
         copied_instead: Mutex::default(),
         old_stays: Mutex::default(),
         turns: PerSide::new(turns_on(&roots.left), turns_on(&roots.right)),
@@ -542,6 +555,8 @@ struct Ctx<'a> {
     moved_aside: Mutex<BTreeSet<usize>>,
     /// [`ExecOptions::check_copies`].
     check_copies: bool,
+    /// [`ExecOptions::keep_old`].
+    keep_old: bool,
     /// Moves that a copy took the place of, whatever became of it.
     copied_instead: Mutex<BTreeSet<usize>>,
     /// See [`RunReport::old_stays`].
@@ -763,6 +778,13 @@ impl Ctx<'_> {
                 .flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
                 .collect()
         })
+    }
+
+    /// Whether the file that is there `now` may be deleted for good: old
+    /// versions aren't kept, and it is the one the comparison saw.
+    fn may_go(&self, seen: Option<&Meta>, now: &Meta) -> bool {
+        !self.keep_old
+            && seen.is_some_and(|seen| seen.size == now.size && seen.mtime_ns == now.mtime_ns)
     }
 
     /// How many bytes an op reads, about.
@@ -1113,7 +1135,7 @@ fn run_op(
             .fs
             .rename(&from.to_os(root), &to.to_os(root))
             .map_err(Skip::from),
-        OpKind::Remove { path, .. } => remove(ctx, side, path),
+        OpKind::Remove { path, .. } => remove(ctx, side, path, op.old.as_ref()),
         OpKind::CreateDir { path, .. } => {
             ctx.fs.create_dir_all(&path.to_os(root)).map_err(Skip::from)
         }
@@ -1128,7 +1150,7 @@ fn run_op(
             op.id,
             *from,
             path,
-            replace.as_ref(),
+            replace.as_ref().map(|path| (path, op.old.as_ref())),
             expect,
             moved_aside,
             on_bytes,
@@ -1240,7 +1262,7 @@ fn in_folder<T>(
 
 /// Removes the old file of a move, once its source was copied.
 fn remove_moved(ctx: &Ctx, op: usize, side: Side, from: &RelPath) -> Result<(), Skip> {
-    remove(ctx, side, from).map_err(|mut skip| {
+    remove(ctx, side, from, None).map_err(|mut skip| {
         ctx.old_stays
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1256,16 +1278,39 @@ fn remove_moved(ctx: &Ctx, op: usize, side: Side, from: &RelPath) -> Result<(), 
 const CHANGED_SINCE: &str = "it changed after the comparison";
 const CHANGED_DURING: &str = "it changed while it was being copied";
 
-/// Moves the file or empty folder at `path` into the restore folder. A folder
-/// that still holds something gives `NotEmpty`. Already gone is done, as long
-/// as the side's folder is reachable (ruling R13).
-fn remove(ctx: &Ctx, side: Side, path: &RelPath) -> Result<(), Skip> {
+/// Moves the file or empty folder at `path` into the restore folder, or
+/// deletes it when old versions aren't kept. A folder that still holds
+/// something gives `NotEmpty`. Already gone is done, as long as the side's
+/// folder is reachable (ruling R13).
+fn remove(ctx: &Ctx, side: Side, path: &RelPath, old: Option<&Meta>) -> Result<(), Skip> {
     let (fs, bin) = (ctx.fs, ctx.bins.get(side));
-    match stat_expected(ctx, side, &path.to_os(ctx.roots.get(side)))? {
+    let there = path.to_os(ctx.roots.get(side));
+    match stat_expected(ctx, side, &there)? {
         None => Ok(()),
+        Some((Kind::File, now)) if ctx.may_go(old, &now) => {
+            Ok(writable(fs, &there, &now, || fs.remove_file(&there))?)
+        }
         Some((Kind::File, _)) => Ok(set_aside(ctx, side, path)?),
+        Some((Kind::Dir, _)) if !ctx.keep_old => Ok(fs.remove_empty_dir(&there)?),
         Some((Kind::Dir, _)) => Ok(bin.stash_empty_dir(fs, path)?),
     }
+}
+
+/// Runs `f`, which does away with the file at `path`. Windows refuses that
+/// for a read-only file, so it isn't one meanwhile; if `f` fails it is again.
+fn writable(
+    fs: &dyn Fs,
+    path: &Path,
+    now: &Meta,
+    f: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    if !now.readonly {
+        return f();
+    }
+    fs.set_attributes(path, false, now.hidden)?;
+    f().inspect_err(|_| {
+        let _ = fs.set_attributes(path, true, now.hidden);
+    })
 }
 
 /// Moves the file at `path` into the restore folder.
@@ -1282,7 +1327,8 @@ fn set_aside(ctx: &Ctx, side: Side, path: &RelPath) -> io::Result<()> {
 /// 5. the temporary file must have the source's size and time, and with
 ///    [`ExecOptions::check_copies`] the contents that were read in step 3;
 /// 6. move the file at the target, if any, into the restore folder;
-/// 7. rename the temporary file into place;
+/// 7. rename the temporary file into place, which is over the file at the
+///    target, without step 6, when old versions aren't kept;
 /// 8. set the read-only and hidden attributes, unless they are surely right.
 ///
 /// Every failure from step 3 to step 7 removes the temporary file, except
@@ -1295,7 +1341,7 @@ fn copy(
     op: usize,
     from: Side,
     path: &RelPath,
-    replace: Option<&RelPath>,
+    replace: Option<(&RelPath, Option<&Meta>)>,
     expect: &Meta,
     moved_aside: &mut bool,
     on_bytes: &mut dyn FnMut(u64) -> bool,
@@ -1459,16 +1505,20 @@ fn verify_copy(fs: &dyn Fs, tmp: &Path, expect: &Meta) -> Result<Meta, Skip> {
 /// there, so it is looked at only when the name turns out to be taken. A file that appears at `path` in the
 /// meantime is moved into the restore folder too, and the rename tried once more.
 /// Each move into the restore folder sets `moved_aside` (ruling R14).
+///
+/// When old versions aren't kept, `tmp` takes the place of the file at
+/// `replace` in one go. Only of the one the comparison saw, though: any other
+/// is one the user doesn't know of, and goes into the restore folder.
 fn put_in_place(
     ctx: &Ctx,
     side: Side,
     tmp: &Path,
     path: &RelPath,
-    replace: Option<&RelPath>,
+    replace: Option<(&RelPath, Option<&Meta>)>,
     moved_aside: &mut bool,
 ) -> Result<(), Skip> {
     let (fs, root) = (ctx.fs, ctx.roots.get(side));
-    let old = replace.unwrap_or(path);
+    let (old, seen) = replace.unwrap_or((path, None));
     let dest = path.to_os(root);
     if replace.is_none() {
         match fs.rename(tmp, &dest) {
@@ -1483,6 +1533,15 @@ fn put_in_place(
                 ProblemKind::InTheWay,
                 "a folder with this name is in the way",
             ));
+        }
+        Some((Kind::File, now)) if ctx.may_go(seen, &now) => {
+            let there = old.to_os(root);
+            writable(fs, &there, &now, || fs.replace(tmp, &there))?;
+            // The new name may be written in other capitals.
+            return match there == dest {
+                true => Ok(()),
+                false => Ok(fs.rename(&there, &dest)?),
+            };
         }
         Some((Kind::File, _)) => {
             set_aside(ctx, side, old)?;

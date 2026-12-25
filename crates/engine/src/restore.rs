@@ -1,4 +1,5 @@
-//! The restore folder: removed and replaced versions are moved here, never deleted.
+//! The restore folder: removed and replaced versions are moved here, unless
+//! the user chose not to keep them.
 
 use crate::fs::Fs;
 use crate::paths::{RelPath, long_path};
@@ -128,33 +129,50 @@ fn parse_run_time(name: &str) -> Option<DateTime<Local>> {
     naive.and_local_timezone(Local).earliest()
 }
 
-/// Deletes the restore folder's own run folders that are more than
-/// [`RETENTION_DAYS`] old. This is the one place anything is deleted outright.
-/// Folders whose names don't parse are left alone. A run folder that can't be
-/// read or deleted is skipped and the rest still go; it is tried again next
-/// time. Returns how many went. Fails only when the restore folder itself
-/// can't be listed.
-pub fn purge_expired(root: &Path, now: DateTime<Local>) -> io::Result<u32> {
+/// The restore folder's own run folders that are more than
+/// [`RETENTION_DAYS`] old. Folders whose names don't parse are not among
+/// them. Fails only when the restore folder itself can't be listed.
+fn expired_runs(root: &Path, now: DateTime<Local>) -> io::Result<Vec<PathBuf>> {
     let bin = long_path(root).join(RESTORE_DIR);
     let entries = match std::fs::read_dir(&bin) {
         Ok(it) => it,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
     };
+    Ok(entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
+        .filter(|entry| {
+            parse_run_time(&entry.file_name().to_string_lossy())
+                .is_some_and(|made| now - made > Duration::days(RETENTION_DAYS))
+        })
+        .map(|entry| entry.path())
+        .collect())
+}
+
+/// How many bytes [`purge_expired`] would free. What can't be read counts as
+/// nothing.
+pub fn expired_bytes(root: &Path, now: DateTime<Local>) -> u64 {
+    expired_runs(root, now)
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|run| WalkDir::new(run).follow_links(false))
+        .flatten()
+        .filter(|item| item.file_type().is_file())
+        .filter_map(|item| item.metadata().ok())
+        .map(|md| md.len())
+        .sum()
+}
+
+/// Deletes the expired run folders. One that can't be read or deleted is
+/// skipped and the rest still go; it is tried again next time. Returns how
+/// many went. Fails only when the restore folder itself can't be listed.
+pub fn purge_expired(root: &Path, now: DateTime<Local>) -> io::Result<u32> {
     let mut deleted = 0;
-    for entry in entries.flatten() {
-        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
-            continue;
-        }
-        let Some(made) = parse_run_time(&entry.file_name().to_string_lossy()) else {
-            continue;
-        };
-        if now - made > Duration::days(RETENTION_DAYS) {
-            let dir = entry.path();
-            clear_readonly(&dir);
-            if std::fs::remove_dir_all(&dir).is_ok() {
-                deleted += 1;
-            }
+    for dir in expired_runs(root, now)? {
+        clear_readonly(&dir);
+        if std::fs::remove_dir_all(&dir).is_ok() {
+            deleted += 1;
         }
     }
     Ok(deleted)

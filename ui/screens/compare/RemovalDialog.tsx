@@ -6,15 +6,17 @@ import { confirmText, type LargeRemoval } from "../../lib/text";
 export default function RemovalDialog(p: {
   removals: LargeRemoval[];
   names: Sides<string>;
+  /** Without it, what is removed is gone for good. */
+  keepOld: boolean;
   busy: boolean;
   onConfirm(): void;
   onClose(): void;
 }) {
-  const texts = p.removals.map((g) => confirmText(g, p.names));
+  const texts = p.removals.map((g) => confirmText(g, p.names, p.keepOld));
   const one = texts.length === 1;
   return (
     <Dialog
-      title={one ? texts[0].title : "Remove files from both folders?"}
+      title={one ? texts[0].title : p.keepOld ? "Remove files from both folders?" : "Delete files from both folders?"}
       onClose={p.onClose}
     >
       <div className="removal">
@@ -27,7 +29,7 @@ export default function RemovalDialog(p: {
         ))}
         <div className="confirm-actions">
           <Button variant="primary" disabled={p.busy} onClick={p.onConfirm}>
-            Remove and sync
+            {p.keepOld ? "Remove and sync" : "Delete and sync"}
           </Button>
           <Button variant="secondary" onClick={p.onClose}>
             Cancel

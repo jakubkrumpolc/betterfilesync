@@ -118,6 +118,11 @@ pub fn summary_text(c: &Compared, s: &Summary) -> String {
         lines.push(format!("Conflicts: {}", t.conflicts));
     }
     lines.extend(s.warnings.iter().map(|w| warning_line(c, w)));
+    let gone = s.old.left.files + s.old.right.files;
+    if !c.keep_old && gone > 0 {
+        let gone = plural(gone, "file", "files");
+        lines.push(format!("Warning: {gone} will be deleted for good."));
+    }
     if s.deleted_on_right > 0 {
         lines.push(format!(
             "Info: {} deleted on {} since last time won't be copied again.",
@@ -193,9 +198,10 @@ pub fn kind_mismatch_text(rel: &str) -> String {
 /// The question asked before a large removal.
 pub fn removal_prompt(c: &Compared, side: Side, count: u64) -> String {
     format!(
-        "Type yes to remove {} from {}: ",
+        "Type yes to remove {} from {}{}: ",
         plural(count, "file", "files"),
-        device_name(c, side)
+        device_name(c, side),
+        if c.keep_old { "" } else { " for good" }
     )
 }
 
@@ -239,8 +245,15 @@ pub fn closing_text(c: &Compared, r: &RunReport, speed: Option<String>) -> Strin
         RunEnd::DiskFull { side } => format!("Stopped: {} is full.", device_name(c, *side)),
     };
     let mut lines = vec![format!(
-        "{head} {} copied, {} replaced, {} removed (restorable for 30 days).",
-        counts.copied, counts.replaced, counts.removed
+        "{head} {} copied, {} replaced, {} removed{}.",
+        counts.copied,
+        counts.replaced,
+        counts.removed,
+        if c.keep_old {
+            " (restorable for 30 days)"
+        } else {
+            " for good"
+        }
     )];
     if counts.moved > 0 {
         let moved = plural(counts.moved, "file", "files");

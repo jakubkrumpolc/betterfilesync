@@ -13,6 +13,7 @@ import type { Side } from "./bindings/Side";
 import type { Sides } from "./bindings/Sides";
 import type { SideView } from "./bindings/SideView";
 import type { SyncOutcome } from "./bindings/SyncOutcome";
+import type { TransferOptions } from "./bindings/TransferOptions";
 
 export type View =
   | { name: "start" }
@@ -36,6 +37,10 @@ export interface AppState {
   view: View;
   panels: Sides<PanelState>;
   mode: Mode;
+  /** For the next compare; `compare.options` are those of the one on screen. */
+  options: TransferOptions;
+  /** "Compare again" in Recent: compare as soon as both folders are ready. */
+  compareWhenReady: boolean;
   compare: CompareView | null;
   /** The latest compare asked for; only its outcome counts. */
   comparing: { run: number; sides: Sides<SideView> } | null;
@@ -90,6 +95,11 @@ export type Action =
   | { type: "locatePanel"; side: Side; path: string }
   | { type: "swapPanels" }
   | { type: "setMode"; mode: Mode }
+  /** `checkCopies` is how the last new pair was checked. */
+  | { type: "settingsLoaded"; checkCopies: boolean }
+  | { type: "setOptions"; options: Partial<TransferOptions> }
+  /** Fills in a Recent entry's folders and how it was synced last time. */
+  | { type: "openRecent"; entry: RecentView; compare: boolean }
   | { type: "loadRecent"; recent: RecentView[] }
   | { type: "compareStarted"; run: number; sides: Sides<SideView> }
   | { type: "scanProgress"; side: Side; entries: number }
@@ -132,6 +142,8 @@ export const initialState: AppState = {
   view: { name: "start" },
   panels: { left: emptyPanel, right: emptyPanel },
   mode: "update",
+  options: { keepOld: true, checkCopies: false },
+  compareWhenReady: false,
   compare: null,
   comparing: null,
   outOfDate: false,
@@ -154,7 +166,27 @@ export const initialState: AppState = {
   picks: { left: 0, right: 0 },
 };
 
+/** What can happen while "Compare again" waits. Anything else is the user's, and ends the wait. */
+const WAITS_THROUGH: Action["type"][] = [
+  "openRecent",
+  "loadRecent",
+  "locatePanel",
+  "folderChecked",
+  "settingsLoaded",
+  "setBanner",
+];
+
 export function reducer(s: AppState, a: Action): AppState {
+  const next = step(s, a);
+  if (!next.compareWhenReady) return next;
+  const { left, right } = next.panels;
+  const possible = [left, right].every(
+    ({ path, status }) => path !== null && (status.type === "checking" || status.type === "ready"),
+  );
+  return possible && WAITS_THROUGH.includes(a.type) ? next : { ...next, compareWhenReady: false };
+}
+
+function step(s: AppState, a: Action): AppState {
   switch (a.type) {
     case "goTo":
       return { ...s, view: a.view, confirming: false };
@@ -170,7 +202,7 @@ export function reducer(s: AppState, a: Action): AppState {
       return { ...s, chooser: null };
     case "setPanel":
       return {
-        ...s,
+        ...(a.panel.path === s.panels[a.side].path ? s : forNewPair(s)),
         panels: { ...s.panels, [a.side]: a.panel },
         picks: { ...s.picks, [a.side]: s.picks[a.side] + 1 },
       };
@@ -178,7 +210,7 @@ export function reducer(s: AppState, a: Action): AppState {
       return applyFolderChecked(s, a.path, a.status);
     case "swapPanels":
       return {
-        ...s,
+        ...forNewPair(s),
         panels: { left: s.panels.right, right: s.panels.left },
         picks: { left: s.picks.left + 1, right: s.picks.right + 1 },
       };
@@ -192,6 +224,14 @@ export function reducer(s: AppState, a: Action): AppState {
     }
     case "setMode":
       return { ...s, mode: a.mode };
+    case "settingsLoaded":
+      // Whatever was chosen meanwhile stays.
+      if (s.options !== initialState.options) return s;
+      return { ...s, options: { ...s.options, checkCopies: a.checkCopies } };
+    case "setOptions":
+      return { ...s, options: { ...s.options, ...a.options } };
+    case "openRecent":
+      return applyRecent(s, a.entry, a.compare);
     case "loadRecent":
       return { ...s, recent: a.recent };
     case "compareStarted":
@@ -300,6 +340,36 @@ export function reducer(s: AppState, a: Action): AppState {
         outOfDate: true,
       };
   }
+}
+
+/**
+ * Not keeping old versions is a choice about two folders. With others, it has
+ * to be made again.
+ */
+function forNewPair(s: AppState): AppState {
+  const chosen = [s.panels.left, s.panels.right].every(
+    ({ path, recentId }) => path !== null || recentId !== null,
+  );
+  return chosen ? { ...s, options: { ...s.options, keepOld: true } } : s;
+}
+
+function applyRecent(s: AppState, entry: RecentView, compare: boolean): AppState {
+  const panel = (side: Side): PanelState => {
+    const { path, device } = entry[side];
+    const status: PanelState["status"] =
+      path === null
+        ? { type: "unreachable", path: "", reason: { type: "notConnected" }, server: null }
+        : { type: "checking" };
+    return { path, status, memo: device, recentId: entry.id, recentSide: side };
+  };
+  return {
+    ...s,
+    panels: { left: panel("left"), right: panel("right") },
+    picks: { left: s.picks.left + 1, right: s.picks.right + 1 },
+    mode: entry.mode,
+    options: entry.options ?? { ...s.options, keepOld: true },
+    compareWhenReady: compare,
+  };
 }
 
 /** The question about closing is over once the sync is. */

@@ -8,7 +8,14 @@ It has three modes:
 - **Update**: new and newer files are copied to the right. No files are removed. This is the app's default.
 - **Two-way**: changes on either side are copied to the other, and what was deleted on one side is removed from the other. A file that changed on both sides is a conflict: FastFileSync leaves it alone until you choose what to keep.
 
-Files that were moved or renamed on the left since the last sync are moved on the right instead of being copied again; in Two-way this works in both directions. You can turn this off in Settings, and you can have every copy read back and checked.
+Files that were moved or renamed on the left since the last sync are moved on the right instead of being copied again; in Two-way this works in both directions. You can turn this off in Settings.
+
+Two choices sit on the start screen, for each pair of folders:
+
+- **Old versions**: *Keep 30 days* puts replaced and removed files into a [restore folder](#the-restore-folder). *Overwrite* deletes them for good and needs less space. FastFileSync says how many files that is before you sync, and a new pair always starts with keeping them.
+- **After copying**: *Quick check* looks at the size and date of each copy. *Check every file* reads each copy back and compares it with the original.
+
+**Compare again** in Recent compares a pair at once, with the choices you made last time.
 
 Windows 11 is the main target. Windows 10 22H2 is also targeted, with a plain window background.
 
@@ -77,7 +84,7 @@ cargo run -p filesync-cli -- compare D:\From E:\To
 cargo run -p filesync-cli -- sync D:\From E:\To --mode update
 ```
 
-Unlike the app, it defaults to `--mode mirror`, which removes files from the right side that aren't on the left. It also ignores the app's "Always leave out" names in `settings.json`; pass names with `--always-leave-out` instead. `cargo run -p filesync-cli -- sync --help` lists the other options.
+Unlike the app, it defaults to `--mode mirror`, which removes files from the right side that aren't on the left. It also ignores the app's "Always leave out" names in `settings.json`; pass names with `--always-leave-out` instead. `cargo run -p filesync-cli -- sync --help` lists the other options, such as `--overwrite`.
 
 ## Where data lives
 
@@ -97,7 +104,7 @@ Unless you chose another folder, the installed program sits in `%LOCALAPPDATA%\F
 
 ## The restore folder
 
-A sync never deletes or overwrites a file outright. The old version is first moved into a hidden folder named `.filesync-restore` at the top of the folder being changed (in Two-way, each side has its own):
+Unless you choose *Overwrite*, a sync never deletes or overwrites a file outright. The old version is first moved into a hidden folder named `.filesync-restore` at the top of the folder being changed (in Two-way, each side has its own):
 
 ```
 .filesync-restore\<date and time of the sync>\<original path>
@@ -107,6 +114,8 @@ To get a file back, show hidden items in File Explorer and copy it out. When a s
 
 Versions are kept for 30 days. Older ones are deleted at the start of the next sync into that folder; nothing runs in the background. The restore folder is never compared or synced.
 
+With *Overwrite*, a new version is still written in full before it takes the old one's place, so a transfer that breaks off leaves the old or the new file, never half of one. A file that changed after the comparison is not one you agreed to lose, so it goes into the restore folder all the same.
+
 ## Demo mode
 
 Demo mode shows the real screens with made-up data, without touching any folder. It exists in development builds only.
@@ -115,7 +124,7 @@ Demo mode shows the real screens with made-up data, without touching any folder.
 npm run dev
 ```
 
-Then open `http://localhost:1420/?demo=<screen>` in a browser, where `<screen>` is `start`, `chooser`, `comparing`, `compare`, `mixed` (the compare with a subfolder left out), `moved` (with moved files), `files`, `syncing`, `done`, `history` or `settings`. Add `&update` to show that a new version is there. Add `&theme=light` or `&theme=dark` to force a theme.
+Then open `http://localhost:1420/?demo=<screen>` in a browser, where `<screen>` is `start`, `chooser`, `comparing`, `compare`, `mixed` (the compare with a subfolder left out), `overwrite` (without old versions), `moved` (with moved files), `files`, `syncing`, `done`, `history` or `settings`. Add `&update` to show that a new version is there. Add `&theme=light` or `&theme=dark` to force a theme.
 
 `scripts\shot.ps1` saves a screenshot of a demo screen, using headless Microsoft Edge, to `shots\<screen>-<theme>.png`:
 

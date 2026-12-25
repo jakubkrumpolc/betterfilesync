@@ -4,7 +4,7 @@
 use filesync_app::core::AppCore;
 use filesync_app::views::{
     AppError, CompareOutcome, GuardView, LiveFolderState, LogFilter, LogPage, LogQuery,
-    ProgressView, ReportView, RunEndView, RunStateView, SyncOutcome,
+    ProgressView, ReportView, RunEndView, RunStateView, SyncOutcome, TransferOptions,
 };
 use filesync_engine::{Mode, Side};
 use std::panic::{self, AssertUnwindSafe};
@@ -46,7 +46,13 @@ impl Env {
     fn compare(&self, mode: Mode) {
         let out = self
             .core
-            .compare(s(&self.left), s(&self.right), mode, &|_| {})
+            .compare(
+                s(&self.left),
+                s(&self.right),
+                mode,
+                TransferOptions::default(),
+                &|_| {},
+            )
             .unwrap();
         assert!(
             matches!(out, CompareOutcome::Compared { .. }),
@@ -220,7 +226,13 @@ fn selection_is_busy_while_syncing() {
                 let mut seen = record.lock().unwrap();
                 seen.push(core.set_left_out("a", true, &[]).err());
                 seen.push(core.set_loose_files("", false, &[]).err());
-                let compare = core.compare(s(&left), s(&right), Mode::Mirror, &|_| {});
+                let compare = core.compare(
+                    s(&left),
+                    s(&right),
+                    Mode::Mirror,
+                    TransferOptions::default(),
+                    &|_| {},
+                );
                 seen.push(compare.err());
                 assert!(core.is_syncing());
             }),

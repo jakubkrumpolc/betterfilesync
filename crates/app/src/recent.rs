@@ -1,7 +1,7 @@
 //! Recently used folder pairs, saved as `recent.json`.
 
 use crate::settings::{load, write_atomic};
-use crate::views::{RecentSideView, RecentView, device_view, display_path};
+use crate::views::{RecentSideView, RecentView, TransferOptions, device_view, display_path};
 use filesync_engine::{DeviceInfo, FolderRef, Location, Mode, Platform};
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -25,6 +25,9 @@ pub struct RecentEntry {
     pub left: SideMemo,
     pub right: SideMemo,
     pub mode: Mode,
+    /// Not there in a file from before 0.5.0.
+    #[serde(default)]
+    pub options: Option<TransferOptions>,
     pub left_out: Vec<String>,
     pub used_at_ms: i64,
 }
@@ -90,6 +93,7 @@ impl RecentStore {
         left: &FolderRef,
         right: &FolderRef,
         mode: Mode,
+        options: TransferOptions,
         now_ms: i64,
     ) -> io::Result<String> {
         let id = Self::pair_id(&left.location, &right.location);
@@ -102,6 +106,7 @@ impl RecentStore {
             left: memo(left),
             right: memo(right),
             mode,
+            options: Some(options),
             left_out,
             used_at_ms: now_ms,
         };
@@ -148,6 +153,7 @@ impl RecentStore {
                 left: side(&e.left),
                 right: side(&e.right),
                 mode: e.mode,
+                options: e.options,
                 used_at_ms: e.used_at_ms,
             })
             .collect()
@@ -194,6 +200,11 @@ mod tests {
     use std::io;
     use std::path::Path;
 
+    const KEEP: TransferOptions = TransferOptions {
+        keep_old: true,
+        check_copies: false,
+    };
+
     struct FakePlatform;
 
     impl Platform for FakePlatform {
@@ -212,7 +223,7 @@ mod tests {
         fn devices(&self) -> Vec<Device> {
             Vec::new()
         }
-        fn keep_awake(&self) -> io::Result<AwakeGuard> {
+        fn keep_awake(&self, _: bool) -> io::Result<AwakeGuard> {
             Err(io::ErrorKind::Unsupported.into())
         }
         fn eject(&self, _: &Path) -> Result<(), EjectError> {
@@ -257,15 +268,21 @@ mod tests {
         let mut ids = Vec::new();
         for i in 0..11 {
             ids.push(
-                r.upsert(&home, &vol(100 + i, "a", "T7"), Mode::Update, i as i64)
-                    .unwrap(),
+                r.upsert(
+                    &home,
+                    &vol(100 + i, "a", "T7"),
+                    Mode::Update,
+                    KEEP,
+                    i as i64,
+                )
+                .unwrap(),
             );
         }
         assert_eq!(r.entries().len(), RECENT_MAX);
         assert_eq!(r.entries()[0].id, ids[10]);
         assert!(r.find(&ids[0]).is_none());
         // Reusing an old pair moves it to the front.
-        r.upsert(&home, &vol(105, "a", "T7"), Mode::Update, 50)
+        r.upsert(&home, &vol(105, "a", "T7"), Mode::Update, KEEP, 50)
             .unwrap();
         assert_eq!(r.entries()[0].id, ids[5]);
         assert_eq!(r.entries().len(), RECENT_MAX);
@@ -277,10 +294,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut r = RecentStore::open(dir.path());
         let (a, b) = (vol(1, "a", "A"), vol(2, "b", "B"));
-        let id = r.upsert(&a, &b, Mode::Update, 1).unwrap();
+        let id = r.upsert(&a, &b, Mode::Update, KEEP, 1).unwrap();
         assert_eq!(id, RecentStore::pair_id(&a.location, &b.location));
         r.set_left_out(&id, vec!["x".into(), "y/z".into()]).unwrap();
-        let id2 = r.upsert(&a, &b, Mode::Mirror, 9).unwrap();
+        let id2 = r.upsert(&a, &b, Mode::Mirror, KEEP, 9).unwrap();
         assert_eq!(id, id2);
         let e = r.find(&id).unwrap();
         assert_eq!(e.mode, Mode::Mirror);
@@ -296,7 +313,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut r = RecentStore::open(dir.path());
         let id = r
-            .upsert(&vol(1, "a", "A"), &vol(2, "b", "B"), Mode::Update, 1)
+            .upsert(&vol(1, "a", "A"), &vol(2, "b", "B"), Mode::Update, KEEP, 1)
             .unwrap();
         r.remove(&id).unwrap();
         assert!(r.entries().is_empty());
@@ -308,15 +325,34 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut r = RecentStore::open(dir.path());
         let (a, b, c) = (vol(1, "a", "A"), vol(2, "b", "B"), vol(3, "c", "C"));
-        let id = r.upsert(&a, &b, Mode::Update, 1).unwrap();
+        let id = r.upsert(&a, &b, Mode::Update, KEEP, 1).unwrap();
         std::fs::remove_file(dir.path().join("recent.json")).unwrap();
         std::fs::create_dir(dir.path().join("recent.json")).unwrap();
-        assert!(r.upsert(&a, &c, Mode::Update, 2).is_err());
+        assert!(r.upsert(&a, &c, Mode::Update, KEEP, 2).is_err());
         assert!(r.set_left_out(&id, vec!["x".into()]).is_err());
         assert!(r.remove(&id).is_err());
         assert_eq!(r.entries().len(), 1);
         assert_eq!(r.entries()[0].id, id);
         assert!(r.entries()[0].left_out.is_empty());
+    }
+
+    /// A file from before 0.5.0 says nothing about old versions.
+    #[test]
+    fn a_pair_from_an_earlier_version_has_no_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("recent.json");
+        let mut r = RecentStore::open(dir.path());
+        let id = r
+            .upsert(&vol(1, "a", "A"), &vol(2, "b", "B"), Mode::Update, KEEP, 1)
+            .unwrap();
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let entry = saved["entries"][0].as_object_mut().unwrap();
+        assert!(entry.remove("options").is_some());
+        std::fs::write(&file, saved.to_string()).unwrap();
+        let r = RecentStore::open(dir.path());
+        assert_eq!(r.find(&id).unwrap().options, None);
+        assert_eq!(r.views(&FakePlatform)[0].options, None);
     }
 
     #[test]
@@ -344,6 +380,7 @@ mod tests {
             &vol(0xAB, "Projects", "Samsung T7"),
             &vol(0xCD, "Backup/Projects", "Old disk"),
             Mode::TwoWay,
+            KEEP,
             7,
         )
         .unwrap();
@@ -365,11 +402,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut r = RecentStore::open(dir.path());
         let home = vol(1, "", "Home");
-        r.upsert(&home, &net("nas", "Media", "a"), Mode::Update, 1)
+        r.upsert(&home, &net("nas", "Media", "a"), Mode::Update, KEEP, 1)
             .unwrap();
-        r.upsert(&home, &net("NAS", "media", "b"), Mode::Update, 2)
+        r.upsert(&home, &net("NAS", "media", "b"), Mode::Update, KEEP, 2)
             .unwrap();
-        r.upsert(&net("nas2", "Docs", "c"), &home, Mode::Update, 3)
+        r.upsert(&net("nas2", "Docs", "c"), &home, Mode::Update, KEEP, 3)
             .unwrap();
         // Most recent first: nas2/Docs, then nas/Media.
         assert_eq!(
@@ -388,7 +425,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (a, b) = (vol(1, "a", "A"), vol(2, "b", "B"));
         let id = RecentStore::open(dir.path())
-            .upsert(&a, &b, Mode::Update, 1)
+            .upsert(&a, &b, Mode::Update, KEEP, 1)
             .unwrap();
         let file = dir.path().join("recent.json");
         let held = std::fs::OpenOptions::new()
@@ -399,7 +436,7 @@ mod tests {
         let mut r = RecentStore::open(dir.path());
         drop(held);
         assert!(r.entries().is_empty());
-        assert!(r.upsert(&a, &a, Mode::Update, 2).is_err());
+        assert!(r.upsert(&a, &a, Mode::Update, KEEP, 2).is_err());
         assert!(RecentStore::open(dir.path()).find(&id).is_some());
     }
 

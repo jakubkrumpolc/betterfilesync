@@ -37,6 +37,7 @@ fn a_million_files_can_be_watched() {
             Op {
                 id,
                 key: path.key(),
+                old: None,
                 kind: OpKind::Copy {
                     from: Side::Left,
                     path,

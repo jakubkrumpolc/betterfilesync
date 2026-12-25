@@ -1233,3 +1233,120 @@ fn many_removed_and_moved_files_and_folders_all_get_there() {
         assert_eq!(aside, format!("gone {i}").as_bytes());
     }
 }
+
+/// Runs `plan` from `l` to `r` without keeping old versions.
+fn overwrite(l: &TempDir, r: &TempDir, plan: &Plan, fs: &dyn Fs) -> RunReport {
+    let opts = ExecOptions {
+        keep_old: false,
+        ..ExecOptions::default()
+    };
+    let control = Control::default();
+    exec(l.path(), r.path(), plan, fs, &opts, &control, &NullSink)
+}
+fn has_restore_folder(root: &TempDir) -> bool {
+    root.path().join(".filesync-restore").exists()
+}
+#[test]
+fn overwriting_keeps_no_old_versions() {
+    let (l, r) = dirs();
+    for (name, readonly) in [("chg.txt", false), ("ro.txt", true)] {
+        write_file(l.path(), name, b"new", T0 + 100);
+        write_file(r.path(), name, b"old", T0);
+        write_file(r.path(), &format!("gone/{name}"), b"gone", T0);
+        set_attrs(r.path(), name, readonly, false);
+        set_attrs(r.path(), &format!("gone/{name}"), readonly, true);
+    }
+    // The name is written in other capitals.
+    write_file(l.path(), "Photo.JPG", b"new", T0 + 100);
+    write_file(r.path(), "photo.jpg", b"old", T0);
+    let rep = overwrite(&l, &r, &mirror_plan(&l, &r), &RealFs);
+    assert!(
+        rep.outcomes.iter().all(|o| *o == OpOutcome::Done),
+        "{:?}",
+        rep.outcomes
+    );
+    let counts = &rep.counts;
+    assert_eq!(
+        (counts.replaced, counts.removed, counts.removed_folders),
+        (3, 2, 1)
+    );
+    let mut names: Vec<_> = std::fs::read_dir(r.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["Photo.JPG", "chg.txt", "ro.txt"]);
+    for name in names {
+        assert_eq!(read(r.path(), &name), b"new");
+        assert_eq!(attrs(r.path(), &name), (false, false));
+    }
+    assert_eq!(rep.restore_dirs, PerSide::new(None, None));
+}
+/// The user agreed to lose the file that the comparison showed, not one that
+/// was changed since.
+#[test]
+fn overwriting_keeps_a_file_that_changed_after_the_comparison() {
+    let (l, r) = dirs();
+    write_file(l.path(), "chg.txt", b"new", T0 + 100);
+    for name in ["chg.txt", "gone.txt"] {
+        write_file(r.path(), name, b"old", T0);
+    }
+    write_file(l.path(), "new.txt", b"new", T0);
+    let plan = mirror_plan(&l, &r);
+    for name in ["chg.txt", "gone.txt", "new.txt"] {
+        write_file(r.path(), name, b"edited", T0 + 500);
+    }
+    overwrite(&l, &r, &plan, &RealFs);
+    assert_eq!(read(r.path(), "chg.txt"), b"new");
+    assert_eq!(read(r.path(), "new.txt"), b"new");
+    assert!(!r.path().join("gone.txt").exists());
+    assert_eq!(restore_files(r.path()), ["chg.txt", "gone.txt", "new.txt"]);
+    assert_eq!(
+        std::fs::read(restored(r.path(), "chg.txt")).unwrap(),
+        b"edited"
+    );
+}
+#[cfg(windows)]
+#[test]
+fn overwriting_leaves_a_file_in_use_as_it_was() {
+    let (l, r) = dirs();
+    write_file(l.path(), "chg.txt", b"new", T0 + 100);
+    for name in ["chg.txt", "gone.txt"] {
+        write_file(r.path(), name, b"old", T0);
+        set_attrs(r.path(), name, true, false);
+    }
+    let plan = mirror_plan(&l, &r);
+    let locks = ["chg.txt", "gone.txt"].map(|name| lock_file(&r.path().join(name)));
+    let rep = overwrite(&l, &r, &plan, &RealFs);
+    drop(locks);
+    for outcome in &rep.outcomes {
+        assert!(
+            matches!(
+                outcome,
+                OpOutcome::Skipped {
+                    kind: ProblemKind::InUse,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+    }
+    for name in ["chg.txt", "gone.txt"] {
+        assert_eq!(read(r.path(), name), b"old");
+        assert_eq!(attrs(r.path(), name), (true, false));
+    }
+    assert!(!has_restore_folder(&r) && tmp_files(r.path()).is_empty());
+}
+/// A copy that doesn't match its original never takes the old file's place.
+#[test]
+fn overwriting_waits_for_a_good_copy() {
+    let (l, r) = dirs();
+    write_file(l.path(), "a.txt", b"new", T0 + 100);
+    write_file(r.path(), "a.txt", b"old", T0);
+    let plan = mirror_plan(&l, &r);
+    let fs = HookFs::default().after_copy(|_, tmp| std::fs::write(tmp, b"ne").unwrap());
+    let rep = overwrite(&l, &r, &plan, &fs);
+    assert!(matches!(rep.outcomes[..], [OpOutcome::Skipped { .. }]));
+    assert_eq!(read(r.path(), "a.txt"), b"old");
+    assert!(!has_restore_folder(&r) && tmp_files(r.path()).is_empty());
+}

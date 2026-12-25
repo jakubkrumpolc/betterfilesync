@@ -283,6 +283,24 @@ test("compare again reruns the compare", async () => {
     "E:\\Projects\\Website",
     "\\\\HOMENAS\\Backup\\Website",
     "update",
+    { keepOld: true, checkCopies: false },
   );
   await waitFor(() => expect(main()).toHaveAttribute("data-view", "compare"));
+});
+
+test("without old versions, the loss is said before syncing and asked about", async () => {
+  const state = compared({ warnings: [removes], guards: [large(60)] });
+  const options = { keepOld: false, checkCopies: true };
+  const api = makeFakeApi();
+  await show(api, { ...state, compare: { ...state.compare!, options } });
+  expect(screen.getByText("43 files on HOMENAS will be deleted for good")).toBeInTheDocument();
+  expect(screen.queryByText(/restore them for 30 days/)).toBeNull();
+  expect(screen.getByText("Overwrite")).toBeInTheDocument();
+  expect(screen.getByText("Check every file")).toBeInTheDocument();
+  await userEvent.click(syncButton());
+  const dialog = within(screen.getByRole("dialog"));
+  expect(dialog.getByText("Delete 60 files from HOMENAS for good?")).toBeInTheDocument();
+  expect(api.startSync).not.toHaveBeenCalled();
+  await userEvent.click(dialog.getByRole("button", { name: "Delete and sync" }));
+  expect(api.startSync).toHaveBeenCalledExactlyOnceWith(true);
 });

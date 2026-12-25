@@ -80,6 +80,7 @@ export default function PastTransfer(p: {
       dispatch({ type: "setPanel", side, panel });
     }
     dispatch({ type: "setMode", mode: past.mode });
+    dispatch({ type: "setOptions", options: { keepOld: true } });
     dispatch({ type: "goTo", view: { name: "start" } });
   };
   const stats = statsOf({ ...past, activeSeconds: past.seconds });
@@ -115,7 +116,7 @@ export default function PastTransfer(p: {
             <span className="modechip">{modeLabel(past.mode)}</span>
           </header>
           <p className="history-when">{fmtTime(past.startedMs)}</p>
-          <h1>{doneLine(past, names, true)}</h1>
+          <h1>{doneLine(past, names, { past: true })}</h1>
           {stats.length > 0 && <Stats stats={stats} />}
         </div>
         <section className="details">

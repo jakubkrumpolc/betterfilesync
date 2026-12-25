@@ -32,7 +32,7 @@ const leftOut = new Set<string>();
 
 /** A fake Api that answers from the fixtures. Events never fire. */
 export const demoApi: Api = {
-  appVersion: async () => "0.4.0",
+  appVersion: async () => "0.5.0",
   // A browser has no Mica, so screenshots need the opaque background.
   windowLook: async () => ({ ...fixtureLook, mica: false }),
   listDevices: async () => fixtureDevices,
@@ -81,6 +81,10 @@ export const demoApi: Api = {
     type: "saved",
     settings: { ...fixtureSettings, checkCopies },
   }),
+  settingsSetKeepScreenOn: async (keepScreenOn) => ({
+    type: "saved",
+    settings: { ...fixtureSettings, keepScreenOn },
+  }),
   settingsSetFindMoves: async (findMoves) => ({
     type: "saved",
     settings: { ...fixtureSettings, findMoves },
@@ -91,7 +95,7 @@ export const demoApi: Api = {
   }),
   updateCheck: async (asked) =>
     asked || new URLSearchParams(window.location.search).has("update")
-      ? { type: "available", update: { version: "0.5.0", notes: RELEASES[0].added } }
+      ? { type: "available", update: { version: "0.6.0", notes: RELEASES[0].added } }
       : { type: "notNow" },
   updateInstall: () => new Promise(() => {}),
   onUpdateProgress: none,
@@ -178,6 +182,13 @@ export function demoState(screen: string): AppState {
           recentProblem: "Access is denied. (os error 5)",
         },
         rowsByParent: { "": [{ ...first, moved: 240 }, ...rest] },
+      };
+    }
+    case "overwrite": {
+      // The compare without old versions.
+      return {
+        ...demoState("compare"),
+        compare: { ...fixtureCompare, options: { keepOld: false, checkCopies: true } },
       };
     }
     case "files":

@@ -570,3 +570,32 @@ fn a_renamed_folder_is_moved_unless_asked_not_to() {
         assert!(r.path().join("new/a.txt").exists() && !r.path().join("old").exists());
     }
 }
+
+#[test]
+fn overwrite_keeps_nothing_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let (l, r) = (dir.path().join("l"), dir.path().join("r"));
+    for d in [&l, &r] {
+        std::fs::create_dir(d).unwrap();
+        std::fs::write(d.join("a.txt"), d.to_str().unwrap()).unwrap();
+    }
+    std::fs::write(l.join("a.txt"), "the new one").unwrap();
+    std::fs::write(r.join("old.txt"), "old").unwrap();
+    let out = bin_in(&dir.path().join("data"))
+        .arg("sync")
+        .args([&l, &r])
+        .args(["--overwrite", "--yes"])
+        .output()
+        .unwrap();
+    let text = stdout(&out);
+    assert!(
+        text.contains("Warning: 2 files will be deleted for good."),
+        "{text}"
+    );
+    assert!(
+        text.contains("Done. 0 copied, 1 replaced, 1 removed for good."),
+        "{text}"
+    );
+    assert_eq!(std::fs::read(r.join("a.txt")).unwrap(), b"the new one");
+    assert_eq!(std::fs::read_dir(&r).unwrap().count(), 1);
+}

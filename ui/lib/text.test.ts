@@ -1,4 +1,5 @@
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
+import type { CompareView } from "../bindings/CompareView";
 import type { FolderRowView } from "../bindings/FolderRowView";
 import type { HistoryView } from "../bindings/HistoryView";
 import type { ItemRowView } from "../bindings/ItemRowView";
@@ -17,6 +18,7 @@ import {
   confirmText,
   doneLine,
   ejectProblem,
+  goneText,
   historySummary,
   logText,
   infoLines,
@@ -732,7 +734,7 @@ test("doneLine: a sync of folders only says what it did", () => {
 });
 
 test("doneLine of a past transfer promises no old versions", () => {
-  const line = (...args: Parameters<typeof report>) => doneLine(report(...args), names, true);
+  const line = (...args: Parameters<typeof report>) => doneLine(report(...args), names, { past: true });
   expect(line({ copied: 1, replaced: 2 })).toBe("Done. 1 file copied, 2 replaced.");
   expect(line({ removed: 2 })).toBe("Done. 2 files removed.");
   expect(line({ copied: 3 }, { type: "cancelled" })).toBe("Cancelled. 3 files copied.");
@@ -771,4 +773,77 @@ test("ejectProblem has a sentence for every answer but the good one", () => {
   expect(ejectProblem({ type: "failed", detail: "Error 5" }, "T7")).toBe(
     "Couldn't remove T7: Error 5",
   );
+});
+
+describe("without old versions", () => {
+  const view: CompareView = {
+    ...fixtureCompare,
+    options: { keepOld: false, checkCopies: false },
+  };
+  const none = { files: 0, bytes: 0 };
+
+  test("says how many files are deleted for good", () => {
+    expect(goneText(fixtureCompare)).toBeNull();
+    expect(goneText(view)).toEqual({
+      strong: "43 files on HOMENAS will be deleted for good",
+      rest: ": 37 replaced and 6 removed. Old versions aren't kept, so you can't restore them.",
+    });
+    const review = {
+      ...view.review,
+      old: { left: { files: 1, bytes: 5 }, right: { files: 2, bytes: 5 } },
+      removeFiles: { left: 0, right: 0 },
+    };
+    expect(goneText({ ...view, review })?.strong).toBe(
+      "1 file on Samsung T7 and 2 files on HOMENAS will be deleted for good",
+    );
+    expect(goneText({ ...view, review: { ...review, old: { left: none, right: none } } })).toBeNull();
+  });
+
+  test("the space of old files is free afterwards", () => {
+    const review = {
+      ...view.review,
+      writeBytes: { left: 0, right: 30e9 },
+      needBytes: { left: 0, right: 10e9 },
+      old: { left: none, right: { files: 9, bytes: 25e9 } },
+      freeBytes: { left: 0, right: 20e9 },
+    };
+    const room = (options: CompareView["options"]) =>
+      transferSize({ ...view, options, review }).lines[0].room;
+    expect(room(view.options)).toBe("20 GB free, about 15 GB after");
+    const tight = { ...review, freeBytes: { left: 0, right: 9e9 } };
+    expect(transferSize({ ...view, review: tight }).lines[0].room).toBe("only 9 GB free");
+  });
+
+  test("nothing promises that files can be restored", () => {
+    const names = { left: "Samsung T7", right: "HOMENAS" };
+    const warnings: WarningView[] = [
+      { type: "removes", side: "right", count: 6, folders: 0, first: [] },
+      { type: "replacesNewer", count: 1, first: [] },
+    ];
+    const large = { type: "largeRemoval", side: "right", count: 60, of: 100 } as const;
+    const report = {
+      end: { type: "completed" as const },
+      counts: {
+        copied: 0,
+        replaced: 2,
+        moved: 0,
+        renamed: 0,
+        removed: 3,
+        removedFolders: 0,
+        createdFolders: 0,
+        skipped: 0,
+      },
+    };
+    expect(confirmText(large, names, false)).toEqual({
+      title: "Delete 60 files from HOMENAS for good?",
+      body: "That's 60% of the files there. You can't restore them afterwards.",
+    });
+    expect(doneLine(report, names, { keepOld: false })).toBe(
+      "Done. 2 files replaced, 3 removed for good.",
+    );
+    for (const w of warnings) {
+      expect(warningText(w, names, "mirror", false).rest).not.toMatch(/restore/);
+      expect(warningText(w, names, "mirror").rest).toMatch(/You can restore/);
+    }
+  });
 });

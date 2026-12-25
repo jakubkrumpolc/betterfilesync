@@ -189,3 +189,23 @@ The design is in `../specs/2026-12-25-v0.3.0-design.md`. What was settled on the
 
 **The icon**
 - `scripts/icons.mjs` makes all files from three drawings. macOS 26's light, dark and tinted versions need Apple's own tool, on a Mac.
+
+## Version 0.5.0
+
+**Overwrite**
+- Whether old versions are kept belongs to the compare, not to the sync: a sync does what the screen before it said. Changing it means comparing again.
+- Only the exact file the comparison saw (size and time) is deleted. Any other goes into the restore folder, and so does the old file of a move, as the user was told that it moves.
+- The new file is renamed over the old one in one step. Read-only files are made writable for that moment, and read-only again if it fails.
+- The room needed is the most in use at any moment: removals come first, then up to four large files at a time stand beside their old versions.
+- A pair keeps its choice in Recent. Another folder on either side, or a swap, goes back to keeping old versions; so does "Use these folders" in History.
+- Measured on an internal SSD: overwriting saves space, hardly any time.
+
+**Room**
+- Restore folders that the next sync will delete count as free space. Before, they could block a sync that would have fitted.
+
+**Recent**
+- "Compare again" waits until both folders have answered. Any other choice made meanwhile, or a missing drive, ends the wait, so nothing starts by surprise later. It never syncs by itself.
+- Saved transfers were dropped by the owner: Recent is enough.
+
+**Screen**
+- The PC was always kept awake during a sync. The new switch keeps the screen on too. It is off by default.

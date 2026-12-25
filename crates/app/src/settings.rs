@@ -142,12 +142,16 @@ struct File {
 #[serde(rename_all = "camelCase", default)]
 pub struct Choices {
     pub theme: ThemeChoice,
-    /// Read every copy back and compare it with its original.
+    /// Read every copy back and compare it with its original: how it was last
+    /// set, for the next new pair of folders.
     pub check_copies: bool,
     /// Recognise moved and renamed files.
     pub find_moves: bool,
     /// Look for a new version of the app when it opens.
     pub check_updates: bool,
+    /// Keep the screen on while a sync runs. The computer itself always stays
+    /// awake.
+    pub keep_screen_on: bool,
 }
 
 impl Default for Choices {
@@ -157,6 +161,7 @@ impl Default for Choices {
             check_copies: false,
             find_moves: true,
             check_updates: true,
+            keep_screen_on: false,
         }
     }
 }
@@ -233,6 +238,7 @@ impl SettingsStore {
             check_copies: self.choices.check_copies,
             find_moves: self.choices.find_moves,
             check_updates: self.choices.check_updates,
+            keep_screen_on: self.choices.keep_screen_on,
         }
     }
 
@@ -395,7 +401,8 @@ mod tests {
                 check_updates: true,
                 theme: ThemeChoice::Dark,
                 check_copies: true,
-                find_moves: false
+                find_moves: false,
+                keep_screen_on: false,
             }
         );
         assert_eq!(s.names(), ["keep"]);

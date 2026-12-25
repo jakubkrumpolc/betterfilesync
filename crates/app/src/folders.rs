@@ -172,7 +172,7 @@ mod tests {
                 dev(DeviceKind::External, "Samsung T7", "E:\\"),
             ]
         }
-        fn keep_awake(&self) -> io::Result<filesync_engine::platform::AwakeGuard> {
+        fn keep_awake(&self, _: bool) -> io::Result<filesync_engine::platform::AwakeGuard> {
             Err(io::ErrorKind::Unsupported.into())
         }
         fn eject(&self, _: &Path) -> Result<(), filesync_engine::EjectError> {

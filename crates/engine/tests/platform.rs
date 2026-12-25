@@ -40,7 +40,9 @@ fn space_and_devices() {
 
 #[test]
 fn keep_awake_can_be_taken_and_released() {
-    drop(platform::current().keep_awake().unwrap());
+    for screen in [false, true] {
+        drop(platform::current().keep_awake(screen).unwrap());
+    }
 }
 
 #[test]

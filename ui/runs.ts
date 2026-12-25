@@ -7,6 +7,7 @@ import type { Mode } from "./bindings/Mode";
 import type { SelectionResult } from "./bindings/SelectionResult";
 import type { Sides } from "./bindings/Sides";
 import type { SideView } from "./bindings/SideView";
+import type { TransferOptions } from "./bindings/TransferOptions";
 import type { Action } from "./state";
 
 let lastRun = 0;
@@ -25,6 +26,7 @@ export function runCompare(
   dispatch: Dispatch<Action>,
   sides: Sides<SideView>,
   mode: Mode,
+  options: TransferOptions,
 ) {
   const run = ++lastRun;
   wanted.set(api, run);
@@ -32,7 +34,7 @@ export function runCompare(
 
   const start = () =>
     wanted.get(api) === run
-      ? api.startCompare(sides.left.path, sides.right.path, mode)
+      ? api.startCompare(sides.left.path, sides.right.path, mode, options)
       : Promise.resolve({ type: "cancelled" as const });
   const earlier = unanswered.get(api) ?? 0;
   unanswered.set(api, earlier + 1);

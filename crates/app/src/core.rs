@@ -16,16 +16,16 @@ use crate::session::Session;
 use crate::settings::SettingsStore;
 use crate::views::{
     AppError, CompareOutcome, CompareView, FolderRowView, ItemPage, ItemQueryView, SelectionResult,
-    Sides, item_page, side_view,
+    Sides, TransferOptions, item_page, side_view,
 };
 use filesync_engine::fs::{Fs, RealFs};
 use filesync_engine::tree::{TreeQuery, query_tree};
 use filesync_engine::{
-    CompareError, CompareRequest, Compared, ConflictKind, Engine, Key, Mode, Note, PerSide,
-    Platform, RelPath, Resolution, ScanProgress, Selection, platform,
+    CompareError, CompareRequest, Compared, ConflictKind, Engine, Key, Mode, Note, Platform,
+    RelPath, Resolution, ScanProgress, Selection, platform,
 };
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -147,6 +147,7 @@ impl AppCore {
         left: &str,
         right: &str,
         mode: Mode,
+        options: TransferOptions,
         progress: &(dyn Fn(ScanProgress) + Sync),
     ) -> Result<CompareOutcome, AppError> {
         if self.syncing() {
@@ -169,6 +170,7 @@ impl AppCore {
             mode,
             always_leave_out,
             find_moves,
+            keep_old: options.keep_old,
         };
         let compared = match self.engine.compare(&req, progress, &cancel) {
             Ok(c) => c,
@@ -178,10 +180,7 @@ impl AppCore {
             }
             Err(CompareError::Cancelled) => return Ok(CompareOutcome::Cancelled),
         };
-        let free = PerSide::new(
-            self.free_bytes(&compared.sides.left.path),
-            self.free_bytes(&compared.sides.right.path),
-        );
+        let free = self.engine.room(&compared);
         let mut slot = lock(&self.session);
         // The engine looks at the flag only while it waits and scans, and a
         // newer compare has its own flag. Checked under the session lock, so
@@ -194,13 +193,14 @@ impl AppCore {
         if slot.as_ref().is_some_and(|s| s.syncing) {
             return Err(AppError::Busy);
         }
-        let (recent_id, left_out, recent_problem) = self.remember(&compared);
+        let (recent_id, left_out, recent_problem) = self.remember(&compared, options);
         let session = Session {
             compared: Arc::new(compared),
             selection: Selection {
                 left_out,
                 ..Selection::default()
             },
+            check_copies: options.check_copies,
             free,
             recent_id,
             last_report: None,
@@ -209,6 +209,7 @@ impl AppCore {
         let sides = &session.compared.sides;
         let view = CompareView {
             mode,
+            options,
             sides: Sides {
                 left: side_view(&sides.left),
                 right: side_view(&sides.right),
@@ -228,22 +229,18 @@ impl AppCore {
         lock(&self.compare_cancel).store(true, Ordering::Relaxed);
     }
 
-    /// Free bytes at `path`; `u64::MAX` when the platform can't tell.
-    fn free_bytes(&self, path: &Path) -> u64 {
-        self.engine
-            .platform()
-            .space(path)
-            .map_or(u64::MAX, |s| s.free)
-    }
-
     /// Puts the pair at the front of Recent. Returns its id, the keys left
     /// out last time, skipping any that fail `checked_rel` and the root, and
     /// why Recent couldn't be saved. That must not stop a compare; the
     /// choices are then only not remembered.
-    fn remember(&self, c: &Compared) -> (String, BTreeSet<Key>, Option<String>) {
+    fn remember(
+        &self,
+        c: &Compared,
+        options: TransferOptions,
+    ) -> (String, BTreeSet<Key>, Option<String>) {
         let (left, right) = (&c.sides.left, &c.sides.right);
         let mut recent = lock(&self.recent);
-        let (id, problem) = match recent.upsert(left, right, c.mode, now_ms()) {
+        let (id, problem) = match recent.upsert(left, right, c.mode, options, now_ms()) {
             Ok(id) => (id, None),
             Err(e) => {
                 let id = RecentStore::pair_id(&left.location, &right.location);
@@ -294,13 +291,14 @@ impl AppCore {
         let mut result = session.result(&expanded);
         if save_left_out {
             let keys = session.left_out_keys();
+            let options = session.options();
             let c = &session.compared;
             let mut recent = lock(&self.recent);
             // It is missing when the compare couldn't save it.
             let saved = match recent.find(&session.recent_id) {
                 Some(_) => Ok(()),
                 None => recent
-                    .upsert(&c.sides.left, &c.sides.right, c.mode, now_ms())
+                    .upsert(&c.sides.left, &c.sides.right, c.mode, options, now_ms())
                     .map(|_| ()),
             }
             .and_then(|()| recent.set_left_out(&session.recent_id, keys));
@@ -423,6 +421,7 @@ mod tests {
         self, AwakeGuard, Device, EjectError, FolderRef, Location, Platform, Space,
     };
     use std::io;
+    use std::path::Path;
 
     fn bad(s: &str) -> Result<RelPath, AppError> {
         Err(AppError::BadPath { path: s.into() })
@@ -476,6 +475,7 @@ mod tests {
                 left.to_str().unwrap(),
                 right.to_str().unwrap(),
                 Mode::Mirror,
+                TransferOptions::default(),
                 &|_| {},
             )
             .unwrap();
@@ -522,6 +522,7 @@ mod tests {
                 l.to_str().unwrap(),
                 r.to_str().unwrap(),
                 Mode::Mirror,
+                TransferOptions::default(),
                 &|_| {}
             )
             .err(),
@@ -624,8 +625,8 @@ mod tests {
         fn devices(&self) -> Vec<Device> {
             self.real.devices()
         }
-        fn keep_awake(&self) -> io::Result<AwakeGuard> {
-            self.real.keep_awake()
+        fn keep_awake(&self, screen: bool) -> io::Result<AwakeGuard> {
+            self.real.keep_awake(screen)
         }
         fn eject(&self, path: &Path) -> Result<(), EjectError> {
             self.real.eject(path)
@@ -651,11 +652,23 @@ mod tests {
         // The newer compare runs from start to end inside the older one's scan.
         let progress = |_: ScanProgress| {
             if !started.swap(true, Ordering::SeqCst) {
-                let out = core.compare(&new.0, &new.1, Mode::Mirror, &|_| {});
+                let out = core.compare(
+                    &new.0,
+                    &new.1,
+                    Mode::Mirror,
+                    TransferOptions::default(),
+                    &|_| {},
+                );
                 assert!(matches!(out, Ok(CompareOutcome::Compared { .. })));
             }
         };
-        let out = core.compare(&old.0, &old.1, Mode::Mirror, &progress);
+        let out = core.compare(
+            &old.0,
+            &old.1,
+            Mode::Mirror,
+            TransferOptions::default(),
+            &progress,
+        );
         assert_eq!(out, Ok(CompareOutcome::Cancelled));
 
         let page = core.query_items(&query()).unwrap();
@@ -683,7 +696,13 @@ mod tests {
         let cancel = Arc::clone(&core);
         *lock(&platform.on_space) = Some(Box::new(move || cancel.cancel_compare()));
 
-        let out = core.compare(&left, &right, Mode::Mirror, &|_| {});
+        let out = core.compare(
+            &left,
+            &right,
+            Mode::Mirror,
+            TransferOptions::default(),
+            &|_| {},
+        );
 
         assert_eq!(out, Ok(CompareOutcome::Cancelled));
         assert_eq!(core.folder_rows("").err(), Some(AppError::NoSession));
@@ -706,7 +725,14 @@ mod tests {
         for i in 0..5 {
             std::fs::write(Path::new(&right).join(format!("{i}.txt")), b"1").unwrap();
         }
-        core.compare(&left, &right, Mode::Mirror, &|_| {}).unwrap();
+        core.compare(
+            &left,
+            &right,
+            Mode::Mirror,
+            TransferOptions::default(),
+            &|_| {},
+        )
+        .unwrap();
         // Without a cancel this removal needs a confirmation.
         let out = core.sync(false, Box::new(|_| {}));
         assert!(matches!(out, Ok(SyncOutcome::NeedsConfirmation { .. })));

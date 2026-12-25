@@ -9,6 +9,7 @@ import {
   fixtureLeftStatus,
   fixtureRecent,
   fixtureRightStatus,
+  fixtureSettings,
   homenas,
   samsung,
   thisPc,
@@ -103,6 +104,7 @@ test("compare starts the comparison and shows the comparing view", async () => {
     "E:\\Projects\\Website",
     "\\\\HOMENAS\\Backup\\Website",
     "mirror",
+    { keepOld: true, checkCopies: false },
   );
   expect(screen.getByRole("main")).toHaveAttribute("data-view", "comparing");
 });
@@ -148,6 +150,7 @@ test("recent click fills panels and mode but never compares", async () => {
     left: { device: samsung, path: "E:\\Projects\\Website", shortPath: "Website" },
     right: { device: homenas, path: "\\\\HOMENAS\\Backup\\Website", shortPath: "Website" },
     mode: "mirror",
+    options: { keepOld: true, checkCopies: false },
     usedAtMs: Date.now(),
   };
   const api = makeFakeApi({
@@ -171,6 +174,7 @@ test("recent entry for an unplugged drive shows not connected", async () => {
       left: { device: samsung, path: null, shortPath: "Projects" },
       right: { device: thisPc, path: "D:\\Projects", shortPath: "Projects" },
       mode: "update",
+      options: { keepOld: true, checkCopies: false },
       usedAtMs: Date.now() - 3 * 86_400_000,
     },
   ];
@@ -262,6 +266,7 @@ test("drives-changed locates a remembered drive that is now plugged in", async (
     left: { device: samsung, path: null, shortPath: "Projects" },
     right: { device: thisPc, path: "D:\\Projects", shortPath: "Projects" },
     mode: "update",
+    options: { keepOld: true, checkCopies: false },
     usedAtMs: Date.now(),
   };
   const plugged: RecentView = { ...unplugged, left: { ...unplugged.left, path: "F:\\Projects" } };
@@ -281,6 +286,7 @@ const onDrive = (letter: string): RecentView => ({
   left: { device: samsung, path: `${letter}:\\Projects`, shortPath: "Projects" },
   right: { device: thisPc, path: "D:\\Projects", shortPath: "Projects" },
   mode: "update",
+  options: { keepOld: true, checkCopies: false },
   usedAtMs: Date.now(),
 });
 const goneFrom = (path: string) => ({
@@ -459,6 +465,7 @@ const recentOf = (leftPath: string | null): RecentView => ({
   left: { device: samsung, path: leftPath, shortPath: "Website" },
   right: { device: homenas, path: "\\\\HOMENAS\\Backup\\Website", shortPath: "Website" },
   mode: "mirror",
+  options: { keepOld: true, checkCopies: false },
   usedAtMs: Date.now(),
 });
 
@@ -663,4 +670,91 @@ test("subscriptions are removed when the screen goes away", async () => {
   vi.mocked(api.inspectFolder).mockClear();
   act(() => api.emit.focus());
   expect(api.inspectFolder).not.toHaveBeenCalled();
+});
+
+const recentPair: RecentView = {
+  id: "p1",
+  left: { device: samsung, path: "E:\\Projects\\Website", shortPath: "Website" },
+  right: { device: homenas, path: "\\\\HOMENAS\\Backup\\Website", shortPath: "Website" },
+  mode: "mirror",
+  options: { keepOld: false, checkCopies: true },
+  usedAtMs: Date.now(),
+};
+const inspectPair = (p: string): FolderStatus =>
+  p.startsWith("\\\\") ? fixtureRightStatus : fixtureLeftStatus;
+
+test("Compare again in Recent compares at once, as last time, and never syncs", async () => {
+  const api = makeFakeApi({
+    recentList: vi.fn(async () => [recentPair]),
+    inspectFolder: vi.fn(async (p: string) => inspectPair(p)),
+  });
+  start(api);
+  await userEvent.click(await screen.findByRole("button", { name: "Compare again" }));
+  await waitFor(() => expect(screen.getByRole("main")).toHaveAttribute("data-view", "compare"));
+  expect(api.startCompare).toHaveBeenCalledExactlyOnceWith(
+    "E:\\Projects\\Website",
+    "\\\\HOMENAS\\Backup\\Website",
+    "mirror",
+    { keepOld: false, checkCopies: true },
+  );
+  expect(api.startSync).not.toHaveBeenCalled();
+});
+
+test("Compare again waits for both folders, unless something else is chosen", async () => {
+  let wake = (_: FolderStatus) => {};
+  const api = makeFakeApi({
+    recentList: vi.fn(async () => [recentPair]),
+    inspectFolder: vi.fn((p: string) =>
+      p.startsWith("\\\\")
+        ? new Promise<FolderStatus>((resolve) => (wake = resolve))
+        : Promise.resolve(inspectPair(p)),
+    ),
+  });
+  start(api);
+  await userEvent.click(await screen.findByRole("button", { name: "Compare again" }));
+  await settle();
+  expect(api.startCompare).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("radio", { name: "Update" }));
+  await act(async () => wake(fixtureRightStatus));
+  expect(compareButton()).toBeEnabled();
+  expect(api.startCompare).not.toHaveBeenCalled();
+});
+
+test("Compare again on a drive that isn't there says so and doesn't start later", async () => {
+  const gone: RecentView = { ...recentPair, left: { ...recentPair.left, path: null } };
+  const recentList = vi.fn(async () => [gone]);
+  const api = makeFakeApi({ recentList, inspectFolder: vi.fn(async (p: string) => inspectPair(p)) });
+  start(api);
+  await userEvent.click(await screen.findByRole("button", { name: "Compare again" }));
+  expect(await screen.findByText("Samsung T7 isn't connected.")).toBeInTheDocument();
+  recentList.mockResolvedValue([recentPair]);
+  act(() => api.emit.drivesChanged());
+  await waitFor(() => expect(compareButton()).toBeEnabled());
+  expect(api.startCompare).not.toHaveBeenCalled();
+});
+
+test("old versions and checks are chosen on the start screen", async () => {
+  const api = makeFakeApi({ startCompare: vi.fn(() => new Promise<never>(() => {})) });
+  start(api, { ...bothReady, mode: "mirror" });
+  expect(screen.getByRole("radio", { name: "Keep 30 days" })).toBeChecked();
+  expect(screen.getByRole("radio", { name: "Quick check" })).toBeChecked();
+  await userEvent.click(screen.getByRole("radio", { name: "Overwrite" }));
+  expect(screen.getByText(/^Replaced and removed files are deleted for good\./)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("radio", { name: "Check every file" }));
+  // The next new pair starts with the same check.
+  expect(api.settingsSetCheckCopies).toHaveBeenCalledExactlyOnceWith(true);
+  await userEvent.click(compareButton());
+  expect(vi.mocked(api.startCompare).mock.calls[0][3]).toEqual({ keepOld: false, checkCopies: true });
+});
+
+test("copies are checked as they were last time", async () => {
+  const settingsGet = vi.fn(async () => ({ ...fixtureSettings, checkCopies: true }));
+  start(makeFakeApi({ settingsGet }));
+  await waitFor(() => expect(screen.getByRole("radio", { name: "Check every file" })).toBeChecked());
+  expect(screen.getByRole("radio", { name: "Keep 30 days" })).toBeChecked();
+});
+
+test("Recent says which pairs overwrite", async () => {
+  start(makeFakeApi({ recentList: vi.fn(async () => [recentPair]) }));
+  expect(await screen.findByText("Mirror, overwrite, check files")).toBeInTheDocument();
 });

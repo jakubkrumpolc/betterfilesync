@@ -5,7 +5,7 @@ use filesync_app::core::AppCore;
 use filesync_app::settings::Choices;
 use filesync_app::views::{
     AppError, CompareOutcome, CompareView, EjectOutcome, LogAction, LogFilter, LogPage, LogQuery,
-    ReportView, RunEndView, SyncOutcome,
+    ReportView, RunEndView, SyncOutcome, TransferOptions,
 };
 use filesync_engine::fs::RealFs;
 use filesync_engine::platform::{self, AwakeGuard, Device, Space};
@@ -61,8 +61,8 @@ impl Platform for WithDrive {
     fn devices(&self) -> Vec<Device> {
         self.real.devices()
     }
-    fn keep_awake(&self) -> io::Result<AwakeGuard> {
-        self.real.keep_awake()
+    fn keep_awake(&self, screen: bool) -> io::Result<AwakeGuard> {
+        self.real.keep_awake(screen)
     }
     fn eject(&self, path: &Path) -> Result<(), EjectError> {
         let mut drive = self.drive.lock().unwrap();
@@ -115,15 +115,27 @@ impl Env {
     }
 
     fn compare(&self, mode: Mode) -> CompareView {
+        self.compare_with(mode, TransferOptions::default())
+    }
+
+    fn compare_with(&self, mode: Mode, options: TransferOptions) -> CompareView {
         let (left, right) = (s(&self.left), s(&self.right));
-        match self.core.compare(left, right, mode, &|_| {}).unwrap() {
+        match self
+            .core
+            .compare(left, right, mode, options, &|_| {})
+            .unwrap()
+        {
             CompareOutcome::Compared { view } => view,
             other => panic!("expected a finished compare, got {other:?}"),
         }
     }
 
     fn sync(&self, mode: Mode) -> ReportView {
-        self.compare(mode);
+        self.sync_with(mode, TransferOptions::default())
+    }
+
+    fn sync_with(&self, mode: Mode, options: TransferOptions) -> ReportView {
+        self.compare_with(mode, options);
         match self.core.sync(true, Box::new(|_| {})).unwrap() {
             SyncOutcome::Done { report } => report,
             other => panic!("expected Done, got {other:?}"),
@@ -252,10 +264,41 @@ fn copies_are_checked_only_when_asked() {
     let env = Env::new();
     write(&env.left, "a.txt", b"a");
     assert_eq!(env.sync(Mode::Mirror).checked, 0);
-    env.choose(|c| c.check_copies = true);
+    let options = TransferOptions {
+        check_copies: true,
+        ..TransferOptions::default()
+    };
     write(&env.left, "b.txt", b"b");
-    assert_eq!(env.sync(Mode::Mirror).checked, 1);
+    assert_eq!(env.sync_with(Mode::Mirror, options).checked, 1);
     assert_eq!(env.core.history()[0].checked, 1);
+}
+
+#[test]
+fn old_versions_are_kept_unless_told_otherwise() {
+    let env = Env::new();
+    let options = TransferOptions {
+        keep_old: false,
+        check_copies: true,
+    };
+    let old = |view: &CompareView| (view.review.old.right.files, view.review.need_bytes.right);
+    for (content, options) in [("v1", None), ("second", None), ("3rd", Some(options))] {
+        write(&env.left, "a.txt", content.as_bytes());
+        let options = options.unwrap_or_default();
+        let view = env.compare_with(Mode::Mirror, options);
+        assert_eq!(view.options, options);
+        assert_eq!(
+            old(&view),
+            (u64::from(content != "v1"), content.len() as u64)
+        );
+        let kept = !env
+            .sync_with(Mode::Mirror, options)
+            .restore_sides
+            .is_empty();
+        assert_eq!(kept, content == "second");
+        // The pair's next compare can start the same way.
+        let recent = env.core.recent.lock().unwrap().views(&*env.platform);
+        assert_eq!(recent[0].options, Some(options));
+    }
 }
 
 #[test]

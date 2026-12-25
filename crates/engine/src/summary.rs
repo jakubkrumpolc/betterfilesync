@@ -1,6 +1,7 @@
 //! Totals, warnings, folder rows and the file-list query behind the Review screen.
 
 use crate::compare::{Action, Comparison, Item, Note, Way};
+use crate::exec::LARGE_AT_ONCE;
 use crate::kept::KeptFolders;
 use crate::model::{Kind, PerSide, Side};
 use crate::paths::{Key, RelPath};
@@ -121,6 +122,12 @@ pub struct Summary {
     pub totals: Totals,
     /// Bytes to write into each side.
     pub write_bytes: PerSide<u64>,
+    /// Files that are replaced on or removed from each side, and their bytes.
+    pub old: PerSide<Count>,
+    /// The most room each side needs at any moment when old versions aren't
+    /// kept. Files are removed first; each new version is written in full
+    /// before the old one goes.
+    pub peak_bytes: PerSide<u64>,
     /// Files to write into each side. Empty ones write no bytes.
     pub write_files: PerSide<u64>,
     /// Files to remove from each side.
@@ -140,6 +147,48 @@ pub struct Summary {
     pub warnings: Vec<Warning>,
     pub deleted_on_right: u64,
     pub skipped: Vec<Blocked>,
+}
+
+impl Summary {
+    /// The room each side needs.
+    pub fn need_bytes(&self, keep_old: bool) -> PerSide<u64> {
+        match keep_old {
+            true => self.write_bytes,
+            false => self.peak_bytes,
+        }
+    }
+}
+
+/// How much more room is in use than before the sync, as the plan's copies
+/// run one after the other. The few that run at the same time make little
+/// difference, and a full drive stops the sync cleanly.
+#[derive(Default)]
+struct Room {
+    removed: u64,
+    written: u64,
+    replaced: u64,
+    /// The highest `written - replaced` was.
+    peak: u64,
+    /// The largest replaced files, which may all still be there at the peak.
+    beside: [u64; LARGE_AT_ONCE - 1],
+}
+
+impl Room {
+    fn copy(&mut self, new: u64, old: u64) {
+        self.written += new;
+        self.peak = self.peak.max(self.written.saturating_sub(self.replaced));
+        self.replaced += old;
+        if let Some(least) = self.beside.iter_mut().min()
+            && *least < old
+        {
+            *least = old;
+        }
+    }
+
+    fn need(&self) -> u64 {
+        let peak = self.peak + self.beside.iter().sum::<u64>();
+        peak.min(self.written).saturating_sub(self.removed)
+    }
 }
 
 /// A count plus the first few paths, for a warning.
@@ -229,6 +278,8 @@ pub fn summarize(cmp: &Comparison, sel: &Selection) -> Summary {
     let kept = KeptFolders::of(cmp, sel);
     let mut totals = Totals::default();
     let mut write_bytes = PerSide::<u64>::default();
+    let mut old = PerSide::<Count>::default();
+    let mut room = PerSide::<Room>::default();
     let mut write_files = PerSide::<u64>::default();
     let mut remove_files = PerSide::<u64>::default();
     let mut new_folders = PerSide::<u64>::default();
@@ -270,9 +321,23 @@ pub fn summarize(cmp: &Comparison, sel: &Selection) -> Summary {
         let action = kept.apply(key, sel.effective_action_at(key, item));
         let work = work(item, action);
         for side in [Side::Left, Side::Right] {
+            let (there, room) = (size_on(item, side), room.get_mut(side));
             if *work.removes_file.get(side) {
+                room.removed += there;
+                old.get_mut(side).add(there);
                 *remove_files.get_mut(side) += 1;
                 removes.get_mut(side).add(&item.path);
+            }
+            if *work.writes_file.get(side) {
+                // "Keep both" keeps the file that is there.
+                let replaces = is_file_on(item, side) && !matches!(action, Action::KeepBoth);
+                room.copy(
+                    size_on(item, side.other()),
+                    if replaces { there } else { 0 },
+                );
+                if replaces {
+                    old.get_mut(side).add(there);
+                }
             }
             *write_files.get_mut(side) += u64::from(*work.writes_file.get(side));
             *new_folders.get_mut(side) += u64::from(*work.creates_folder.get(side));
@@ -365,6 +430,8 @@ pub fn summarize(cmp: &Comparison, sel: &Selection) -> Summary {
     Summary {
         totals,
         write_bytes,
+        old,
+        peak_bytes: PerSide::new(room.left.need(), room.right.need()),
         write_files,
         remove_files,
         new_folders,

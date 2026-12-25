@@ -10,6 +10,19 @@ export type Release = {
 /** Newest first. A test fails while the app's version has no entry here. */
 export const RELEASES: Release[] = [
   {
+    version: "0.5.0",
+    date: "2026-12-25",
+    added: [
+      "Choose what happens to old versions: keep them for 30 days as before, or overwrite, which needs less space and deletes replaced and removed files for good. A new pair of folders always starts with keeping them.",
+      "Checking copies is now chosen for each transfer, on the start screen instead of in Settings.",
+      "Compare again: each pair in Recent has a button that compares its folders at once, with the same choices as last time.",
+      "Keep the screen on during a transfer. Switch it on in Settings.",
+    ],
+    fixed: [
+      "Old versions that are about to be deleted, because they are more than 30 days old, no longer count against the free space.",
+    ],
+  },
+  {
     version: "0.4.0",
     date: "2026-12-25",
     added: [

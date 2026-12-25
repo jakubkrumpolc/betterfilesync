@@ -55,7 +55,7 @@ export default function SettingsDialog(p: { onClose(): void }) {
   const [loadFailed, setLoadFailed] = useState(false);
   const theme = useSaved(api.settingsSetTheme, (view) => view.theme);
   const findMoves = useSaved(api.settingsSetFindMoves, (view) => view.findMoves);
-  const checkCopies = useSaved(api.settingsSetCheckCopies, (view) => view.checkCopies);
+  const keepScreenOn = useSaved(api.settingsSetKeepScreenOn, (view) => view.keepScreenOn);
   const checkUpdates = useSaved(api.settingsSetCheckUpdates, (view) => view.checkUpdates);
   const updates = useUpdates();
   const [version, setVersion] = useState<string | null>(null);
@@ -79,7 +79,7 @@ export default function SettingsDialog(p: { onClose(): void }) {
       (view) => {
         if (!live) return;
         setSettings(view);
-        for (const choice of [theme, findMoves, checkCopies, checkUpdates]) choice.loaded(view);
+        for (const choice of [theme, findMoves, keepScreenOn, checkUpdates]) choice.loaded(view);
       },
       (e) => {
         console.error("FastFileSync: could not read the settings", e);
@@ -171,9 +171,9 @@ export default function SettingsDialog(p: { onClose(): void }) {
             "Moves them on the other side too, instead of copying them again.",
           )}
           {onOff(
-            checkCopies,
-            "Check copies after copying",
-            "Reads each copy back and compares it with the original. Safer, but slower.",
+            keepScreenOn,
+            "Keep the screen on during a transfer",
+            "The PC itself always stays awake until the transfer is done.",
           )}
           {onOff(
             checkUpdates,

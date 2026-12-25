@@ -59,7 +59,7 @@ impl AppCore {
         progress: Box<dyn Fn(ProgressView) + Send + Sync>,
     ) -> Result<SyncOutcome, AppError> {
         let running = Running::default();
-        let (compared, selection) = {
+        let (compared, selection, check_copies) = {
             let mut slot = lock(&self.session);
             let session = slot.as_mut().ok_or(AppError::NoSession)?;
             if session.syncing || self.updating.load(Ordering::Relaxed) {
@@ -67,7 +67,11 @@ impl AppCore {
             }
             session.syncing = true;
             *lock(&self.running) = Some(running.clone());
-            (Arc::clone(&session.compared), session.selection.clone())
+            (
+                Arc::clone(&session.compared),
+                session.selection.clone(),
+                session.check_copies,
+            )
         };
         let _end = EndSync(self);
         let live = Arc::new(LiveRun::default());
@@ -96,7 +100,8 @@ impl AppCore {
             return Ok(SyncOutcome::CancelledBeforeStart);
         }
         let opts = ExecOptions {
-            check_copies: lock(&self.settings).choices().check_copies,
+            check_copies,
+            keep_screen_on: lock(&self.settings).choices().keep_screen_on,
             ..ExecOptions::default()
         };
         let result = self.engine.sync(

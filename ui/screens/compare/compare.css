@@ -80,9 +80,19 @@
   text-overflow: ellipsis;
   color: var(--text-3);
 }
-.modechip {
+.chips {
+  display: flex;
   flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
   margin-left: auto;
+}
+.modechip.overwrites {
+  color: var(--warn-text);
+  background: var(--warn-bg);
+}
+.modechip {
   padding: 2px 10px;
   font-size: 12px;
   font-weight: 600;

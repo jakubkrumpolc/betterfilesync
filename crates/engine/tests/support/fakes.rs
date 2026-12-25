@@ -119,6 +119,10 @@ impl Fs for HookFs {
         self.inner.rename(from, to)
     }
 
+    fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.inner.replace(from, to)
+    }
+
     fn create_dir_all(&self, p: &Path) -> io::Result<()> {
         self.inner.create_dir_all(p)
     }
@@ -328,6 +332,10 @@ impl Fs for FaultyFs {
         self.call("rename", &[from, to], || self.inner.rename(from, to))
     }
 
+    fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.call("replace", &[from, to], || self.inner.replace(from, to))
+    }
+
     fn create_dir_all(&self, p: &Path) -> io::Result<()> {
         self.call("create_dir_all", &[p], || self.inner.create_dir_all(p))
     }
@@ -414,6 +422,10 @@ impl Fs for SlowFs {
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.inner.rename(from, to)
+    }
+
+    fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.inner.replace(from, to)
     }
 
     fn create_dir_all(&self, p: &Path) -> io::Result<()> {
@@ -529,6 +541,10 @@ impl Fs for UnpluggedFs {
         self.call(&[from, to], || self.inner.rename(from, to))
     }
 
+    fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.call(&[from, to], || self.inner.replace(from, to))
+    }
+
     fn create_dir_all(&self, p: &Path) -> io::Result<()> {
         self.call(&[p], || self.inner.create_dir_all(p))
     }
@@ -634,8 +650,8 @@ impl Platform for SwapPlatform {
         self.inner.devices()
     }
 
-    fn keep_awake(&self) -> io::Result<AwakeGuard> {
-        self.inner.keep_awake()
+    fn keep_awake(&self, screen: bool) -> io::Result<AwakeGuard> {
+        self.inner.keep_awake(screen)
     }
 
     fn eject(&self, path: &Path) -> Result<(), EjectError> {
@@ -669,8 +685,8 @@ impl Platform for SpacePlatform {
         self.inner.devices()
     }
 
-    fn keep_awake(&self) -> io::Result<AwakeGuard> {
-        self.inner.keep_awake()
+    fn keep_awake(&self, screen: bool) -> io::Result<AwakeGuard> {
+        self.inner.keep_awake(screen)
     }
 
     fn eject(&self, path: &Path) -> Result<(), EjectError> {

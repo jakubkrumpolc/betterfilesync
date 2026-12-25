@@ -96,6 +96,7 @@ export const fixtureMixedRows: FolderRowView[] = [
 
 export const fixtureCompare: CompareView = {
   mode: "mirror",
+  options: { keepOld: true, checkCopies: false },
   sides: {
     left: { path: "E:\\Projects\\Website", device: samsung },
     right: { path: "\\\\HOMENAS\\Backup\\Website", device: homenas },
@@ -111,6 +112,8 @@ export const fixtureCompare: CompareView = {
     },
     writeBytes: { left: 0, right: 18.3 * GB },
     writeFiles: { left: 0, right: 1185 },
+    old: { left: { files: 0, bytes: 0 }, right: { files: 43, bytes: 480 * MB } },
+    needBytes: { left: 0, right: 18.3 * GB },
     removeFiles: { left: 0, right: 6 },
     newFolders: { left: 0, right: 0 },
     removeFolders: { left: 0, right: 0 },
@@ -142,6 +145,7 @@ export const fixtureRecent: RecentView[] = [
     left: { device: thisPc, path: "D:\\Photos\\2026", shortPath: "D:\\Photos\\2026" },
     right: { device: homenas, path: "\\\\HOMENAS\\Media\\Photos", shortPath: "Media\\Photos" },
     mode: "mirror",
+    options: { keepOld: true, checkCopies: true },
     usedAtMs: Date.now() - 2 * DAY_MS,
   },
   {
@@ -149,6 +153,7 @@ export const fixtureRecent: RecentView[] = [
     left: { device: samsung, path: "E:\\Projects", shortPath: "Projects" },
     right: { device: thisPc, path: "C:\\Users\\jan\\Projects", shortPath: "C:\\Users\\\u2026\\Projects" },
     mode: "twoWay",
+    options: { keepOld: true, checkCopies: false },
     usedAtMs: Date.now() - 9 * DAY_MS,
   },
   {
@@ -156,6 +161,7 @@ export const fixtureRecent: RecentView[] = [
     left: { device: studioLaptop, path: "C:\\Exports", shortPath: "Exports" },
     right: { device: samsung, path: "E:\\Exports", shortPath: "Exports" },
     mode: "update",
+    options: { keepOld: false, checkCopies: false },
     usedAtMs: Date.now() - 14 * DAY_MS,
   },
 ];
@@ -184,6 +190,7 @@ export const fixtureSettings: SettingsView = {
   theme: "auto",
   checkCopies: false,
   checkUpdates: true,
+  keepScreenOn: false,
   findMoves: true,
 };
 

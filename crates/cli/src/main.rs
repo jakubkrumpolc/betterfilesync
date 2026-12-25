@@ -32,7 +32,8 @@ struct Cli {
 enum Command {
     /// Show what a sync would do, without changing anything.
     Compare(CompareArgs),
-    /// Compare, then copy. Removed or replaced files go to the restore folder.
+    /// Compare, then copy. Removed or replaced files go to the restore folder,
+    /// unless --overwrite is given.
     Sync(SyncArgs),
 }
 
@@ -70,6 +71,9 @@ struct CompareArgs {
     /// Copy moved and renamed files again instead of moving them.
     #[arg(long)]
     no_moves: bool,
+    /// Don't keep what is replaced or removed: it is gone for good.
+    #[arg(long)]
+    overwrite: bool,
 }
 
 #[derive(Args)]
@@ -197,6 +201,7 @@ fn compare(
         mode: args.mode.into(),
         always_leave_out: args.always_leave_out.clone(),
         find_moves: !args.no_moves,
+        keep_old: !args.overwrite,
     };
     let entries = [AtomicU64::new(0), AtomicU64::new(0)];
     let progress = |p: ScanProgress| {
