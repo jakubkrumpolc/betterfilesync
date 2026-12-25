@@ -4,11 +4,12 @@ use chrono::TimeDelta;
 use filesync_engine::platform::{
     self, AwakeGuard, Device, EjectError, FolderRef, Location, Platform, Space,
 };
+use filesync_engine::plan::{PlanOptions, build_plan};
 use filesync_engine::restore::run_folder_name;
 use filesync_engine::{
     Action, CompareError, CompareRequest, Compared, Control, Engine, Event, EventSink, ExecOptions,
-    Guard, LoggedRun, Mode, Note, NullSink, OpOutcome, PerSide, Plan, RelPath, Resolution, RunEnd,
-    ScanProgress, Selection, Side, SyncError, Way, wait_until_reachable,
+    Guard, LoggedAction, LoggedRun, Mode, Note, NullSink, OpOutcome, PerSide, Plan, RelPath,
+    Resolution, RunEnd, ScanProgress, Selection, Side, SyncError, Way, wait_until_reachable,
 };
 use std::io;
 use std::path::{Path, PathBuf};
@@ -1156,6 +1157,141 @@ fn update_never_removes_a_file_that_only_looked_moved() {
     assert_eq!(read(env.right(), "old/a.bin"), b"one content");
     assert_eq!(read(env.right(), "new/a.bin"), b"two content");
     env.assert_nothing_left_to_do(Mode::Update);
+}
+
+/// What a plan would do, one line per op.
+fn plan_lines(c: &Compared, sel: &Selection) -> Vec<String> {
+    let opts = PlanOptions {
+        labels: PerSide::new("L".into(), "R".into()),
+    };
+    let plan = build_plan(&c.comparison, sel, &opts);
+    plan.ops.iter().map(|o| o.kind.to_string()).collect()
+}
+
+/// `2024/` is synced with Update, then deleted on the left only.
+fn archived_on_the_right() -> Env {
+    let env = Env::new().finding_moves();
+    write_file(env.left(), "2024/Trip/a.jpg", b"photo", T0);
+    write_file(env.left(), "keep.txt", b"k", T0);
+    env.sync(&env.compare(Mode::Update), &Selection::default());
+    std::fs::remove_dir_all(env.left().join("2024")).unwrap();
+    env
+}
+
+#[test]
+fn update_leaves_an_archive_alone_when_its_files_come_back_elsewhere() {
+    let env = archived_on_the_right();
+    write_file(env.left(), "work.txt", b"w", T0);
+    env.sync(&env.compare(Mode::Update), &Selection::default());
+    // Copied back from the right, for something else.
+    write_file(env.left(), "ForPrint/a.jpg", b"photo", T0);
+    let c = env.compare(Mode::Update);
+    assert_eq!(
+        plan_lines(&c, &Selection::default()),
+        ["mkdir R ForPrint", "copy L->R ForPrint/a.jpg"]
+    );
+    env.sync(&c, &Selection::default());
+    assert_eq!(read(env.right(), "2024/Trip/a.jpg"), b"photo");
+}
+
+#[test]
+fn update_does_not_find_moves_by_a_state_from_before_0_3() {
+    // Such a state also holds files that were deleted on the left long ago.
+    let env = archived_on_the_right();
+    let dir = env.data().join("pairs");
+    let file = std::fs::read_dir(dir).unwrap().next().unwrap().unwrap();
+    let mut bytes = std::fs::read(file.path()).unwrap();
+    bytes[..4].copy_from_slice(b"FSS2");
+    std::fs::write(file.path(), bytes).unwrap();
+    write_file(env.left(), "ForPrint/a.jpg", b"photo", T0);
+    let rep = env.sync(&env.compare(Mode::Update), &Selection::default());
+    assert_eq!((rep.counts.moved, rep.counts.copied), (0, 1));
+    assert_eq!(read(env.right(), "2024/Trip/a.jpg"), b"photo");
+    // The state written now can be trusted.
+    std::fs::rename(env.left().join("ForPrint"), env.left().join("Printed")).unwrap();
+    let rep = env.sync(&env.compare(Mode::Update), &Selection::default());
+    assert_eq!((rep.counts.moved, rep.counts.copied), (1, 0));
+}
+
+#[test]
+fn a_move_left_out_once_is_still_a_move_the_next_time() {
+    let env = renamed_after_a_sync(Mode::Update);
+    let mut sel = Selection::default();
+    sel.left_out.insert(key("new"));
+    write_file(env.left(), "other.txt", b"o", T0);
+    let rep = env.sync(&env.compare(Mode::Update), &sel);
+    assert_eq!((rep.counts.moved, rep.counts.copied), (0, 1));
+    let rep = env.sync(&env.compare(Mode::Update), &Selection::default());
+    assert_eq!((rep.counts.moved, rep.counts.copied), (2, 0));
+    env.assert_nothing_left_to_do(Mode::Update);
+    assert!(!env.right().join("old").exists());
+}
+
+#[test]
+fn update_removes_no_folder_when_the_move_is_left_out() {
+    let env = Env::new().finding_moves();
+    write_file(env.left(), "d/a.txt", b"abc", T0);
+    mkdir(env.left(), "d/sub/deep");
+    env.sync(&env.compare(Mode::Update), &Selection::default());
+    std::fs::rename(env.left().join("d"), env.left().join("e")).unwrap();
+    let c = env.compare(Mode::Update);
+    assert_eq!(plan_lines(&c, &Selection::default()).len(), 7);
+    let mut sel = Selection::default();
+    sel.left_out.insert(key("e"));
+    assert_eq!(plan_lines(&c, &sel), Vec::<String>::new());
+}
+
+#[test]
+fn a_two_way_move_that_failed_halfway_does_not_bring_the_old_path_back() {
+    let env = Env::new().finding_moves();
+    write_file(env.left(), "d/a.txt", b"abc", T0);
+    env.sync(&env.compare(Mode::TwoWay), &Selection::default());
+    std::fs::rename(env.left().join("d"), env.left().join("e")).unwrap();
+    let c = env.compare(Mode::TwoWay);
+    write_file(env.right(), "e/a.txt", b"other", T0 + 60);
+    let fs = HookFs::default().before_rename(|from, _| match from
+        .extension()
+        .is_some_and(|e| e == "filesync-tmp")
+    {
+        true => Err(std::io::Error::from_raw_os_error(5)),
+        false => Ok(()),
+    });
+    let broken = Engine::with_parts(
+        env.data().to_path_buf(),
+        filesync_engine::platform::current(),
+        Arc::new(fs),
+    );
+    let rep = broken
+        .sync(
+            &c,
+            &Selection::default(),
+            true,
+            &ExecOptions::default(),
+            &Control::default(),
+            &NullSink,
+        )
+        .unwrap();
+    assert_eq!((rep.problems.len(), rep.moved_aside.len()), (1, 1));
+    let next = plan_lines(&env.compare(Mode::TwoWay), &Selection::default());
+    assert!(next.iter().all(|op| !op.contains("R->L")), "{next:?}");
+}
+
+#[test]
+fn odd_names_read_back_from_the_log() {
+    let env = Env::new();
+    write_file(env.left(), "notes (replace)", b"abc", T0);
+    write_file(env.left(), "b.txt", b"new", T0 + 60);
+    write_file(env.right(), "b.txt", b"old", T0);
+    let rep = env.sync(&env.compare(Mode::Mirror), &Selection::default());
+    let log = LoggedRun::read(rep.log_path.as_ref().unwrap()).unwrap();
+    let ops: Vec<_> = log.ops.iter().map(|o| (o.action, o.path.as_str())).collect();
+    assert_eq!(
+        ops,
+        [
+            (LoggedAction::Replace, "b.txt"),
+            (LoggedAction::Copy, "notes (replace)")
+        ]
+    );
 }
 
 #[test]

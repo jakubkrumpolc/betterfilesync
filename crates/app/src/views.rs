@@ -1284,6 +1284,7 @@ mod tests {
             "restoreDirs": {"left": dir(restore.0), "right": dir(restore.1)},
             "movedAside": [],
             "copiedInstead": [],
+            "oldStays": [],
             "checked": 1,
             "started": "2026-12-16T10:00:00+00:00",
             "finished": "2026-12-16T10:00:02.500+00:00",

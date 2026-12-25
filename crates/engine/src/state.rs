@@ -8,13 +8,15 @@ use crate::paths::{Key, RelPath};
 use crate::plan::{OpKind, Plan};
 use crate::selection::Selection;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 /// The state file's format. `FSS1` files, from before `written_by`, load as
 /// no state.
-const MAGIC: &[u8; 4] = b"FSS2";
+const MAGIC: &[u8; 4] = b"FSS3";
+/// From before 0.3.0: the same, but see [`PairState::exact`].
+const INEXACT: &[u8; 4] = b"FSS2";
 
 /// What was in sync after the last Two-way or Update run.
 ///
@@ -30,6 +32,15 @@ pub struct PairState {
     /// The mode of the run that stored this state.
     pub written_by: Mode,
     pub entries: BTreeMap<Key, StateEntry>,
+    /// False for a state from before 0.3.0. Written by Update, it also has
+    /// files that were deleted on the left long ago and only stayed on the
+    /// right, so Update can't tell by it which files were moved just now.
+    #[serde(skip, default = "exact")]
+    pub exact: bool,
+}
+
+fn exact() -> bool {
+    true
 }
 
 /// This key was present and in sync on both sides after the last run.
@@ -48,6 +59,7 @@ impl PairState {
         PairState {
             written_by,
             entries: BTreeMap::new(),
+            exact: true,
         }
     }
 
@@ -112,8 +124,12 @@ impl StateStore {
     /// `None` when the file is missing, unreadable or not ours.
     pub fn load(&self, key: &PairKey) -> Option<PairState> {
         let bytes = std::fs::read(self.file(key)).ok()?;
-        let body = bytes.strip_prefix(MAGIC.as_slice())?;
-        let state: PairState = postcard::from_bytes(body).ok()?;
+        let (body, exact) = match bytes.strip_prefix(MAGIC.as_slice()) {
+            Some(body) => (body, true),
+            None => (bytes.strip_prefix(INEXACT.as_slice())?, false),
+        };
+        let mut state: PairState = postcard::from_bytes(body).ok()?;
+        state.exact = exact;
         Some(if key.swapped { state.swapped() } else { state })
     }
 
@@ -195,6 +211,11 @@ fn has_skipped_ancestor(key: &Key, sel: &Selection, blocked: &[&Key]) -> bool {
 /// - rulings R11 and R11a, in Update: a copy that ended `Skipped` drops the
 ///   entry too; one that ended `NotRun` keeps it.
 ///
+/// In Update, an item that is on the right only and had no op gets no entry
+/// either: it is no longer in sync, but kept there. With its old entry, a
+/// later compare would take a file like it for the same one, just moved. A
+/// move that is left out keeps the entries it needs the next time.
+///
 /// An `old` state the run's mode may not use (ruling R18) counts as none, so
 /// none of its entries are kept. The new state is written by `cmp.mode`.
 pub fn next_state(
@@ -222,6 +243,18 @@ pub fn next_state(
         ops_of.entry(key).or_default().push(id);
     }
     let old_entry = |k: &Key| old.and_then(|o| o.entries.get(k));
+    let moving: BTreeSet<Key> = cmp
+        .items
+        .iter()
+        .filter(|(_, item)| item.moved.is_some())
+        .flat_map(|(key, _)| key.ancestors().chain([key.clone()]))
+        .collect();
+    let only_kept = |key: &Key, item: &Item| {
+        cmp.mode == Mode::Update
+            && item.left.is_none()
+            && item.right.is_some()
+            && !moving.contains(key)
+    };
     let mut next = PairState::new(cmp.mode);
     let mut blocked: Vec<&Key> = Vec::new();
     for (key, item) in &cmp.items {
@@ -229,13 +262,18 @@ pub fn next_state(
         let new = if matches!(item.note, Some(Note::Blocked(_))) {
             blocked.push(key);
             keep_old()
+        } else if only_kept(key, item) && !ops_of.contains_key(key) {
+            None
         } else if sel.is_left_out(key) {
             keep_old()
         } else if let Some(ops) = ops_of.get(key) {
             let all_done = ops.iter().all(|&id| report.outcomes[id] == OpOutcome::Done);
             if all_done {
                 completed_entry(item, sel.effective_action(item))
-            } else if ops.iter().any(|id| report.moved_aside.contains(id)) {
+            } else if ops
+                .iter()
+                .any(|id| report.moved_aside.contains(id) && plan.ops[*id].key == *key)
+            {
                 // R14: the target's file went into the restore folder and the
                 // copy never took its place, so the target may have no file.
                 // An old entry would read that as a deletion there.

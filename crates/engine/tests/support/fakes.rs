@@ -144,7 +144,7 @@ impl Fs for HookFs {
         original: &Path,
         copy: &Path,
         extent: Extent,
-        go_on: &mut dyn FnMut() -> bool,
+        go_on: &mut dyn FnMut(u64) -> bool,
     ) -> io::Result<bool> {
         (self.before_same_bytes)(original, copy)?;
         self.inner.same_bytes(original, copy, extent, go_on)
@@ -344,7 +344,7 @@ impl Fs for FaultyFs {
         original: &Path,
         copy: &Path,
         extent: Extent,
-        go_on: &mut dyn FnMut() -> bool,
+        go_on: &mut dyn FnMut(u64) -> bool,
     ) -> io::Result<bool> {
         self.call("same_bytes", &[original, copy], || {
             self.inner.same_bytes(original, copy, extent, go_on)
@@ -420,7 +420,7 @@ impl Fs for SlowFs {
         original: &Path,
         copy: &Path,
         extent: Extent,
-        go_on: &mut dyn FnMut() -> bool,
+        go_on: &mut dyn FnMut(u64) -> bool,
     ) -> io::Result<bool> {
         self.inner.same_bytes(original, copy, extent, go_on)
     }
@@ -522,7 +522,7 @@ impl Fs for UnpluggedFs {
         original: &Path,
         copy: &Path,
         extent: Extent,
-        go_on: &mut dyn FnMut() -> bool,
+        go_on: &mut dyn FnMut(u64) -> bool,
     ) -> io::Result<bool> {
         self.call(&[original, copy], || {
             self.inner.same_bytes(original, copy, extent, go_on)

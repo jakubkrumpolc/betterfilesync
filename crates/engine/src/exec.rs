@@ -130,10 +130,13 @@ pub enum Event {
         op_done: u64,
         done: u64,
     },
-    /// All of `op` is written, and it is now read back and compared with the
-    /// source ([`ExecOptions::check_copies`]).
+    /// The file of `op` is compared with its source in full
+    /// ([`ExecOptions::check_copies`]): a copy once all of it is written, a
+    /// file to move before it is moved. `done` bytes are compared so far; the
+    /// first event has 0.
     Checking {
         op: usize,
+        done: u64,
     },
     /// The move `op` copies its file after all ([`RunReport::copied_instead`]).
     CopiesInstead {
@@ -249,7 +252,8 @@ pub struct DoneCounts {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Problem {
-    /// The op's path; for a rename, the old name.
+    /// The op's path; for a rename, the old name. For a move whose file was
+    /// copied, but whose old file stays, that old file.
     pub path: RelPath,
     pub kind: ProblemKind,
     pub detail: String,
@@ -282,6 +286,9 @@ pub struct RunReport {
     /// what looked like the same file was not, or something had taken the
     /// new name.
     pub copied_instead: BTreeSet<usize>,
+    /// The ops of moves that a copy took the place of, but whose old file
+    /// could not be removed. They end `Skipped`, though the copy is there.
+    pub old_stays: BTreeSet<usize>,
     /// How many of the files copied or moved were compared with their source
     /// in full ([`ExecOptions::check_copies`]).
     pub checked: u64,
@@ -301,9 +308,11 @@ fn done_counts(
     outcomes: &[OpOutcome],
     problems: &[Problem],
     copied_instead: &BTreeSet<usize>,
+    old_stays: &BTreeSet<usize>,
 ) -> DoneCounts {
     let mut c = DoneCounts {
         skipped: problems.len() as u64,
+        copied: old_stays.len() as u64,
         ..DoneCounts::default()
     };
     for op in plan
@@ -335,13 +344,17 @@ fn done_counts(
 }
 
 /// The skipped ops the user should hear about (see [`OpOutcome::is_problem`]).
-fn problems(plan: &Plan, outcomes: &[OpOutcome]) -> Vec<Problem> {
+fn problems(plan: &Plan, outcomes: &[OpOutcome], old_stays: &BTreeSet<usize>) -> Vec<Problem> {
     plan.ops
         .iter()
         .filter_map(|op| match &outcomes[op.id] {
             outcome @ OpOutcome::Skipped { kind, detail } if outcome.is_problem() => {
+                let path = match &op.kind {
+                    OpKind::Move { from, .. } if old_stays.contains(&op.id) => from,
+                    kind => kind.path(),
+                };
                 Some(Problem {
-                    path: op.kind.path().clone(),
+                    path: path.clone(),
                     kind: *kind,
                     detail: detail.clone(),
                 })
@@ -408,6 +421,7 @@ pub fn execute(
         moved_aside: Mutex::default(),
         check_copies: opts.check_copies,
         copied_instead: Mutex::default(),
+        old_stays: Mutex::default(),
     };
     sink.emit(Event::Started {
         ops: plan.ops.len(),
@@ -452,10 +466,12 @@ pub fn execute(
     let moved_aside = taken(&ctx.moved_aside);
     let mut copied_instead = taken(&ctx.copied_instead);
     copied_instead.retain(|&id| outcomes[id] == OpOutcome::Done);
-    let problems = problems(plan, &outcomes);
-    let counts = done_counts(plan, &outcomes, &problems, &copied_instead);
+    let mut old_stays = taken(&ctx.old_stays);
+    old_stays.retain(|&id| matches!(outcomes[id], OpOutcome::Skipped { .. }));
+    let problems = problems(plan, &outcomes, &old_stays);
+    let counts = done_counts(plan, &outcomes, &problems, &copied_instead, &old_stays);
     RunReport {
-        bytes_copied: copied_bytes(plan, &outcomes, &copied_instead),
+        bytes_copied: copied_bytes(plan, &outcomes, &copied_instead, &old_stays),
         checked: if opts.check_copies {
             counts.copied + counts.replaced + counts.moved
         } else {
@@ -468,6 +484,7 @@ pub fn execute(
         restore_dirs: PerSide::new(bins.left.run_dir(), bins.right.run_dir()),
         moved_aside,
         copied_instead,
+        old_stays,
         started,
         finished: Local::now(),
         log_path: None,
@@ -475,13 +492,21 @@ pub fn execute(
     }
 }
 
-fn copied_bytes(plan: &Plan, outcomes: &[OpOutcome], copied_instead: &BTreeSet<usize>) -> u64 {
+fn copied_bytes(
+    plan: &Plan,
+    outcomes: &[OpOutcome],
+    copied_instead: &BTreeSet<usize>,
+    old_stays: &BTreeSet<usize>,
+) -> u64 {
     plan.ops
         .iter()
-        .filter(|op| outcomes[op.id] == OpOutcome::Done)
         .map(|op| match &op.kind {
-            OpKind::Copy { expect, .. } => expect.size,
-            OpKind::Move { expect, .. } if copied_instead.contains(&op.id) => expect.size,
+            OpKind::Copy { expect, .. } if outcomes[op.id] == OpOutcome::Done => expect.size,
+            OpKind::Move { expect, .. }
+                if copied_instead.contains(&op.id) || old_stays.contains(&op.id) =>
+            {
+                expect.size
+            }
             _ => 0,
         })
         .sum()
@@ -509,6 +534,8 @@ struct Ctx<'a> {
     check_copies: bool,
     /// Moves that a copy took the place of, whatever became of it.
     copied_instead: Mutex<BTreeSet<usize>>,
+    /// See [`RunReport::old_stays`].
+    old_stays: Mutex<BTreeSet<usize>>,
 }
 
 /// Where workers wait while the run is paused or the connection is lost.
@@ -631,6 +658,17 @@ impl Ctx<'_> {
             }
             state = self.gate.wait(state, TICK);
         }
+    }
+
+    /// Whether a move that failed with `e` may copy its file instead: not
+    /// when it was stopped, or when a folder is out of reach. Then `e` stands.
+    /// Otherwise false, for "not the same file".
+    fn copy_despite(&self, e: io::Error) -> io::Result<bool> {
+        let there = |side| self.fs.reachable(self.roots.get(side));
+        if e.kind() == io::ErrorKind::Interrupted || !there(Side::Left) || !there(Side::Right) {
+            return Err(e);
+        }
+        Ok(false)
     }
 
     /// Notes that the move `op` copies its file after all.
@@ -1024,7 +1062,9 @@ fn run_op(
 /// 4. set the read-only and hidden attributes.
 ///
 /// When step 2 finds another file or none, or step 3 finds the new name
-/// taken, the source is copied like any other file. Only then, and only with
+/// taken, the source is copied like any other file. So it is when the old
+/// file can't be read or renamed, for example because it is open: that must
+/// not keep the source from being backed up. Only then, and only with
 /// `remove_old`, does the old file go into the restore folder.
 fn move_file(
     ctx: &Ctx,
@@ -1054,7 +1094,17 @@ fn move_file(
             } else {
                 Extent::Samples
             };
-            fs.same_bytes(&src, &old, extent, &mut || on_bytes(0))?
+            let whole = extent == Extent::Everything;
+            if whole {
+                ctx.sink.emit(Event::Checking { op: op.id, done: 0 });
+            }
+            fs.same_bytes(&src, &old, extent, &mut |done| {
+                if whole && done > 0 {
+                    ctx.sink.emit(Event::Checking { op: op.id, done });
+                }
+                on_bytes(0)
+            })
+            .or_else(|e| ctx.copy_despite(e))?
         }
         _ => false,
     };
@@ -1062,9 +1112,11 @@ fn move_file(
         let parent = dest.parent().expect("a moved file is never the sync root");
         fs.create_dir_all(parent)?;
         match fs.rename(&old, &dest) {
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.into()),
             Ok(()) => return set_attributes(fs, &dest, expect),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => {
+                ctx.copy_despite(e)?;
+            }
         }
     }
     ctx.copies_instead(op.id);
@@ -1079,10 +1131,25 @@ fn move_file(
         moved_aside,
         &mut |_| on_bytes(0),
     )?;
-    if *remove_old {
-        remove(ctx, *on, from)?;
+    match remove_old {
+        true => remove_moved(ctx, op.id, *on, from),
+        false => Ok(()),
     }
-    Ok(())
+}
+
+/// Removes the old file of a move, once its source was copied.
+fn remove_moved(ctx: &Ctx, op: usize, side: Side, from: &RelPath) -> Result<(), Skip> {
+    remove(ctx, side, from).map_err(|mut skip| {
+        ctx.old_stays
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(op);
+        skip.detail = format!(
+            "copied to its new place, but the old file could not be removed: {}",
+            skip.detail
+        );
+        skip
+    })
 }
 
 const CHANGED_SINCE: &str = "it changed after the comparison";
@@ -1149,8 +1216,14 @@ fn copy(
             if !ctx.check_copies {
                 return Ok(());
             }
-            ctx.sink.emit(Event::Checking { op });
-            if fs.same_bytes(&src, &tmp, Extent::Everything, &mut || on_bytes(0))? {
+            ctx.sink.emit(Event::Checking { op, done: 0 });
+            let same = fs.same_bytes(&src, &tmp, Extent::Everything, &mut |done| {
+                if done > 0 {
+                    ctx.sink.emit(Event::Checking { op, done });
+                }
+                on_bytes(0)
+            })?;
+            if same {
                 return Ok(());
             }
             source_unchanged()?;
@@ -1190,7 +1263,7 @@ fn finish_placed(ctx: &Ctx, op: &Op) -> Option<Result<(), Skip>> {
                     from,
                     remove_old: true,
                     ..
-                } => remove(ctx, *on, from),
+                } => remove_moved(ctx, op.id, *on, from),
                 _ => Ok(()),
             }),
         ),

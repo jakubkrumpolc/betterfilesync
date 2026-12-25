@@ -91,6 +91,7 @@ pub fn state_from_scan(l: &Path, r: &Path) -> PairState {
     PairState {
         written_by: Mode::TwoWay,
         entries,
+        exact: true,
     }
 }
 

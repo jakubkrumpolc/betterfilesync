@@ -50,13 +50,14 @@ pub trait Fs: Send + Sync {
     fn set_attributes(&self, p: &Path, readonly: bool, hidden: bool) -> io::Result<()>;
     fn reachable(&self, root: &Path) -> bool;
     /// Whether `copy` holds the same bytes as `original`, as far as `extent`
-    /// goes. `go_on` returning false between chunks stops with `Interrupted`.
+    /// goes. `go_on` gets the bytes compared so far; returning false stops
+    /// with `Interrupted`.
     fn same_bytes(
         &self,
         original: &Path,
         copy: &Path,
         extent: Extent,
-        go_on: &mut dyn FnMut() -> bool,
+        go_on: &mut dyn FnMut(u64) -> bool,
     ) -> io::Result<bool>;
 }
 
@@ -207,7 +208,7 @@ impl Fs for RealFs {
         original: &Path,
         copy: &Path,
         extent: Extent,
-        go_on: &mut dyn FnMut() -> bool,
+        go_on: &mut dyn FnMut(u64) -> bool,
     ) -> io::Result<bool> {
         let mut a = File::open(long_path(original))?;
         let len = a.metadata()?.len();
@@ -225,7 +226,7 @@ impl Fs for RealFs {
         let mut y = SectorBuf::new(COMPARE_CHUNK);
         let mut left = len;
         while left > 0 {
-            if !go_on() {
+            if !go_on(len - left) {
                 return Err(stopped());
             }
             // An uncached read must ask for whole sectors, so both ask for a

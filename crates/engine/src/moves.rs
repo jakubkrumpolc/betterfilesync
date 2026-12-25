@@ -38,14 +38,14 @@ impl Lone {
 /// Mirror and Two-way pair it with a file they would remove. Update removes
 /// nothing, so there the stored state must show that the other file was in
 /// sync after the last run: then it is gone from the left because it was
-/// moved or deleted there. A folder this empties is removed, as it is on the
-/// left.
+/// moved or deleted there. A state that can't tell that ([`PairState::exact`])
+/// finds no moves. A folder this empties is removed, as it is on the left.
 pub fn pair_moves(cmp: &mut Comparison, state: Option<&PairState>) {
     let ways: &[Way] = match cmp.mode {
         Mode::Mirror | Mode::Update => &[Way::ToRight],
         Mode::TwoWay => &[Way::ToRight, Way::ToLeft],
     };
-    let state = state.filter(|s| s.usable_by(cmp.mode));
+    let state = state.filter(|s| s.usable_by(cmp.mode) && s.exact);
     for &way in ways {
         let old = lone_files(cmp, |key, item| is_old(cmp.mode, key, item, way, state));
         if old.is_empty() {

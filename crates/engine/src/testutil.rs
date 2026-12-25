@@ -98,6 +98,7 @@ pub fn state_of(spec: &[(&str, u64, i64)]) -> PairState {
                 (k, entry)
             })
             .collect(),
+        exact: true,
     }
 }
 
@@ -121,6 +122,7 @@ pub fn report(plan: &Plan, f: impl Fn(&Op) -> OpOutcome) -> RunReport {
         restore_dirs: PerSide::new(None, None),
         moved_aside: Default::default(),
         copied_instead: Default::default(),
+        old_stays: Default::default(),
         checked: 0,
         started: now,
         finished: now,

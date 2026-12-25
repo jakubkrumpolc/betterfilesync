@@ -894,6 +894,32 @@ fn checking_copies_compares_a_moved_file_whole() {
 }
 
 #[test]
+fn a_file_that_cannot_be_moved_is_copied() {
+    // Open in another program, or on a bad sector: the old copy can't be
+    // renamed or read, but the source can.
+    let error = |code| move || std::io::Error::from_raw_os_error(code);
+    let (in_use, bad_sector) = (error(32), error(23));
+    let unreadable = HookFs::default().before_same_bytes(move |_, _| Err(bad_sector()));
+    let held = HookFs::default().before_rename(move |from, _| match from.ends_with("a.txt") {
+        true => Err(in_use()),
+        false => Ok(()),
+    });
+    for (fs, old_goes) in [(unreadable, true), (held, false)] {
+        let (l, r) = dirs();
+        write_file(l.path(), "b.txt", b"moved", T0);
+        write_file(r.path(), "a.txt", b"moved", T0);
+        let rep = run(&l, &r, &moving_plan(&l, &r), &fs);
+        assert_eq!(read(r.path(), "b.txt"), b"moved");
+        assert_eq!((rep.counts.copied, rep.bytes_copied), (1, 5));
+        assert_eq!(r.path().join("a.txt").exists(), !old_goes);
+        // What went wrong is about the old file, not the one that was copied.
+        let problems: Vec<_> = rep.problems.iter().map(|p| p.path.as_str()).collect();
+        assert_eq!(problems, if old_goes { vec![] } else { vec!["a.txt"] });
+        assert_eq!(rep.counts.removed, u64::from(old_goes));
+    }
+}
+
+#[test]
 fn a_move_whose_new_name_is_taken_meanwhile_keeps_both_files_restorable() {
     let (l, r) = dirs();
     write_file(l.path(), "b.txt", b"moved", T0);
@@ -998,7 +1024,20 @@ fn checking_says_so_and_counts_what_it_checked() {
     );
     assert_eq!(rep.problems, []);
     assert_eq!((rep.counts.copied, rep.checked), (8, 8));
-    assert_eq!(rec.count(|e| matches!(e, Event::Checking { .. })), 8);
+    assert_eq!(
+        rec.count(|e| matches!(e, Event::Checking { done: 0, .. })),
+        8
+    );
+    // After a full chunk with more to come.
+    let far: Vec<_> = rec
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::Checking { done, .. } if done > 0 => Some(done >> 20),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(far.iter().sum::<u64>(), 1 + 1 + 2);
     let rec = Recorder::default();
     write_file(l.path(), "more", b"x", T0);
     let rep = exec(

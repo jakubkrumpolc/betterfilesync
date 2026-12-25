@@ -17,6 +17,8 @@ const DONE: &str = "done";
 /// A move that turned out to be another file.
 const COPIED_INSTEAD: &str = "done (copied instead)";
 const NOT_RUN: &str = "not run";
+/// How a replacing copy ends in logs from before 0.3.0. They have no sizes.
+/// Since then it is a `replace` line, as a file name can end like this too.
 const REPLACE: &str = " (replace)";
 
 /// Writes the log of one run to `path`:
@@ -31,7 +33,8 @@ const REPLACE: &str = " (replace)";
 /// ```
 ///
 /// One line per op, in plan order. The op is as `OpKind` displays it
-/// (`copy L->R a.txt`), the outcome `done`, `done (copied instead)`,
+/// (`copy L->R a.txt`), but `replace L->R a.txt` for a copy that replaces, the
+/// outcome `done`, `done (copied instead)`,
 /// `skipped: InUse (<detail>)` or `not run`, and the bytes the size of the
 /// file a copy or move is about. Never replaces an existing file: fails with
 /// `AlreadyExists` instead.
@@ -42,7 +45,17 @@ pub fn write_log(path: &Path, c: &Compared, plan: &Plan, report: &RunReport) -> 
     let _ = writeln!(text, "Mode: {:?}", c.mode);
     let _ = writeln!(text, "Started: {}", report.started.format(TIME_FORMAT));
     for op in &plan.ops {
-        let _ = write!(text, "{}\t", op.kind);
+        let what = one_line(&op.kind.to_string());
+        let what = match &op.kind {
+            OpKind::Copy {
+                replace: Some(_), ..
+            } => what
+                .strip_suffix(REPLACE)
+                .unwrap_or(&what)
+                .replacen("copy", "replace", 1),
+            _ => what,
+        };
+        let _ = write!(text, "{what}\t");
         let _ = match &report.outcomes[op.id] {
             OpOutcome::Done if report.copied_instead.contains(&op.id) => {
                 write!(text, "{COPIED_INSTEAD}")
@@ -69,7 +82,8 @@ pub fn write_log(path: &Path, c: &Compared, plan: &Plan, report: &RunReport) -> 
     file.sync_all()
 }
 
-/// A message from the system may hold line breaks.
+/// A message from the system may hold line breaks, and so may a name that
+/// Linux gave.
 fn one_line(detail: &str) -> String {
     detail.replace(['\t', '\r', '\n'], " ")
 }
@@ -179,9 +193,10 @@ fn parse_op(op: &str, rest: &str) -> Option<LoggedOp> {
     };
     let (action, path, moved_from) = match verb {
         "copy" => match path.strip_suffix(REPLACE) {
-            Some(path) => (LoggedAction::Replace, path, None),
-            None => (LoggedAction::Copy, path, None),
+            Some(path) if size.is_none() => (LoggedAction::Replace, path, None),
+            _ => (LoggedAction::Copy, path, None),
         },
+        "replace" => (LoggedAction::Replace, path, None),
         // No file name on Windows holds a `>`.
         "move" => {
             let (from, to) = path.split_once(" -> ")?;

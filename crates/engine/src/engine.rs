@@ -388,7 +388,7 @@ impl Fs for SameFolders<'_> {
         original: &Path,
         copy: &Path,
         extent: Extent,
-        go_on: &mut dyn FnMut() -> bool,
+        go_on: &mut dyn FnMut(u64) -> bool,
     ) -> io::Result<bool> {
         self.fs.same_bytes(original, copy, extent, go_on)
     }
