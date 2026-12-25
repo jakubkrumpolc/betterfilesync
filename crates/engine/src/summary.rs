@@ -18,6 +18,10 @@ pub const FIRST_FEW: usize = 3;
 pub enum Category {
     Same,
     New,
+    /// Already on the other side under another path.
+    Moved,
+    /// The other half of a move; its new path stands for both.
+    MovedAway,
     Changed,
     ReplacesNewer,
     Remove,
@@ -44,12 +48,20 @@ pub fn category(item: &Item, sel: &Selection) -> Category {
         Some(Note::KindMismatch | Note::NewerOnRight) => return Category::LeftAlone,
         Some(Note::ReplacesNewer) | None => {}
     }
+    if sel.partner(item).is_some() {
+        return match item.action {
+            Action::Copy(_) => Category::Moved,
+            _ => Category::MovedAway,
+        };
+    }
     match item.action {
         Action::Copy(_) => Category::New,
         // The file goes, and nothing is copied over it.
         Action::Replace(way) if file_makes_way(item, way) => Category::Remove,
         Action::Replace(_) if item.note == Some(Note::ReplacesNewer) => Category::ReplacesNewer,
         Action::Replace(_) | Action::RenameCase(_) | Action::KeepBoth => Category::Changed,
+        Action::Move(_) => Category::Moved,
+        Action::MoveAway(_) => Category::MovedAway,
         Action::Remove(_) => Category::Remove,
         Action::Nothing if item.left.is_some() && item.right.is_some() => Category::Same,
         Action::Nothing => Category::LeftAlone,
@@ -74,6 +86,7 @@ impl Count {
 #[serde(rename_all = "camelCase")]
 pub struct Totals {
     pub new: Count,
+    pub moved: Count,
     pub changed: Count,
     pub remove: Count,
     pub same: Count,
@@ -196,7 +209,7 @@ fn work(item: &Item, action: Action) -> Work {
             *w.removes_folder.get_mut(side) =
                 present(item, side).is_some_and(|p| p.kind == Kind::Dir);
         }
-        Action::Nothing | Action::RenameCase(_) => {}
+        Action::Nothing | Action::RenameCase(_) | Action::Move(_) | Action::MoveAway(_) => {}
     }
     w
 }
@@ -205,10 +218,10 @@ fn work(item: &Item, action: Action) -> Work {
 fn action_bytes(item: &Item, action: Action) -> u64 {
     match action {
         Action::Replace(w) if file_makes_way(item, w) => size_on(item, w.target()),
-        Action::Copy(w) | Action::Replace(w) => source_size(item, w),
+        Action::Copy(w) | Action::Replace(w) | Action::Move(w) => source_size(item, w),
         Action::KeepBoth => size_on(item, Side::Left) + size_on(item, Side::Right),
         Action::Remove(side) => size_on(item, side),
-        Action::Nothing | Action::RenameCase(_) => 0,
+        Action::Nothing | Action::RenameCase(_) | Action::MoveAway(_) => 0,
     }
 }
 
@@ -283,7 +296,11 @@ pub fn summarize(cmp: &Comparison, sel: &Selection) -> Summary {
                 write_bytes.left += size_on(item, Side::Right);
                 write_bytes.right += size_on(item, Side::Left);
             }
-            Action::Remove(_) | Action::Nothing | Action::RenameCase(_) => {}
+            Action::Remove(_)
+            | Action::Nothing
+            | Action::RenameCase(_)
+            | Action::Move(_)
+            | Action::MoveAway(_) => {}
         }
         let bytes = action_bytes(item, action);
         match cat {
@@ -296,6 +313,7 @@ pub fn summarize(cmp: &Comparison, sel: &Selection) -> Summary {
                 totals.same.add(size_on(item, side));
             }
             Category::New => totals.new.add(bytes),
+            Category::Moved => totals.moved.add(bytes),
             Category::Changed => totals.changed.add(bytes),
             Category::ReplacesNewer => {
                 totals.changed.add(bytes);
@@ -312,7 +330,7 @@ pub fn summarize(cmp: &Comparison, sel: &Selection) -> Summary {
                 conflicts.add(&item.path);
             }
             Category::DeletedOnRight => deleted_on_right += 1,
-            Category::LeftAlone | Category::Skipped => {}
+            Category::LeftAlone | Category::Skipped | Category::MovedAway => {}
         }
     }
 
@@ -372,6 +390,8 @@ pub struct FolderRow {
     /// The row for the files sitting directly in `path`.
     pub loose_files: bool,
     pub new: u64,
+    /// Files that only get another path here.
+    pub moved: u64,
     pub changed: u64,
     pub remove: u64,
     /// Unresolved conflicts only.
@@ -393,6 +413,7 @@ impl FolderRow {
             path,
             loose_files,
             new: 0,
+            moved: 0,
             changed: 0,
             remove: 0,
             conflicts: 0,
@@ -419,10 +440,11 @@ impl FolderRow {
         match action {
             _ if removes_file => self.remove += 1,
             Action::Copy(_) => self.new += 1,
+            Action::Move(_) => self.moved += 1,
             Action::Replace(_) | Action::RenameCase(_) | Action::KeepBoth => self.changed += 1,
-            Action::Remove(_) | Action::Nothing => {}
+            Action::Remove(_) | Action::MoveAway(_) | Action::Nothing => {}
         }
-        if !removes_file {
+        if !removes_file && !matches!(action, Action::Move(_)) {
             self.transfer_bytes += action_bytes(item, action);
         }
         if matches!(item.note, Some(Note::Conflict(_))) && sel.resolution_for(item).is_none() {

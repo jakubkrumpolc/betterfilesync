@@ -1,12 +1,14 @@
 mod support;
 
+use filesync_engine::compare::compare;
 use filesync_engine::exec::{
     Control, DoneCounts, Event, ExecOptions, NullSink, OpOutcome, RunEnd, RunReport,
 };
 use filesync_engine::fs::{Fs, ProblemKind, RealFs};
 use filesync_engine::model::{Mode, PerSide};
+use filesync_engine::moves::pair_moves;
 use filesync_engine::paths::RelPath;
-use filesync_engine::plan::Plan;
+use filesync_engine::plan::{Plan, PlanOptions, build_plan};
 use filesync_engine::selection::{Resolution, Selection};
 use std::collections::BTreeSet;
 use std::io::{self, Write};
@@ -89,6 +91,7 @@ fn mirror_copies_with_times_and_keeps_old_versions_restorable() {
             removed: 1,
             removed_folders: 0,
             renamed: 0,
+            moved: 0,
             skipped: 0
         }
     );
@@ -775,4 +778,265 @@ fn copies_that_moved_nothing_aside_or_finished_are_not_listed() {
     assert_eq!(rep.outcomes, [OpOutcome::Done]);
     assert!(rep.moved_aside.is_empty());
     assert_eq!(restore_files(r.path()), ["a.txt"]);
+}
+
+/// A Mirror plan that may move files, from `l` to `r` as they are now.
+fn moving_plan(l: &TempDir, r: &TempDir) -> Plan {
+    let mut cmp = compare(Mode::Mirror, scan_ok(l.path()), scan_ok(r.path()), None);
+    pair_moves(&mut cmp, None);
+    let opts = PlanOptions {
+        labels: PerSide::new("This PC".into(), "T7".into()),
+    };
+    build_plan(&cmp, &Selection::default(), &opts)
+}
+fn no_copies() -> HookFs {
+    HookFs::default().before_copy(|src, _| panic!("copied {}", src.display()))
+}
+fn checking() -> ExecOptions {
+    ExecOptions {
+        check_copies: true,
+        ..ExecOptions::default()
+    }
+}
+
+#[test]
+fn a_moved_file_is_renamed_on_the_target_and_nothing_is_copied() {
+    let (l, r) = dirs();
+    let big: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+    write_file(l.path(), "new/sub/big.bin", &big, T0);
+    write_file(l.path(), "new/ro.txt", b"read-only", T0);
+    set_attrs(l.path(), "new/ro.txt", true, true);
+    write_file(r.path(), "old/sub/big.bin", &big, T0);
+    write_file(r.path(), "old/ro.txt", b"read-only", T0);
+    let plan = moving_plan(&l, &r);
+    let rep = run(&l, &r, &plan, &no_copies());
+    assert_eq!(rep.problems, []);
+    assert_eq!(
+        rep.counts,
+        DoneCounts {
+            moved: 2,
+            removed_folders: 2,
+            ..DoneCounts::default()
+        }
+    );
+    assert_eq!((rep.bytes_copied, rep.checked), (0, 0));
+    assert_eq!(read(r.path(), "new/sub/big.bin"), big);
+    assert_eq!(mtime_s(r.path(), "new/sub/big.bin"), T0);
+    assert_eq!(attrs(r.path(), "new/ro.txt"), (true, true));
+    assert!(!r.path().join("old").exists());
+}
+
+/// Two files with one size and time, whose contents differ at `at`.
+fn lookalikes(l: &TempDir, r: &TempDir, len: usize, at: usize) -> (Vec<u8>, Vec<u8>) {
+    let new = vec![7u8; len];
+    let mut old = new.clone();
+    old[at] = 8;
+    write_file(l.path(), "b.bin", &new, T0);
+    write_file(r.path(), "a.bin", &old, T0);
+    (new, old)
+}
+
+#[test]
+fn a_file_that_only_looks_moved_is_copied_and_the_old_one_restorable() {
+    const MB: usize = 1024 * 1024;
+    // Small files are compared whole, large ones at three places.
+    for (len, at) in [
+        (10, 9),
+        (MB, MB / 3),
+        (3 * MB, 0),
+        (3 * MB, 3 * MB / 2),
+        (3 * MB, 3 * MB - 1),
+    ] {
+        let (l, r) = dirs();
+        let (new, old) = lookalikes(&l, &r, len, at);
+        let plan = moving_plan(&l, &r);
+        assert_eq!(plan.ops[0].kind.to_string(), "move R a.bin -> b.bin");
+        let rep = run(&l, &r, &plan, &RealFs);
+        assert_eq!(rep.problems, []);
+        assert_eq!(
+            rep.counts,
+            DoneCounts {
+                copied: 1,
+                removed: 1,
+                ..DoneCounts::default()
+            },
+            "{len} bytes, other at {at}"
+        );
+        assert_eq!(rep.bytes_copied, len as u64);
+        assert_eq!(rep.copied_instead, BTreeSet::from([0]));
+        assert!(read(r.path(), "b.bin") == new);
+        assert!(!r.path().join("a.bin").exists());
+        assert!(std::fs::read(restored(r.path(), "a.bin")).unwrap() == old);
+    }
+}
+
+#[test]
+fn checking_copies_compares_a_moved_file_whole() {
+    let (l, r) = dirs();
+    // Between the samples of a file this size.
+    let (new, _) = lookalikes(&l, &r, 3 * 1024 * 1024, 700_000);
+    let rep = exec(
+        l.path(),
+        r.path(),
+        &moving_plan(&l, &r),
+        &RealFs,
+        &checking(),
+        &Control::default(),
+        &NullSink,
+    );
+    assert_eq!(
+        (rep.counts.copied, rep.counts.moved, rep.checked),
+        (1, 0, 1)
+    );
+    assert!(read(r.path(), "b.bin") == new);
+}
+
+#[test]
+fn a_move_whose_new_name_is_taken_meanwhile_keeps_both_files_restorable() {
+    let (l, r) = dirs();
+    write_file(l.path(), "b.txt", b"moved", T0);
+    write_file(r.path(), "a.txt", b"moved", T0);
+    let plan = moving_plan(&l, &r);
+    write_file(r.path(), "b.txt", b"someone else's", T0 + 9);
+    let rep = run(&l, &r, &plan, &RealFs);
+    assert_eq!(rep.problems, []);
+    assert_eq!(read(r.path(), "b.txt"), b"moved");
+    assert_eq!(restore_files(r.path()), ["a.txt", "b.txt"]);
+    assert_eq!(
+        std::fs::read(restored(r.path(), "b.txt")).unwrap(),
+        b"someone else's"
+    );
+}
+
+#[test]
+fn a_move_whose_source_changed_is_skipped_and_the_old_file_stays() {
+    let (l, r) = dirs();
+    write_file(l.path(), "b.txt", b"moved", T0);
+    write_file(r.path(), "a.txt", b"moved", T0);
+    let plan = moving_plan(&l, &r);
+    write_file(l.path(), "b.txt", b"edited since", T0 + 50);
+    let rep = run(&l, &r, &plan, &no_copies());
+    assert_eq!(rep.problems.len(), 1);
+    assert_eq!(rep.problems[0].kind, ProblemKind::SourceChanged);
+    assert_eq!(read(r.path(), "a.txt"), b"moved");
+    assert!(!r.path().join("b.txt").exists());
+}
+
+/// Writes other bytes into each copy, keeping its size and time: what a bad
+/// cable or a worn-out drive does.
+fn corrupting() -> HookFs {
+    HookFs::default().after_copy(|src, tmp| {
+        let time = std::fs::metadata(src).unwrap().modified().unwrap();
+        let mut bytes = std::fs::read(tmp).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(tmp, bytes).unwrap();
+        let f = std::fs::File::options().write(true).open(tmp).unwrap();
+        f.set_modified(time).unwrap();
+    })
+}
+
+#[test]
+fn a_corrupted_copy_is_caught_and_the_old_version_stays() {
+    let (l, r) = dirs();
+    write_file(l.path(), "a.txt", b"version 2", T0 + 100);
+    write_file(r.path(), "a.txt", b"version 1", T0);
+    write_file(l.path(), "new.txt", b"new", T0);
+    let plan = mirror_plan(&l, &r);
+    let rep = exec(
+        l.path(),
+        r.path(),
+        &plan,
+        &corrupting(),
+        &checking(),
+        &Control::default(),
+        &NullSink,
+    );
+    assert_eq!(rep.end, RunEnd::Completed);
+    let kinds: Vec<_> = rep.problems.iter().map(|p| p.kind).collect();
+    assert_eq!(
+        kinds,
+        [ProblemKind::VerifyFailed, ProblemKind::VerifyFailed]
+    );
+    assert_eq!(read(r.path(), "a.txt"), b"version 1");
+    assert!(!r.path().join("new.txt").exists());
+    assert!(tmp_files(r.path()).is_empty());
+    assert_eq!(rep.checked, 0);
+    // Only the check can tell: size and time are right.
+    let rep = run(&l, &r, &plan, &corrupting());
+    assert_eq!(rep.problems, []);
+}
+
+#[test]
+fn checking_says_so_and_counts_what_it_checked() {
+    let (l, r) = dirs();
+    // Around a sector, a chunk and nothing at all.
+    let sizes = [
+        0,
+        1,
+        4095,
+        4096,
+        4097,
+        1 << 20,
+        (1 << 20) + 1,
+        (2 << 20) + 5000,
+    ];
+    for (i, len) in sizes.into_iter().enumerate() {
+        let bytes: Vec<u8> = (0..len).map(|b| (b % 253) as u8).collect();
+        write_file(l.path(), &format!("f{i}"), &bytes, T0);
+    }
+    let rec = Recorder::default();
+    let rep = exec(
+        l.path(),
+        r.path(),
+        &mirror_plan(&l, &r),
+        &RealFs,
+        &checking(),
+        &Control::default(),
+        &rec,
+    );
+    assert_eq!(rep.problems, []);
+    assert_eq!((rep.counts.copied, rep.checked), (8, 8));
+    assert_eq!(rec.count(|e| matches!(e, Event::Checking { .. })), 8);
+    let rec = Recorder::default();
+    write_file(l.path(), "more", b"x", T0);
+    let rep = exec(
+        l.path(),
+        r.path(),
+        &mirror_plan(&l, &r),
+        &RealFs,
+        &ExecOptions::default(),
+        &Control::default(),
+        &rec,
+    );
+    assert_eq!((rep.counts.copied, rep.checked), (1, 0));
+    assert_eq!(rec.count(|e| matches!(e, Event::Checking { .. })), 0);
+}
+
+#[test]
+fn a_cancel_while_checking_leaves_the_old_version_and_no_temporary_file() {
+    let (l, r) = dirs();
+    write_file(l.path(), "a.bin", &vec![1; 3 << 20], T0 + 100);
+    write_file(r.path(), "a.bin", b"version 1", T0);
+    let control = Arc::new(Control::default());
+    let c2 = control.clone();
+    let rec = Recorder::with_hook(move |e| {
+        if matches!(e, Event::Checking { .. }) {
+            c2.cancel();
+        }
+    });
+    let rep = exec(
+        l.path(),
+        r.path(),
+        &mirror_plan(&l, &r),
+        &RealFs,
+        &checking(),
+        &control,
+        &rec,
+    );
+    assert_eq!(
+        (rep.end, rep.outcomes),
+        (RunEnd::Cancelled, vec![OpOutcome::NotRun])
+    );
+    assert_eq!(read(r.path(), "a.bin"), b"version 1");
+    assert!(tmp_files(r.path()).is_empty());
 }

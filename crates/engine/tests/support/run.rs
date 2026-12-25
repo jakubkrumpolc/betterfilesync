@@ -151,6 +151,7 @@ pub struct Env {
     left: PathBuf,
     right: PathBuf,
     data: PathBuf,
+    find_moves: bool,
     _dir: TempDir,
 }
 
@@ -177,8 +178,15 @@ impl Env {
             left,
             right,
             data,
+            find_moves: false,
             _dir: dir,
         }
+    }
+
+    /// Compares recognise moved files from now on.
+    pub fn finding_moves(mut self) -> Env {
+        self.find_moves = true;
+        self
     }
 
     pub fn left(&self) -> &Path {
@@ -208,6 +216,7 @@ impl Env {
             right: right.to_path_buf(),
             mode,
             always_leave_out: Vec::new(),
+            find_moves: self.find_moves,
         };
         self.engine
             .compare(&req, &|_| {}, &AtomicBool::new(false))

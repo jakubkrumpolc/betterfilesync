@@ -4,10 +4,11 @@
 use crate::compare::{self, Comparison};
 use crate::excludes::Excludes;
 use crate::exec::{self, Control, EventSink, ExecOptions, RunReport};
-use crate::fs::{Fs, RealFs};
+use crate::fs::{Extent, Fs, RealFs};
 use crate::guards::{Guard, check_guards};
 use crate::log::write_log;
 use crate::model::{Kind, Meta, Mode, PerSide, Side};
+use crate::moves::pair_moves;
 use crate::paths::RelPath;
 use crate::plan::{Plan, PlanOptions, build_plan};
 use crate::platform::{self, FolderRef, Platform, Reachability, WAKE_TIMEOUT};
@@ -40,6 +41,8 @@ pub struct CompareRequest {
     pub mode: Mode,
     /// Names left out at any depth, on top of the built-in ones.
     pub always_leave_out: Vec<String>,
+    /// Recognise files that were moved or renamed on one side.
+    pub find_moves: bool,
 }
 
 /// How far one side's scan has got.
@@ -177,7 +180,10 @@ impl Engine {
                 .load(&pair)
                 .filter(|s| s.usable_by(req.mode)),
         };
-        let comparison = compare::compare(req.mode, left, right, state.as_ref());
+        let mut comparison = compare::compare(req.mode, left, right, state.as_ref());
+        if req.find_moves {
+            pair_moves(&mut comparison, state.as_ref());
+        }
         Ok(Compared {
             mode: req.mode,
             sides,
@@ -375,6 +381,16 @@ impl Fs for SameFolders<'_> {
                 .into_iter()
                 .filter(|f| f.path == root)
                 .all(|f| still_there(self.platform, f))
+    }
+
+    fn same_bytes(
+        &self,
+        original: &Path,
+        copy: &Path,
+        extent: Extent,
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> io::Result<bool> {
+        self.fs.same_bytes(original, copy, extent, go_on)
     }
 }
 

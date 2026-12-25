@@ -14,8 +14,9 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_FLAGS_AND_ATTRIBUTES, GetFileAttributesW,
-    INVALID_FILE_ATTRIBUTES, MOVE_FILE_FLAGS, MoveFileExW, SetFileAttributesW,
+    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_FLAG_NO_BUFFERING,
+    FILE_FLAGS_AND_ATTRIBUTES, GetFileAttributesW, INVALID_FILE_ATTRIBUTES, MOVE_FILE_FLAGS,
+    MoveFileExW, SetFileAttributesW,
 };
 use windows::core::PCWSTR;
 
@@ -60,6 +61,15 @@ pub fn set_attributes(path: &Path, readonly: bool, hidden: bool) -> io::Result<(
     }
     unsafe { SetFileAttributesW(PCWSTR(w.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(attrs)) }
         .map_err(to_io)
+}
+
+/// Reads bypass the system's cache.
+pub fn open_uncached(path: &Path) -> io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::File::options()
+        .read(true)
+        .custom_flags(FILE_FLAG_NO_BUFFERING.0)
+        .open(path)
 }
 
 const ERROR_SHARING_VIOLATION: i32 = 32;

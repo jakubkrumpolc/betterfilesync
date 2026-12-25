@@ -37,6 +37,7 @@ fn retry_only_when_asked(parallel: usize) -> ExecOptions {
     ExecOptions {
         parallel_copies: parallel,
         retry_every: Duration::from_secs(60),
+        ..ExecOptions::default()
     }
 }
 /// Asserts that the right folder has each of the first `n` files of [`new_files`].
@@ -52,6 +53,7 @@ fn opts(parallel: usize) -> ExecOptions {
     ExecOptions {
         parallel_copies: parallel,
         retry_every: Duration::from_millis(50),
+        ..ExecOptions::default()
     }
 }
 fn byte_counts(rec: &Recorder) -> Vec<u64> {
@@ -460,6 +462,7 @@ fn retry_now_checks_the_connection_at_once() {
     let slow = ExecOptions {
         parallel_copies: 1,
         retry_every: Duration::from_secs(60),
+        ..ExecOptions::default()
     };
     let t = Instant::now();
     let rep = exec(l.path(), r.path(), &plan, &*fs, &slow, &ctrl, &rec);

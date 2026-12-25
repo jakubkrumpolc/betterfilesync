@@ -1,7 +1,7 @@
 //! `Fs` wrappers that inject behaviour into the real filesystem, and
 //! `Platform` wrappers that fake free space or a swapped drive.
 
-use filesync_engine::fs::{Fs, RealFs};
+use filesync_engine::fs::{Extent, Fs, RealFs};
 use filesync_engine::model::{Kind, Meta};
 use filesync_engine::paths::long_path;
 use filesync_engine::platform::{AwakeGuard, Device, FolderRef, Location, Platform, Space};
@@ -25,6 +25,7 @@ pub struct HookFs {
     after_copy: AfterCopyHook,
     before_rename: PathsHook,
     before_set_attributes: PathHook,
+    before_same_bytes: PathsHook,
     reachable: ReachableHook,
 }
 
@@ -36,6 +37,7 @@ impl Default for HookFs {
             after_copy: Box::new(|_, _| {}),
             before_rename: Box::new(|_, _| Ok(())),
             before_set_attributes: Box::new(|_| Ok(())),
+            before_same_bytes: Box::new(|_, _| Ok(())),
             reachable: Box::new(|_| true),
         }
     }
@@ -72,6 +74,15 @@ impl HookFs {
         f: impl Fn(&Path) -> io::Result<()> + Send + Sync + 'static,
     ) -> HookFs {
         self.before_set_attributes = Box::new(f);
+        self
+    }
+
+    /// `f(original, copy)` runs before each `same_bytes`.
+    pub fn before_same_bytes(
+        mut self,
+        f: impl Fn(&Path, &Path) -> io::Result<()> + Send + Sync + 'static,
+    ) -> HookFs {
+        self.before_same_bytes = Box::new(f);
         self
     }
 
@@ -124,6 +135,17 @@ impl Fs for HookFs {
 
     fn reachable(&self, root: &Path) -> bool {
         (self.reachable)(root) && self.inner.reachable(root)
+    }
+
+    fn same_bytes(
+        &self,
+        original: &Path,
+        copy: &Path,
+        extent: Extent,
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> io::Result<bool> {
+        (self.before_same_bytes)(original, copy)?;
+        self.inner.same_bytes(original, copy, extent, go_on)
     }
 }
 
@@ -314,6 +336,18 @@ impl Fs for FaultyFs {
     fn reachable(&self, root: &Path) -> bool {
         !self.dropped.load(Ordering::SeqCst) && self.inner.reachable(root)
     }
+
+    fn same_bytes(
+        &self,
+        original: &Path,
+        copy: &Path,
+        extent: Extent,
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> io::Result<bool> {
+        self.call("same_bytes", &[original, copy], || {
+            self.inner.same_bytes(original, copy, extent, go_on)
+        })
+    }
 }
 
 /// `RealFs` whose `copy_to_tmp` first sleeps for `delay`. `max_active` is
@@ -377,6 +411,16 @@ impl Fs for SlowFs {
 
     fn reachable(&self, root: &Path) -> bool {
         self.inner.reachable(root)
+    }
+
+    fn same_bytes(
+        &self,
+        original: &Path,
+        copy: &Path,
+        extent: Extent,
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> io::Result<bool> {
+        self.inner.same_bytes(original, copy, extent, go_on)
     }
 }
 
@@ -469,6 +513,18 @@ impl Fs for UnpluggedFs {
     fn reachable(&self, root: &Path) -> bool {
         let gone = self.gone.load(Ordering::SeqCst) && long_path(root) == self.root;
         !gone && self.inner.reachable(root)
+    }
+
+    fn same_bytes(
+        &self,
+        original: &Path,
+        copy: &Path,
+        extent: Extent,
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> io::Result<bool> {
+        self.call(&[original, copy], || {
+            self.inner.same_bytes(original, copy, extent, go_on)
+        })
     }
 }
 

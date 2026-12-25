@@ -5,7 +5,7 @@
 //! Copies run on several workers; the user can pause and cancel, and a lost
 //! connection is waited out.
 
-use crate::fs::{Fs, ProblemKind, tmp_name};
+use crate::fs::{Extent, Fs, ProblemKind, tmp_name};
 use crate::model::{Kind, Meta, PerSide, Side, TIME_TOLERANCE_NS};
 use crate::paths::{Key, RelPath};
 use crate::plan::{Op, OpKind, Plan};
@@ -35,6 +35,9 @@ pub struct ExecOptions {
     /// How often a lost connection is checked again. Less than 10 ms counts
     /// as 10 ms.
     pub retry_every: Duration,
+    /// Read every copy back from its drive and compare it with the source
+    /// before it takes its place.
+    pub check_copies: bool,
 }
 
 impl Default for ExecOptions {
@@ -42,6 +45,7 @@ impl Default for ExecOptions {
         ExecOptions {
             parallel_copies: 4,
             retry_every: Duration::from_secs(5),
+            check_copies: false,
         }
     }
 }
@@ -125,6 +129,11 @@ pub enum Event {
         op: usize,
         op_done: u64,
         done: u64,
+    },
+    /// All of `op` is written, and it is now read back and compared with the
+    /// source ([`ExecOptions::check_copies`]).
+    Checking {
+        op: usize,
     },
     /// Closes an op: one that started, or one held back by ruling R9. A copy
     /// stopped by cancel or a full disk ends `NotRun`.
@@ -225,6 +234,8 @@ pub struct DoneCounts {
     /// Empty folders moved into the restore folder.
     pub removed_folders: u64,
     pub renamed: u64,
+    /// Files that only got another path.
+    pub moved: u64,
     /// Ops skipped for a problem, as in [`RunReport::problems`].
     pub skipped: u64,
 }
@@ -262,6 +273,13 @@ pub struct RunReport {
     /// stored state must not be kept (see [`crate::state::next_state`]). A
     /// copy that a later attempt finished is not listed.
     pub moved_aside: BTreeSet<usize>,
+    /// The moves that ended `Done` by copying the file after all, by op id:
+    /// what looked like the same file was not, or something had taken the
+    /// new name.
+    pub copied_instead: BTreeSet<usize>,
+    /// How many of the files copied or moved were compared with their source
+    /// in full ([`ExecOptions::check_copies`]).
+    pub checked: u64,
     pub started: DateTime<Local>,
     pub finished: DateTime<Local>,
     /// The run log, once it is written.
@@ -273,7 +291,12 @@ pub struct RunReport {
 }
 
 /// What the ops of `plan` that ended `Done` did, and how many problems there were.
-fn done_counts(plan: &Plan, outcomes: &[OpOutcome], problems: &[Problem]) -> DoneCounts {
+fn done_counts(
+    plan: &Plan,
+    outcomes: &[OpOutcome],
+    problems: &[Problem],
+    copied_instead: &BTreeSet<usize>,
+) -> DoneCounts {
     let mut c = DoneCounts {
         skipped: problems.len() as u64,
         ..DoneCounts::default()
@@ -295,6 +318,11 @@ fn done_counts(plan: &Plan, outcomes: &[OpOutcome], problems: &[Problem]) -> Don
                 kind: Kind::Dir, ..
             } => c.removed_folders += 1,
             OpKind::Rename { .. } => c.renamed += 1,
+            OpKind::Move { remove_old, .. } if copied_instead.contains(&op.id) => {
+                c.copied += 1;
+                c.removed += u64::from(*remove_old);
+            }
+            OpKind::Move { .. } => c.moved += 1,
             OpKind::CreateDir { .. } => {}
         }
     }
@@ -320,7 +348,7 @@ fn problems(plan: &Plan, outcomes: &[OpOutcome]) -> Vec<Problem> {
 
 /// Runs the plan's ops. `bins` must have the same roots as `roots`.
 ///
-/// Renames, removes and folder creations run first, one at a time in plan
+/// Renames, removes, moves and folder creations run first, one at a time in plan
 /// order. Then `opts.parallel_copies` workers copy the files.
 ///
 /// The ops of one comparison item (same `Op::key`) depend on each other
@@ -373,6 +401,8 @@ pub fn execute(
         gate: Gate::default(),
         bytes_done: Mutex::new(0),
         moved_aside: Mutex::default(),
+        check_copies: opts.check_copies,
+        copied_instead: Mutex::default(),
     };
     sink.emit(Event::Started {
         ops: plan.ops.len(),
@@ -411,17 +441,28 @@ pub fn execute(
     }
     let end = ctx.gate.lock().stop.unwrap_or(RunEnd::Completed);
     sink.emit(Event::Finished { end });
-    let moved_aside =
-        std::mem::take(&mut *ctx.moved_aside.lock().unwrap_or_else(|e| e.into_inner()));
+    let taken = |set: &Mutex<BTreeSet<usize>>| {
+        std::mem::take(&mut *set.lock().unwrap_or_else(|e| e.into_inner()))
+    };
+    let moved_aside = taken(&ctx.moved_aside);
+    let mut copied_instead = taken(&ctx.copied_instead);
+    copied_instead.retain(|&id| outcomes[id] == OpOutcome::Done);
     let problems = problems(plan, &outcomes);
+    let counts = done_counts(plan, &outcomes, &problems, &copied_instead);
     RunReport {
-        bytes_copied: copied_bytes(plan, &outcomes),
-        counts: done_counts(plan, &outcomes, &problems),
+        bytes_copied: copied_bytes(plan, &outcomes, &copied_instead),
+        checked: if opts.check_copies {
+            counts.copied + counts.replaced + counts.moved
+        } else {
+            0
+        },
+        counts,
         problems,
         outcomes,
         end,
         restore_dirs: PerSide::new(bins.left.run_dir(), bins.right.run_dir()),
         moved_aside,
+        copied_instead,
         started,
         finished: Local::now(),
         log_path: None,
@@ -429,12 +470,13 @@ pub fn execute(
     }
 }
 
-fn copied_bytes(plan: &Plan, outcomes: &[OpOutcome]) -> u64 {
+fn copied_bytes(plan: &Plan, outcomes: &[OpOutcome], copied_instead: &BTreeSet<usize>) -> u64 {
     plan.ops
         .iter()
         .filter(|op| outcomes[op.id] == OpOutcome::Done)
         .map(|op| match &op.kind {
             OpKind::Copy { expect, .. } => expect.size,
+            OpKind::Move { expect, .. } if copied_instead.contains(&op.id) => expect.size,
             _ => 0,
         })
         .sum()
@@ -458,6 +500,10 @@ struct Ctx<'a> {
     bytes_done: Mutex<u64>,
     /// [`RunReport::moved_aside`], filled as copies end.
     moved_aside: Mutex<BTreeSet<usize>>,
+    /// [`ExecOptions::check_copies`].
+    check_copies: bool,
+    /// Moves that a copy took the place of, whatever became of it.
+    copied_instead: Mutex<BTreeSet<usize>>,
 }
 
 /// Where workers wait while the run is paused or the connection is lost.
@@ -580,6 +626,14 @@ impl Ctx<'_> {
             }
             state = self.gate.wait(state, TICK);
         }
+    }
+
+    /// Notes that the move `op` copies its file after all.
+    fn copies_instead(&self, op: usize) {
+        self.copied_instead
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(op);
     }
 
     /// Adds `n` bytes of `op`, which has now written `op_done`, to the run's
@@ -745,11 +799,7 @@ impl Ctx<'_> {
         let side = match unreachable {
             Some(side) => side,
             None => {
-                let source = match op.kind {
-                    OpKind::Copy { from, .. } => Some(from),
-                    _ => None,
-                };
-                let sides = std::iter::once(op.kind.target_side()).chain(source);
+                let sides = std::iter::once(op.kind.target_side()).chain(op.kind.source_side());
                 let lost;
                 (state, lost) = self.find_unreachable(state, sides);
                 match lost {
@@ -941,6 +991,7 @@ fn run_op(
         OpKind::CreateDir { path, .. } => {
             ctx.fs.create_dir_all(&path.to_os(root)).map_err(Skip::from)
         }
+        OpKind::Move { .. } => move_file(ctx, op, moved_aside, on_bytes),
         OpKind::Copy {
             from,
             path,
@@ -948,6 +999,7 @@ fn run_op(
             expect,
         } => copy(
             ctx,
+            op.id,
             *from,
             path,
             replace.as_ref(),
@@ -957,6 +1009,78 @@ fn run_op(
         ),
     }
 }
+
+/// Renames the target's own copy of a file to its new path, in this order:
+/// 1. the source must still be the file the comparison saw;
+/// 2. so must the file to move, and its contents must be the source's, as
+///    far as [`Extent`] goes;
+/// 3. create the new folder and rename the file, never over another one;
+/// 4. set the read-only and hidden attributes.
+///
+/// When step 2 finds another file or none, or step 3 finds the new name
+/// taken, the source is copied like any other file. Only then, and only with
+/// `remove_old`, does the old file go into the restore folder.
+fn move_file(
+    ctx: &Ctx,
+    op: &Op,
+    moved_aside: &mut bool,
+    on_bytes: &mut dyn FnMut(u64) -> bool,
+) -> Result<(), Skip> {
+    let OpKind::Move {
+        on,
+        from,
+        path,
+        expect,
+        remove_old,
+    } = &op.kind
+    else {
+        unreachable!("only called for moves");
+    };
+    let (fs, source_side) = (ctx.fs, on.other());
+    let src = path.to_os(ctx.roots.get(source_side));
+    let old = from.to_os(ctx.roots.get(*on));
+    let dest = path.to_os(ctx.roots.get(*on));
+    check_source(ctx, source_side, &src, expect, CHANGED_SINCE)?;
+    let alike = match stat_expected(ctx, *on, &old)? {
+        Some((Kind::File, m)) if m.same_content(expect) => {
+            let extent = if ctx.check_copies {
+                Extent::Everything
+            } else {
+                Extent::Samples
+            };
+            fs.same_bytes(&src, &old, extent, &mut || on_bytes(0))?
+        }
+        _ => false,
+    };
+    if alike {
+        let parent = dest.parent().expect("a moved file is never the sync root");
+        fs.create_dir_all(parent)?;
+        match fs.rename(&old, &dest) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+            Ok(()) => return set_attributes(fs, &dest, expect),
+        }
+    }
+    ctx.copies_instead(op.id);
+    // Its bytes are in no total, so they are not reported.
+    copy(
+        ctx,
+        op.id,
+        source_side,
+        path,
+        None,
+        expect,
+        moved_aside,
+        &mut |_| on_bytes(0),
+    )?;
+    if *remove_old {
+        remove(ctx, *on, from)?;
+    }
+    Ok(())
+}
+
+const CHANGED_SINCE: &str = "it changed after the comparison";
+const CHANGED_DURING: &str = "it changed while it was being copied";
 
 /// Moves the file or empty folder at `path` into the restore folder. A folder
 /// that still holds something gives `NotEmpty`. Already gone is done, as long
@@ -975,7 +1099,8 @@ fn remove(ctx: &Ctx, side: Side, path: &RelPath) -> Result<(), Skip> {
 /// 2. create the target's folder;
 /// 3. copy into a temporary file next to the target;
 /// 4. the source must not have changed during the copy;
-/// 5. the temporary file must have the source's size and time;
+/// 5. the temporary file must have the source's size and time, and with
+///    [`ExecOptions::check_copies`] its contents;
 /// 6. move the file at the target, if any, into the restore folder;
 /// 7. rename the temporary file into place;
 /// 8. set the read-only and hidden attributes.
@@ -984,8 +1109,10 @@ fn remove(ctx: &Ctx, side: Side, path: &RelPath) -> Result<(), Skip> {
 /// when step 3 finds its name already taken (ruling R10). If that removal
 /// fails, the skip carries the file as its `leftover`. `moved_aside` is set
 /// once step 6 or the step-7 retry has moved a file into the restore folder.
+#[allow(clippy::too_many_arguments)]
 fn copy(
     ctx: &Ctx,
+    op: usize,
     from: Side,
     path: &RelPath,
     replace: Option<&RelPath>,
@@ -996,7 +1123,7 @@ fn copy(
     let (fs, to) = (ctx.fs, from.other());
     let src = path.to_os(ctx.roots.get(from));
     let dest = path.to_os(ctx.roots.get(to));
-    check_source(ctx, from, &src, expect, "it changed after the comparison")?;
+    check_source(ctx, from, &src, expect, CHANGED_SINCE)?;
     let parent = dest.parent().expect("a copied file is never the sync root");
     fs.create_dir_all(parent)?;
     let tmp = parent.join(tmp_name());
@@ -1009,15 +1136,24 @@ fn copy(
         }
         return Err(skip);
     }
-    let placed = check_source(
-        ctx,
-        from,
-        &src,
-        expect,
-        "it changed while it was being copied",
-    )
-    .and_then(|()| verify_copy(fs, &tmp, expect))
-    .and_then(|()| put_in_place(ctx, to, &tmp, path, replace, moved_aside));
+    let source_unchanged = || check_source(ctx, from, &src, expect, CHANGED_DURING);
+    let placed = source_unchanged()
+        .and_then(|()| verify_copy(fs, &tmp, expect))
+        .and_then(|()| {
+            if !ctx.check_copies {
+                return Ok(());
+            }
+            ctx.sink.emit(Event::Checking { op });
+            if fs.same_bytes(&src, &tmp, Extent::Everything, &mut || on_bytes(0))? {
+                return Ok(());
+            }
+            source_unchanged()?;
+            Err(Skip::new(
+                ProblemKind::VerifyFailed,
+                "the copy was read back and is not the same as the source",
+            ))
+        })
+        .and_then(|()| put_in_place(ctx, to, &tmp, path, replace, moved_aside));
     if let Err(mut skip) = placed {
         skip.leftover = discard(fs, &tmp);
         return Err(skip);
@@ -1031,18 +1167,27 @@ fn copy(
 /// target at `path` has `expect`'s content, only step 8 is left, so it does
 /// that. `None` when the copy must run from step 1. Never used on a first
 /// attempt: the comparison found the target different.
+///
+/// The same goes for a move. When its old file is still there, the new one
+/// came from a copy, and the old one is left to deal with.
 fn finish_placed(ctx: &Ctx, op: &Op) -> Option<Result<(), Skip>> {
-    let OpKind::Copy {
-        from, path, expect, ..
-    } = &op.kind
-    else {
-        return None;
+    let (path, expect) = match &op.kind {
+        OpKind::Copy { path, expect, .. } | OpKind::Move { path, expect, .. } => (path, expect),
+        _ => return None,
     };
-    let dest = path.to_os(ctx.roots.get(from.other()));
+    let dest = path.to_os(ctx.roots.get(op.kind.target_side()));
     match ctx.fs.stat(&dest) {
-        Ok(Some((Kind::File, m))) if m.same_content(expect) => {
-            Some(set_attributes(ctx.fs, &dest, expect))
-        }
+        Ok(Some((Kind::File, m))) if m.same_content(expect) => Some(
+            set_attributes(ctx.fs, &dest, expect).and_then(|()| match &op.kind {
+                OpKind::Move {
+                    on,
+                    from,
+                    remove_old: true,
+                    ..
+                } => remove(ctx, *on, from),
+                _ => Ok(()),
+            }),
+        ),
         Ok(_) => None,
         Err(e) => Some(Err(e.into())),
     }

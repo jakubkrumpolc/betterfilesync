@@ -30,6 +30,7 @@ fn one_worker() -> ExecOptions {
     ExecOptions {
         parallel_copies: 1,
         retry_every: Duration::from_millis(10),
+        ..ExecOptions::default()
     }
 }
 
@@ -37,6 +38,10 @@ fn one_worker() -> ExecOptions {
 /// shares `env`'s data folder. On a lost connection the user gives up: the
 /// sink cancels the run.
 fn sync_on(env: &Env, fs: Arc<FaultyFs>, c: &Compared) -> RunReport {
+    sync_with(env, fs, c, &one_worker())
+}
+
+fn sync_with(env: &Env, fs: Arc<FaultyFs>, c: &Compared, opts: &ExecOptions) -> RunReport {
     let engine = Engine::with_parts(env.data().to_path_buf(), platform::current(), fs);
     let control = Arc::new(Control::default());
     let c2 = control.clone();
@@ -46,25 +51,48 @@ fn sync_on(env: &Env, fs: Arc<FaultyFs>, c: &Compared) -> RunReport {
         }
     });
     engine
-        .sync(
-            c,
-            &Selection::default(),
-            true,
-            &one_worker(),
-            &control,
-            &sink,
-        )
+        .sync(c, &Selection::default(), true, opts, &control, &sink)
         .unwrap()
+}
+
+/// What a fault matrix runs on.
+#[derive(Clone, Copy)]
+struct Case {
+    mode: Mode,
+    setup: fn(&Env),
+    /// Recognise moved files, and check every copy.
+    moves_and_checks: bool,
+}
+
+impl Case {
+    fn env(&self) -> Env {
+        let env = Env::new();
+        let env = if self.moves_and_checks {
+            env.finding_moves()
+        } else {
+            env
+        };
+        (self.setup)(&env);
+        env
+    }
+
+    fn sync(&self, env: &Env, fs: Arc<FaultyFs>) -> RunReport {
+        let opts = ExecOptions {
+            check_copies: self.moves_and_checks,
+            ..one_worker()
+        };
+        sync_with(env, fs, &env.compare(self.mode), &opts)
+    }
 }
 
 /// Syncs a fresh setup without a fault. Returns every call it made and the
 /// roots it ran on.
-fn calls_of(mode: Mode, setup: fn(&Env)) -> (Vec<Call>, PerSide<PathBuf>) {
-    let env = Env::new();
-    setup(&env);
+fn calls_of(case: Case) -> (Vec<Call>, PerSide<PathBuf>) {
+    let mode = case.mode;
+    let env = case.env();
     let c = env.compare(mode);
     let fs = Arc::new(FaultyFs::new(usize::MAX, Fault::Io));
-    let report = sync_on(&env, fs.clone(), &c);
+    let report = case.sync(&env, fs.clone());
     assert!(
         report.outcomes.iter().all(|o| *o == OpOutcome::Done),
         "{mode:?} without a fault: {:?}",
@@ -116,9 +144,9 @@ fn panic_message(e: &(dyn Any + Send)) -> String {
 
 /// One faulted sync of a fresh setup, then a normal one, with every check.
 /// `fires_at` is the call the fault must hit, if any.
-fn check_point(mode: Mode, setup: fn(&Env), k: usize, fault: Fault, fires_at: Option<usize>) {
-    let env = Env::new();
-    setup(&env);
+fn check_point(case: Case, k: usize, fault: Fault, fires_at: Option<usize>) {
+    let mode = case.mode;
+    let env = case.env();
     let known: HashSet<blake3::Hash> = all_hashes(env.left())
         .into_iter()
         .chain(all_hashes(env.right()))
@@ -132,7 +160,7 @@ fn check_point(mode: Mode, setup: fn(&Env), k: usize, fault: Fault, fires_at: Op
     };
 
     let fs = Arc::new(FaultyFs::new(k, fault));
-    let report = sync_on(&env, fs.clone(), &env.compare(mode));
+    let report = case.sync(&env, fs.clone());
     assert_eq!(fs.fired(), fires_at, "the fault fired at another call");
     // A lost connection is given up, so the run is cancelled; a full disk
     // stops it; an I/O error skips one item.
@@ -197,9 +225,10 @@ fn check_point(mode: Mode, setup: fn(&Env), k: usize, fault: Fault, fires_at: Op
 /// Spec: a fault at each call `k` of the sync, with each [`Fault`], must
 /// keep every invariant (see [`check_point`]). One worker copies, so call
 /// `k` is the same call in every run.
-fn check_every_fault_point(mode: Mode, setup: fn(&Env)) {
+fn check_every_fault_point(case: Case) {
+    let mode = case.mode;
     let started = Instant::now();
-    let (log, roots) = calls_of(mode, setup);
+    let (log, roots) = calls_of(case);
     let n = log.len();
     let copies: Vec<usize> = (0..n).filter(|&i| log[i].method == "copy_to_tmp").collect();
     assert!(n >= 30 && !copies.is_empty(), "{mode:?}: only {n} calls");
@@ -212,9 +241,8 @@ fn check_every_fault_point(mode: Mode, setup: fn(&Env)) {
                 Fault::DiskFull => copies.iter().copied().find(|&c| c >= k),
                 Fault::Drop | Fault::Io => Some(k),
             };
-            let checked = panic::catch_unwind(AssertUnwindSafe(|| {
-                check_point(mode, setup, k, fault, fires_at)
-            }));
+            let checked =
+                panic::catch_unwind(AssertUnwindSafe(|| check_point(case, k, fault, fires_at)));
             if let Err(e) = checked {
                 failures.push(format!(
                     "{fault:?} at call {k} ({}): {}",
@@ -261,17 +289,70 @@ fn two_way_changes(e: &Env) {
 
 #[test]
 fn every_fault_point_is_safe_in_mirror() {
-    check_every_fault_point(Mode::Mirror, |e| all_differences(e.left(), e.right()));
+    check_every_fault_point(plain(Mode::Mirror, |e| {
+        all_differences(e.left(), e.right())
+    }));
 }
 
 #[test]
 fn every_fault_point_is_safe_in_update() {
-    check_every_fault_point(Mode::Update, |e| all_differences(e.left(), e.right()));
+    check_every_fault_point(plain(Mode::Update, |e| {
+        all_differences(e.left(), e.right())
+    }));
 }
 
 #[test]
 fn every_fault_point_is_safe_in_two_way() {
-    check_every_fault_point(Mode::TwoWay, two_way_changes);
+    check_every_fault_point(plain(Mode::TwoWay, two_way_changes));
+}
+
+fn plain(mode: Mode, setup: fn(&Env)) -> Case {
+    Case {
+        mode,
+        setup,
+        moves_and_checks: false,
+    }
+}
+
+/// After a sync: a folder renamed on the left, a file renamed in place, a
+/// file replaced by another one that only looks moved, and a change. The
+/// Two-way case has the renamed folder on the right.
+fn moved_files(e: &Env, mode: Mode) {
+    let (l, r) = (e.left(), e.right());
+    for name in ["old/a.txt", "old/sub/b.txt", "name.txt", "changed.txt"] {
+        write_file(l, name, format!("{name} v1").as_bytes(), T0);
+    }
+    write_file(l, "alike-1.bin", b"one content", T0 + 7);
+    e.sync(&e.compare(mode), &Selection::default());
+    let renamed = if mode == Mode::TwoWay { r } else { l };
+    std::fs::rename(renamed.join("old"), renamed.join("new")).unwrap();
+    std::fs::rename(l.join("name.txt"), l.join("other name.txt")).unwrap();
+    std::fs::remove_file(l.join("alike-1.bin")).unwrap();
+    write_file(l, "alike-2.bin", b"two content", T0 + 7);
+    write_file(l, "changed.txt", b"changed.txt v2", T0 + 100);
+}
+
+fn moving(mode: Mode, setup: fn(&Env)) -> Case {
+    Case {
+        mode,
+        setup,
+        moves_and_checks: true,
+    }
+}
+
+#[test]
+fn every_fault_point_is_safe_with_moves_in_mirror() {
+    check_every_fault_point(moving(Mode::Mirror, |e| moved_files(e, Mode::Mirror)));
+}
+
+#[test]
+fn every_fault_point_is_safe_with_moves_in_update() {
+    check_every_fault_point(moving(Mode::Update, |e| moved_files(e, Mode::Update)));
+}
+
+#[test]
+fn every_fault_point_is_safe_with_moves_in_two_way() {
+    check_every_fault_point(moving(Mode::TwoWay, |e| moved_files(e, Mode::TwoWay)));
 }
 
 /// Update: `a.txt` and `b.txt` deleted on the right and left unticked, plus a
@@ -338,7 +419,7 @@ fn update_deletions_survive_a_cancelled_or_failed_run() {
 
     // Failed or cancelled by a fault at any call. A normal sync afterwards
     // does the rest and still leaves the deleted files alone.
-    let (log, _) = calls_of(Mode::Update, update_with_deletions);
+    let (log, _) = calls_of(plain(Mode::Update, update_with_deletions));
     for k in 0..log.len() {
         for fault in FAULTS {
             let after = format!("{fault:?} at call {k}");

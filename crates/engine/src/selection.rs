@@ -95,8 +95,19 @@ impl Selection {
                     Action::Nothing
                 }
             }
-            None => item.action,
+            None if self.partner(item).is_none() => item.action,
+            None => match item.action {
+                Action::Copy(way) => Action::Move(way),
+                _ if item.left.is_some() => Action::MoveAway(Side::Left),
+                _ => Action::MoveAway(Side::Right),
+            },
         }
+    }
+
+    /// The other half of `item`'s move, unless it is left out: then each half
+    /// is a file of its own.
+    pub(crate) fn partner<'a>(&self, item: &'a Item) -> Option<&'a Key> {
+        item.moved.as_deref().filter(|k| !self.is_left_out(k))
     }
 
     /// Leave out (`included` false) or put back the files directly inside `parent`.

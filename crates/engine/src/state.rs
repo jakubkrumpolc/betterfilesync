@@ -156,7 +156,7 @@ fn metas(item: &Item) -> Option<(&Present, &Present)> {
 /// The state entry for an item whose ops all ended `Done`, if it has one.
 fn completed_entry(item: &Item, action: Action) -> Option<StateEntry> {
     match action {
-        Action::Copy(way) | Action::Replace(way) => {
+        Action::Copy(way) | Action::Replace(way) | Action::Move(way) => {
             let src = way.source();
             let p = match src {
                 Side::Left => item.left.as_ref()?,
@@ -172,7 +172,7 @@ fn completed_entry(item: &Item, action: Action) -> Option<StateEntry> {
             let (l, _) = metas(item)?;
             Some(entry(item.spelling(Side::Left), l.kind, l.meta, l.meta))
         }
-        Action::Remove(_) | Action::Nothing => None,
+        Action::Remove(_) | Action::MoveAway(_) | Action::Nothing => None,
     }
 }
 
@@ -206,8 +206,20 @@ pub fn next_state(
 ) -> PairState {
     let old = old.filter(|o| o.usable_by(cmp.mode));
     let mut ops_of: BTreeMap<&Key, Vec<usize>> = BTreeMap::new();
+    // A move also decides what becomes of the path it takes the file from.
+    let moved_from: BTreeMap<Key, usize> = plan
+        .ops
+        .iter()
+        .filter_map(|op| match &op.kind {
+            OpKind::Move { from, .. } => Some((from.key(), op.id)),
+            _ => None,
+        })
+        .collect();
     for op in &plan.ops {
         ops_of.entry(&op.key).or_default().push(op.id);
+    }
+    for (key, &id) in &moved_from {
+        ops_of.entry(key).or_default().push(id);
     }
     let old_entry = |k: &Key| old.and_then(|o| o.entries.get(k));
     let mut next = PairState::new(cmp.mode);

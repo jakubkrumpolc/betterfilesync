@@ -49,7 +49,7 @@ impl KeptFolders {
             // A skipped item may be on either side, and present on neither.
             let blocked = matches!(item.note, Some(Note::Blocked(_)));
             for side in SIDES {
-                let removed = action == Action::Remove(side);
+                let removed = action == Action::Remove(side) || action == Action::MoveAway(side);
                 if removed && is_dir(side) {
                     let holds = cmp.holds_excluded.get(side).contains(key);
                     open.get_mut(side).push((key, holds));

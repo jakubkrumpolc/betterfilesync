@@ -11,7 +11,7 @@ use std::collections::HashSet;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TreeQuery {
-    /// Empty means everything except `Same`.
+    /// Empty means everything except `Same` and `MovedAway`.
     pub categories: Vec<Category>,
     /// Case-insensitive substring of the path.
     pub search: String,
@@ -44,6 +44,8 @@ pub struct TreeRow {
     pub parent: Option<usize>,
     /// For a folder that has matching items in it.
     pub folder: Option<FolderPart>,
+    /// For a file that is moved, the path it has now on the side that moves it.
+    pub moved_from: Option<RelPath>,
 }
 
 /// The matching items in a folder, at any depth and without the folder
@@ -115,7 +117,7 @@ fn find<'a>(
         .filter_map(|(key, item)| {
             let (category, action) = outcome(key, item, sel, kept);
             let wanted = if categories.is_empty() {
-                category != Category::Same
+                !matches!(category, Category::Same | Category::MovedAway)
             } else {
                 categories.contains(&category)
             };
@@ -141,7 +143,7 @@ fn kind_of(item: &Item) -> Kind {
 fn shown_size(f: &Found) -> u64 {
     let from_right = matches!(
         f.action,
-        Action::Copy(Way::ToLeft) | Action::Replace(Way::ToLeft)
+        Action::Copy(Way::ToLeft) | Action::Replace(Way::ToLeft) | Action::Move(Way::ToLeft)
     );
     let from = if from_right {
         f.item.right
@@ -182,6 +184,7 @@ fn folder_part(inside: &[Found], sel: &Selection) -> FolderPart {
 }
 
 fn row(
+    cmp: &Comparison,
     f: &Found,
     sel: &Selection,
     depth: usize,
@@ -206,6 +209,12 @@ fn row(
             partly_left_out: part.partly_left_out && included,
             ..part
         }),
+        moved_from: match f.action {
+            Action::Move(way) => (f.item.moved.as_ref())
+                .and_then(|k| cmp.items.get(&**k))
+                .map(|old| old.spelling(way.target()).clone()),
+            _ => None,
+        },
     }
 }
 
@@ -310,7 +319,7 @@ pub fn query_tree(cmp: &Comparison, sel: &Selection, q: &TreeQuery) -> TreePage 
                 ..folder_part(&found[inside.clone()], sel)
             });
             page.rows.push(if matches {
-                row(first, sel, depth, parent, folder)
+                row(cmp, first, sel, depth, parent, folder)
             } else {
                 let parts: Vec<&str> = first.item.path.as_str().split('/').collect();
                 let path = RelPath::new(&parts[..=depth].join("/"));
@@ -323,6 +332,7 @@ pub fn query_tree(cmp: &Comparison, sel: &Selection, q: &TreeQuery) -> TreePage 
                     right: None,
                     action: Action::Nothing,
                     note: None,
+                    moved: None,
                 };
                 let (key, item) = cmp.items.get_key_value(&key).unwrap_or((&key, &unlisted));
                 let (category, action) = outcome(key, item, sel, &kept);
@@ -332,7 +342,7 @@ pub fn query_tree(cmp: &Comparison, sel: &Selection, q: &TreeQuery) -> TreePage 
                     category,
                     action,
                 };
-                row(&f, sel, depth, parent, folder)
+                row(cmp, &f, sel, depth, parent, folder)
             });
         }
         if open && !inside.is_empty() {

@@ -511,6 +511,7 @@ fn a_different_drive_reconnected_in_place_is_still_lost() {
     let opts = ExecOptions {
         parallel_copies: 1,
         retry_every: Duration::from_millis(20),
+        ..ExecOptions::default()
     };
     let rep = engine
         .sync(&c, &Selection::default(), true, &opts, &control, &rec)
@@ -534,6 +535,7 @@ fn request(l: &Path, r: &Path) -> CompareRequest {
         right: r.into(),
         mode: Mode::Mirror,
         always_leave_out: vec![],
+        find_moves: false,
     }
 }
 
@@ -1027,4 +1029,159 @@ fn sync_runs_without_keep_awake() {
     let rep = env.sync(&env.compare(Mode::Mirror), &Selection::default());
     assert_eq!(rep.end, RunEnd::Completed);
     assert_eq!(read(env.right(), "a"), b"a");
+}
+
+/// `old/` renamed to `new/` on the left after a sync, with a file of the
+/// right's own beside it.
+fn renamed_after_a_sync(mode: Mode) -> Env {
+    let env = Env::new().finding_moves();
+    for name in ["old/a.txt", "old/sub/b.txt", "keep.txt"] {
+        write_file(env.left(), name, name.as_bytes(), T0);
+    }
+    env.sync(&env.compare(mode), &Selection::default());
+    std::fs::rename(env.left().join("old"), env.left().join("new")).unwrap();
+    env
+}
+
+#[test]
+fn a_renamed_folder_is_moved_in_every_mode_and_then_nothing_is_left() {
+    for mode in [Mode::Mirror, Mode::Update, Mode::TwoWay] {
+        let env = renamed_after_a_sync(mode);
+        let c = env.compare(mode);
+        let (s, guards) = env.engine.check(&c, &Selection::default());
+        assert_eq!(s.totals.moved.files, 2, "{mode:?}");
+        assert_eq!((s.totals.new.files, s.totals.remove.files), (0, 0));
+        assert!(guards.is_empty(), "{mode:?}: {guards:?}");
+        let rep = env.sync(&c, &Selection::default());
+        assert_eq!((rep.counts.moved, rep.counts.copied), (2, 0), "{mode:?}");
+        assert_eq!(rep.problems, []);
+        assert_eq!(
+            everything(env.left()).keys().collect::<Vec<_>>(),
+            everything(env.right())
+                .keys()
+                .filter(|p| !p.starts_with(".filesync-restore"))
+                .collect::<Vec<_>>(),
+            "{mode:?}"
+        );
+        env.assert_nothing_left_to_do(mode);
+        // The new path is what counts as synced from now on.
+        std::fs::rename(env.left().join("new"), env.left().join("newer")).unwrap();
+        let rep = env.sync(&env.compare(mode), &Selection::default());
+        assert_eq!(rep.counts.moved, 2, "{mode:?}, a second time");
+        env.assert_nothing_left_to_do(mode);
+    }
+}
+
+#[test]
+fn update_never_removes_a_file_that_only_looked_moved() {
+    let env = Env::new().finding_moves();
+    write_file(env.left(), "old/a.bin", b"one content", T0);
+    env.sync(&env.compare(Mode::Update), &Selection::default());
+    std::fs::remove_dir_all(env.left().join("old")).unwrap();
+    write_file(env.left(), "new/a.bin", b"two content", T0);
+    let rep = env.sync(&env.compare(Mode::Update), &Selection::default());
+    assert_eq!((rep.counts.copied, rep.counts.removed), (1, 0));
+    assert_eq!(rep.problems, []);
+    assert_eq!(read(env.right(), "old/a.bin"), b"one content");
+    assert_eq!(read(env.right(), "new/a.bin"), b"two content");
+    env.assert_nothing_left_to_do(Mode::Update);
+}
+
+#[test]
+fn without_the_option_a_renamed_folder_is_copied_again() {
+    let env = Env::new();
+    write_file(env.left(), "old/a.txt", b"a", T0);
+    env.sync(&env.compare(Mode::Mirror), &Selection::default());
+    std::fs::rename(env.left().join("old"), env.left().join("new")).unwrap();
+    let rep = env.sync(&env.compare(Mode::Mirror), &Selection::default());
+    assert_eq!(
+        (rep.counts.moved, rep.counts.copied, rep.counts.removed),
+        (0, 1, 1)
+    );
+}
+
+/// Random moves, edits, deletions and new files on the left, or on both
+/// sides in Two-way: a sync that recognises moves ends as one that does not.
+#[test]
+fn recognising_moves_never_changes_the_outcome() {
+    let mut moved = 0;
+    for seed in 0..15 {
+        for mode in [Mode::Mirror, Mode::Update, Mode::TwoWay] {
+            let ends: Vec<_> = [false, true]
+                .into_iter()
+                .map(|moves| {
+                    let env = if moves {
+                        Env::new().finding_moves()
+                    } else {
+                        Env::new()
+                    };
+                    shuffled_after_a_sync(&env, mode, seed);
+                    let rep = env.sync(&env.compare(mode), &Selection::default());
+                    assert_eq!(rep.problems, [], "{mode:?} {seed}");
+                    moved += rep.counts.moved;
+                    env.assert_nothing_left_to_do(mode);
+                    [Snapshot::take(env.left()), Snapshot::take(env.right())]
+                        .map(|s| s.files.into_values().collect::<Vec<_>>())
+                })
+                .collect();
+            let (without, with) = (&ends[0], &ends[1]);
+            assert_eq!(with[0], without[0], "{mode:?} {seed}: the left");
+            if mode == Mode::Update {
+                // It leaves the old paths of moved files out, and nothing else.
+                let paths = |files: &[(String, blake3::Hash)]| -> Vec<_> { files.to_vec() };
+                let (w, wo) = (paths(&with[1]), paths(&without[1]));
+                assert!(w.iter().all(|f| wo.contains(f)), "{seed}: {w:?} {wo:?}");
+                for (path, h) in wo.iter().filter(|f| !w.contains(f)) {
+                    assert!(
+                        w.iter().any(|(p, x)| x == h && p != path),
+                        "{seed}: {path} is lost"
+                    );
+                }
+            } else {
+                assert_eq!(with[1], without[1], "{mode:?} {seed}: the right");
+            }
+        }
+    }
+    assert!(moved > 40, "only {moved} moves");
+}
+
+fn shuffled_after_a_sync(env: &Env, mode: Mode, seed: u64) {
+    let mut rng = fastrand::Rng::with_seed(seed);
+    let name = |rng: &mut fastrand::Rng| {
+        let dir = ["", "a/", "b/", "a/c/"][rng.usize(0..4)];
+        format!("{dir}{}.txt", rng.u8(0..6))
+    };
+    for _ in 0..12 {
+        // Few sizes and one time, so that files often look alike.
+        let content = vec![rng.u8(b'0'..b'3'); rng.usize(1..12)];
+        write_file(env.left(), &name(&mut rng), &content, T0);
+    }
+    write_file(env.left(), "stays.txt", b"stays", T0);
+    env.sync(&env.compare(mode), &Selection::default());
+    for _ in 0..12 {
+        let on_right = mode == Mode::TwoWay && rng.bool();
+        let root = if on_right { env.right() } else { env.left() };
+        let there: Vec<String> = Snapshot::take(root)
+            .files
+            .into_values()
+            .map(|(path, _)| path)
+            .filter(|p| p != "stays.txt")
+            .collect();
+        let Some(from) = rng.choice(there) else { break };
+        let to = match from.rsplit_once('/') {
+            // Half the time only the folder changes.
+            Some((_, file)) if rng.bool() => format!("moved/{file}"),
+            _ => name(&mut rng),
+        };
+        let (from_p, to_p) = (root.join(&from), root.join(&to));
+        match rng.u8(0..4) {
+            0..=1 if from_p.exists() && !to_p.exists() => {
+                std::fs::create_dir_all(to_p.parent().unwrap()).unwrap();
+                std::fs::rename(from_p, to_p).unwrap();
+            }
+            2 if from_p.exists() => std::fs::remove_file(from_p).unwrap(),
+            3 => write_file(root, &to, &[b'y', rng.u8(b'0'..b'4')], T0 + 100),
+            _ => {}
+        }
+    }
 }

@@ -2,7 +2,7 @@
 
 use crate::compare::{Action, Comparison, Item};
 use crate::kept::KeptFolders;
-use crate::model::{Kind, Meta, PerSide, Side};
+use crate::model::{Kind, Meta, Mode, PerSide, Side};
 use crate::paths::{Key, RelPath};
 use crate::selection::Selection;
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,17 @@ pub enum OpKind {
         on: Side,
         path: RelPath,
     },
+    /// Renames `from`, a copy of the file that `path` is on the other side,
+    /// to `path`. If it turns out to be another file, `path` is copied
+    /// instead, and `from` is then removed only with `remove_old`.
+    Move {
+        on: Side,
+        from: RelPath,
+        path: RelPath,
+        /// The source's meta at compare time.
+        expect: Meta,
+        remove_old: bool,
+    },
     /// Writes to `from.other()`. `path` is the final name in the source's
     /// spelling, `replace` the target's spelling when a target existed and
     /// `expect` the source's meta at compare time.
@@ -58,27 +69,47 @@ impl OpKind {
         match self {
             OpKind::Rename { on, .. }
             | OpKind::Remove { on, .. }
+            | OpKind::Move { on, .. }
             | OpKind::CreateDir { on, .. } => *on,
             OpKind::Copy { from, .. } => from.other(),
         }
     }
 
-    /// The path the op works on; for a rename, the old name.
+    /// The side the op reads from, when it is not the one it changes.
+    pub fn source_side(&self) -> Option<Side> {
+        match self {
+            OpKind::Copy { from, .. } => Some(*from),
+            OpKind::Move { on, .. } => Some(on.other()),
+            _ => None,
+        }
+    }
+
+    /// The path the op works on; for a rename, the old name, and for a move,
+    /// the new one.
     pub fn path(&self) -> &RelPath {
         match self {
             OpKind::Rename { from, .. } => from,
             OpKind::Remove { path, .. }
             | OpKind::CreateDir { path, .. }
+            | OpKind::Move { path, .. }
             | OpKind::Copy { path, .. } => path,
         }
     }
 
+    /// Files are removed first, as one may be in the way of a move's new
+    /// folder, and folders only once everything has been moved out of them.
     fn phase(&self) -> u8 {
         match self {
             OpKind::Rename { .. } => 0,
-            OpKind::Remove { .. } => 1,
-            OpKind::CreateDir { .. } => 2,
-            OpKind::Copy { .. } => 3,
+            OpKind::Remove {
+                kind: Kind::File, ..
+            } => 1,
+            OpKind::Move { .. } => 2,
+            OpKind::Remove {
+                kind: Kind::Dir, ..
+            } => 3,
+            OpKind::CreateDir { .. } => 4,
+            OpKind::Copy { .. } => 5,
         }
     }
 
@@ -87,6 +118,7 @@ impl OpKind {
             OpKind::Rename { to, .. } => to.depth(),
             OpKind::Remove { path, .. }
             | OpKind::CreateDir { path, .. }
+            | OpKind::Move { path, .. }
             | OpKind::Copy { path, .. } => path.depth(),
         }
     }
@@ -114,6 +146,15 @@ impl fmt::Display for OpKind {
             OpKind::Remove { on, path, kind } => {
                 let slash = if *kind == Kind::Dir { "/" } else { "" };
                 write!(f, "remove {} {}{slash}", letter(*on), path.as_str())
+            }
+            OpKind::Move { on, from, path, .. } => {
+                write!(
+                    f,
+                    "move {} {} -> {}",
+                    letter(*on),
+                    from.as_str(),
+                    path.as_str()
+                )
             }
             OpKind::CreateDir { on, path } => write!(f, "mkdir {} {}", letter(*on), path.as_str()),
             OpKind::Copy {
@@ -174,7 +215,20 @@ pub fn build_plan(cmp: &Comparison, sel: &Selection, opts: &PlanOptions) -> Plan
     for (key, item) in &cmp.items {
         let mut push = |kind| ops.push((key.clone(), kind));
         match kept.apply(key, sel.effective_action(item)) {
-            Action::Nothing => {}
+            // The other half's op moves it.
+            Action::Nothing | Action::MoveAway(_) => {}
+            Action::Move(way) => {
+                let old = item.moved.as_ref().and_then(|k| cmp.items.get(&**k));
+                if let (Some(source), Some(old)) = (side_of(item, way.source()), old) {
+                    push(OpKind::Move {
+                        on: way.target(),
+                        from: old.spelling(way.target()).clone(),
+                        path: item.spelling(way.source()).clone(),
+                        expect: source.meta,
+                        remove_old: cmp.mode != Mode::Update,
+                    });
+                }
+            }
             Action::Copy(way) | Action::Replace(way) => {
                 expand_copy(item, way.source(), &mut push);
             }
@@ -199,10 +253,10 @@ pub fn build_plan(cmp: &Comparison, sel: &Selection, opts: &PlanOptions) -> Plan
     }
     // Stable sorts keep the item (key) order inside each group.
     ops.sort_by_key(|(_, k)| {
-        let depth = match k.phase() {
-            1 => usize::MAX - k.depth(),
-            0 | 2 => k.depth(),
-            _ => 0,
+        let depth = match k {
+            OpKind::Remove { .. } => usize::MAX - k.depth(),
+            OpKind::Rename { .. } | OpKind::CreateDir { .. } => k.depth(),
+            OpKind::Move { .. } | OpKind::Copy { .. } => 0,
         };
         (k.phase(), depth)
     });
@@ -299,7 +353,6 @@ fn expand_keep_both(
 mod tests {
     use super::*;
     use crate::compare::compare;
-    use crate::model::Mode;
     use crate::selection::Resolution;
     use crate::testutil::*;
 

@@ -120,6 +120,8 @@ pub fn report(plan: &Plan, f: impl Fn(&Op) -> OpOutcome) -> RunReport {
         bytes_copied: 0,
         restore_dirs: PerSide::new(None, None),
         moved_aside: Default::default(),
+        copied_instead: Default::default(),
+        checked: 0,
         started: now,
         finished: now,
         log_path: None,

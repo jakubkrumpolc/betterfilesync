@@ -7,6 +7,7 @@ pub mod guards;
 mod kept;
 pub mod log;
 pub mod model;
+pub mod moves;
 pub mod paths;
 pub mod plan;
 pub mod platform;
@@ -28,7 +29,7 @@ pub use exec::{
     Control, DoneCounts, Event, EventSink, ExecOptions, NullSink, OpOutcome, Problem, RunEnd,
     RunReport,
 };
-pub use fs::ProblemKind;
+pub use fs::{Extent, ProblemKind};
 pub use guards::Guard;
 pub use model::{Kind, Mode, PerSide, Side};
 pub use paths::{Key, RelPath};

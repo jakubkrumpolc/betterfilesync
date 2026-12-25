@@ -65,6 +65,19 @@ pub fn set_attributes(
     std::fs::set_permissions(path, perm)
 }
 
+/// Opens a file to read what is on the drive itself, past the system's
+/// cache. Reads must be of whole sectors into an aligned buffer.
+#[cfg(windows)]
+pub fn open_uncached(path: &Path) -> io::Result<std::fs::File> {
+    windows::open_uncached(path)
+}
+
+/// Elsewhere it reads through the cache for now.
+#[cfg(not(windows))]
+pub fn open_uncached(path: &Path) -> io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
 /// Maps an I/O error to the problem kind shown to the user.
 #[cfg(windows)]
 pub fn classify(e: &std::io::Error) -> crate::fs::ProblemKind {

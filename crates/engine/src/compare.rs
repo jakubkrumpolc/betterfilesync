@@ -38,6 +38,12 @@ pub enum Action {
     RenameCase(Side),
     /// Produced only by `Selection`.
     KeepBoth,
+    /// The target already has this file under another path, and moves it.
+    /// Produced only by `Selection`, for an item with [`Item::moved`].
+    Move(Way),
+    /// The other half of a [`Action::Move`]: the file on this side that is
+    /// moved away.
+    MoveAway(Side),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +78,9 @@ pub struct Item {
     pub right: Option<Present>,
     pub action: Action,
     pub note: Option<Note>,
+    /// The other half of a move (see [`crate::moves::pair_moves`]). `action`
+    /// stays what happens without it, for when the other half is left out.
+    pub moved: Option<Box<Key>>,
 }
 
 impl Item {
@@ -159,6 +168,7 @@ pub fn compare(mode: Mode, left: Tree, right: Tree, state: Option<&PairState>) -
                 right: r,
                 action,
                 note,
+                moved: None,
             },
         );
     }
