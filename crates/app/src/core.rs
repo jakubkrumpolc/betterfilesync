@@ -1,24 +1,29 @@
 //! `AppCore`: the compare session behind the Tauri commands. Tauri shares
 //! it across threads, so all state sits behind mutexes.
 //!
-//! Lock order: when more than one lock is held, take `session`, then
-//! `recent`, then `history`, then `settings`. `running` (the sync's controls) may be taken
-//! while `session` is held, and no other lock is taken while it is held. No
-//! lock is held while `Engine::compare` or a sync runs, nor while sync
+//! Lock order: when more than one lock is held, take `session`, then `queue`,
+//! then `recent`, then `history`, then `settings`, then `schedules`. `running`
+//! (the sync's controls) may be taken while `session` is held, and no other
+//! lock is taken while it is held. No lock is held while `Engine::compare` or a sync runs, nor while sync
 //! progress is sent: a compare or a sync can take minutes, and the controls
 //! (or the progress callback) must be able to use the core meanwhile. The
 //! sync lives in the `sync` submodule.
 
+use crate::estimate::{Pace, past_pace, worth_testing};
 use crate::history::HistoryStore;
 use crate::live::LiveRun;
+use crate::queue::Queued;
 use crate::recent::RecentStore;
+use crate::schedules::{Schedule, ScheduleStore};
 use crate::session::Session;
 use crate::settings::SettingsStore;
+use crate::tasks::{NoTasks, Tasks};
 use crate::views::{
     AppError, CompareOutcome, CompareView, FolderRowView, ItemPage, ItemQueryView, SelectionResult,
-    Sides, TransferOptions, item_page, side_view,
+    Sides, TransferOptions, item_page,
 };
 use filesync_engine::fs::{Fs, RealFs};
+use filesync_engine::summary::summarize;
 use filesync_engine::tree::{TreeQuery, query_tree};
 use filesync_engine::{
     CompareError, CompareRequest, Compared, ConflictKind, Engine, Key, Mode, Note, Platform,
@@ -30,7 +35,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod drives;
 mod history;
+mod queue;
+mod schedule;
 mod sync;
 
 /// The most rows one `query_items` call returns.
@@ -69,17 +77,35 @@ fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
+/// Keys as Recent and the schedules store them, without any that fail
+/// [`checked_rel`] and the root.
+fn left_out_keys(stored: &[String]) -> BTreeSet<Key> {
+    stored
+        .iter()
+        .filter_map(|k| checked_rel(k).ok())
+        .filter(|rel| *rel != RelPath::root())
+        .map(|rel| rel.key())
+        .collect()
+}
+
 pub struct AppCore {
     pub engine: Engine,
     pub recent: Mutex<RecentStore>,
     pub settings: Mutex<SettingsStore>,
     pub(crate) history: Mutex<HistoryStore>,
+    pub(crate) schedules: Mutex<ScheduleStore>,
+    /// Where the system keeps when they run.
+    tasks: Arc<dyn Tasks>,
+    /// Reviewed compares that wait for their turn.
+    queue: Mutex<Vec<Queued>>,
     /// The last finished compare. A sync marks it `syncing` under this lock
     /// and clears the mark when it ends; while it is set, `compare` and the
     /// selection methods return `Busy`.
     session: Mutex<Option<Session>>,
     /// The running compare's cancel flag; each compare gets a new one.
     compare_cancel: Mutex<Arc<AtomicBool>>,
+    /// Stops the running speed test; each test gets a new one.
+    speed_stop: Mutex<Arc<AtomicBool>>,
     /// The running sync's controls; `None` when no sync runs.
     running: Mutex<Option<sync::Running>>,
     /// The running sync as the interface shows it, or the last one until the
@@ -107,8 +133,12 @@ impl AppCore {
             recent: Mutex::new(RecentStore::open(&data_dir)),
             settings: Mutex::new(SettingsStore::open(&data_dir)),
             history: Mutex::new(HistoryStore::open(&data_dir)),
+            schedules: Mutex::new(ScheduleStore::open(&data_dir)),
+            tasks: Arc::new(NoTasks),
+            queue: Mutex::default(),
             session: Mutex::new(None),
             compare_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
+            speed_stop: Mutex::default(),
             running: Mutex::new(None),
             live: Mutex::default(),
             updating: AtomicBool::new(false),
@@ -118,6 +148,12 @@ impl AppCore {
     /// This computer's platform and the real file system.
     pub fn for_os(data_dir: PathBuf) -> AppCore {
         AppCore::new(data_dir, platform::current(), Arc::new(RealFs))
+    }
+
+    /// Schedules are handed to `tasks`, instead of to nothing.
+    pub fn with_tasks(mut self, tasks: Arc<dyn Tasks>) -> AppCore {
+        self.tasks = tasks;
+        self
     }
 
     /// Keeps syncs from starting until the answer is dropped. `None` while
@@ -165,18 +201,36 @@ impl AppCore {
         options: TransferOptions,
         progress: &(dyn Fn(ScanProgress) + Sync),
     ) -> Result<CompareOutcome, AppError> {
+        self.compare_for(left, right, shown, mode, options, None, progress)
+    }
+
+    /// As [`AppCore::compare_shown`]. With a `schedule`, what it leaves out
+    /// is left out, and Recent stays as it is.
+    #[allow(clippy::too_many_arguments)] // the two callers above and in `schedule`
+    fn compare_for(
+        &self,
+        left: &str,
+        right: &str,
+        shown: Option<&Sides<String>>,
+        mode: Mode,
+        options: TransferOptions,
+        schedule: Option<&Schedule>,
+        progress: &(dyn Fn(ScanProgress) + Sync),
+    ) -> Result<CompareOutcome, AppError> {
         if self.syncing() {
             return Err(AppError::Busy);
         }
+        self.stop_speed_test();
         let cancel = Arc::new(AtomicBool::new(false));
         *lock(&self.compare_cancel) = Arc::clone(&cancel);
-        let (always_leave_out, settings_problem, find_moves) = {
+        let (always_leave_out, settings_problem, find_moves, measure_speed) = {
             let mut settings = lock(&self.settings);
             settings.refresh();
             (
                 settings.names().to_vec(),
                 settings.problem(),
                 settings.choices().find_moves,
+                settings.choices().measure_speed,
             )
         };
         let req = CompareRequest {
@@ -195,7 +249,7 @@ impl AppCore {
             }
             Err(CompareError::Cancelled) => return Ok(CompareOutcome::Cancelled),
         };
-        if let Some(shown) = shown.filter(|_| !options.keep_old) {
+        if let Some(shown) = shown.filter(|_| !options.keep_old || schedule.is_some()) {
             let other = |side: Side, shown: &String| {
                 (compared.sides.get(side).location.id() != *shown).then_some(side)
             };
@@ -218,8 +272,11 @@ impl AppCore {
         if slot.as_ref().is_some_and(|s| s.syncing) {
             return Err(AppError::Busy);
         }
-        let (recent_id, left_out, recent_problem) = self.remember(&compared, options);
-        let session = Session {
+        let (recent_id, left_out, recent_problem) = match schedule {
+            Some(s) => (s.pair_id(), left_out_keys(&s.left_out), None),
+            None => self.remember(&compared, options),
+        };
+        let mut session = Session {
             compared: Arc::new(compared),
             selection: Selection {
                 left_out,
@@ -230,19 +287,23 @@ impl AppCore {
             recent_id,
             last_report: None,
             syncing: false,
+            confirmed: false,
+            schedule: schedule.map(|s| s.id.clone()),
+            pace: None,
+            measure: false,
         };
-        let sides = &session.compared.sides;
+        let sum = summarize(&session.compared.comparison, &session.selection);
+        let runs = lock(&self.history);
+        session.pace =
+            past_pace(runs.runs(), &session.compared, &sum, options.check_copies).map(Pace::Past);
+        drop(runs);
+        // Nobody waits for the estimate of a scheduled one.
+        session.measure =
+            measure_speed && schedule.is_none() && session.pace.is_none() && worth_testing(&sum);
         let view = CompareView {
-            mode,
-            options,
-            sides: Sides {
-                left: side_view(&sides.left),
-                right: side_view(&sides.right),
-            },
-            review: session.review(),
-            rows: session.rows(&RelPath::root()),
             settings_problem,
             recent_problem,
+            ..session.view()
         };
         *slot = Some(session);
         *lock(&self.live) = Arc::default();
@@ -265,6 +326,12 @@ impl AppCore {
     ) -> (String, BTreeSet<Key>, Option<String>) {
         let (left, right) = (&c.sides.left, &c.sides.right);
         let mut recent = lock(&self.recent);
+        // It may have been left out so long ago that only a schedule knows.
+        let pair = RecentStore::pair_id(&left.location, &right.location);
+        let scheduled = match recent.find(&pair) {
+            Some(_) => None,
+            None => lock(&self.schedules).left_out(&pair).map(<[_]>::to_vec),
+        };
         let (id, problem) = match recent.upsert(left, right, c.mode, options, now_ms()) {
             Ok(id) => (id, None),
             Err(e) => {
@@ -272,17 +339,13 @@ impl AppCore {
                 (id, Some(e.to_string()))
             }
         };
-        let left_out = recent
-            .find(&id)
-            .map(|e| {
-                e.left_out
-                    .iter()
-                    .filter_map(|k| checked_rel(k).ok())
-                    .filter(|rel| *rel != RelPath::root())
-                    .map(|rel| rel.key())
-                    .collect()
-            })
-            .unwrap_or_default();
+        if let Some(keys) = scheduled {
+            let left_out = left_out_keys(&keys);
+            let saved = recent.set_left_out(&id, keys).err();
+            return (id, left_out, problem.or(saved.map(|e| e.to_string())));
+        }
+        let left_out = recent.find(&id).map(|e| left_out_keys(&e.left_out));
+        let left_out = left_out.unwrap_or_default();
         (id, left_out, problem)
     }
 
@@ -313,6 +376,8 @@ impl AppCore {
             return Err(AppError::Busy);
         }
         edit(session)?;
+        // What was agreed to was the selection before.
+        session.confirmed = false;
         let mut result = session.result(&expanded);
         if save_left_out {
             let keys = session.left_out_keys();
@@ -326,7 +391,9 @@ impl AppCore {
                     .upsert(&c.sides.left, &c.sides.right, c.mode, options, now_ms())
                     .map(|_| ()),
             }
-            .and_then(|()| recent.set_left_out(&session.recent_id, keys));
+            .and_then(|()| recent.set_left_out(&session.recent_id, keys.clone()))
+            // A schedule for this pair leaves out the same.
+            .and_then(|()| lock(&self.schedules).set_left_out(&session.recent_id, &keys));
             result.recent_problem = saved.err().map(|e| e.to_string());
         }
         Ok(result)

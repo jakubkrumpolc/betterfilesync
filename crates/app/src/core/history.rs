@@ -26,7 +26,7 @@ impl AppCore {
 
     /// Adds a run. One that can't be saved is only there until FastFileSync
     /// closes; its log is still kept.
-    pub(super) fn record(&self, c: &Compared, report: &RunReport, seconds: f64) {
+    pub(super) fn record(&self, c: &Compared, report: &RunReport, seconds: f64, scheduled: bool) {
         let side = |side: Side| PastSide::Known(memo(c.sides.get(side)));
         let restore = |side: Side| report.restore_dirs.get(side).as_deref().and_then(name_of);
         let run = PastRun {
@@ -41,6 +41,7 @@ impl AppCore {
             checked: report.checked,
             log: report.log_path.as_deref().and_then(name_of),
             restore: PerSide::new(restore(Side::Left), restore(Side::Right)),
+            scheduled,
         };
         if let Err(e) = lock(&self.history).add(run) {
             eprintln!("FastFileSync: can't save the history: {e}");

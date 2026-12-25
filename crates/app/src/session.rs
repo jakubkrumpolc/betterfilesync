@@ -1,7 +1,8 @@
 //! One finished compare and what the user chose on it.
 
+use crate::estimate::Pace;
+use crate::views::{CompareView, Sides, folder_row_view, review_view, side_view};
 use crate::views::{FolderRowView, ReviewView, RowsUnder, SelectionResult, TransferOptions};
-use crate::views::{folder_row_view, review_view};
 use filesync_engine::guards::check_guards;
 use filesync_engine::summary::{folder_rows, summarize};
 use filesync_engine::{Compared, PerSide, RelPath, RunReport, Selection};
@@ -22,6 +23,15 @@ pub struct Session {
     /// True while a sync of this compare runs: compare and every selection
     /// change are refused.
     pub syncing: bool,
+    /// The user has agreed to what the guard rails ask about, for just this
+    /// selection.
+    pub confirmed: bool,
+    /// The schedule this runs for; nobody is looking at it.
+    pub schedule: Option<String>,
+    /// What an estimate of the time goes by.
+    pub pace: Option<Pace>,
+    /// A speed test would give a pace, and Settings allows one.
+    pub measure: bool,
 }
 
 impl Session {
@@ -32,7 +42,29 @@ impl Session {
         let summary = summarize(cmp, &self.selection);
         let keep_old = self.compared.keep_old;
         let guards = check_guards(cmp, &summary, self.free, keep_old);
-        review_view(&summary, &guards, &self.free, keep_old)
+        let estimate = self
+            .pace
+            .as_ref()
+            .and_then(|pace| pace.estimate(&summary, self.check_copies));
+        review_view(&summary, &guards, &self.free, keep_old, estimate)
+    }
+
+    /// The compare screen as it is after the compare.
+    pub fn view(&self) -> CompareView {
+        let sides = &self.compared.sides;
+        CompareView {
+            mode: self.compared.mode,
+            options: self.options(),
+            sides: Sides {
+                left: side_view(&sides.left),
+                right: side_view(&sides.right),
+            },
+            review: self.review(),
+            rows: self.rows(&RelPath::root()),
+            settings_problem: None,
+            recent_problem: None,
+            measure: self.measure,
+        }
     }
 
     pub fn options(&self) -> TransferOptions {

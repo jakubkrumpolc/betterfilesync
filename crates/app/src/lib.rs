@@ -1,19 +1,28 @@
 pub mod commands;
 pub mod core;
 pub mod drives;
+pub mod estimate;
 pub mod folders;
 pub mod history;
+pub mod launch;
 pub mod live;
 pub mod look;
 pub mod progress;
+pub mod queue;
 pub mod recent;
+pub mod schedules;
 pub mod session;
 pub mod settings;
 pub mod takeover;
+pub mod tasks;
 pub mod update;
 pub mod views;
 
 use crate::core::AppCore;
+use crate::launch::{Args, Launch};
+#[cfg(windows)]
+use crate::tasks::SystemTasks;
+use crate::tasks::Tasks;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -36,17 +45,18 @@ pub fn data_dir(
         .or_else(|| local_app_data.map(|p| PathBuf::from(p).join("FastFileSync")))
 }
 
-fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
-    let dir = match data_dir(
-        std::env::var_os("FILESYNC_DATA_DIR"),
-        std::env::var_os("LOCALAPPDATA"),
-    ) {
+fn setup(app: &mut App, args: &Args) -> Result<(), Box<dyn std::error::Error>> {
+    // A data folder someone chose is theirs alone.
+    let chosen = args
+        .data_dir
+        .clone()
+        .or_else(|| std::env::var_os("FILESYNC_DATA_DIR"));
+    let dir = match data_dir(chosen.clone(), std::env::var_os("LOCALAPPDATA")) {
         Some(dir) => dir,
         None => app.path().app_local_data_dir()?,
     };
     let mut left_behind = None;
-    // A data folder someone chose is theirs alone.
-    if std::env::var_os("FILESYNC_DATA_DIR").is_none() {
+    if chosen.is_none() {
         let old = dir.with_file_name(takeover::OLD_NAME);
         if takeover::is_due(&old, &dir) && !takeover::old_app_is_closed() {
             std::process::exit(0);
@@ -67,7 +77,11 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     app.manage(update::Updates::new(&dir));
-    let core = Arc::new(AppCore::for_os(dir));
+    let mut core = AppCore::for_os(dir);
+    if let Some(tasks) = system_tasks(&app.config().identifier, chosen.map(PathBuf::from)) {
+        core = core.with_tasks(tasks);
+    }
+    let core = Arc::new(core);
     if let Some((old, e)) = left_behind {
         core::lock(&core.settings).left_behind(old, &e);
     }
@@ -75,7 +89,8 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     // Reading many logs takes a moment, so it doesn't wait for History.
     let first = Arc::clone(&core);
     std::thread::spawn(move || first.take_over_logs());
-    app.manage(core);
+    app.manage(Arc::clone(&core));
+    app.manage(Launch::new(args.scheduled.clone()));
 
     let window = app.get_webview_window("main");
     let mica = window.as_ref().is_some_and(|w| look::apply(w).mica);
@@ -97,9 +112,11 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             if let Some(window) = handle.get_webview_window("main")
                 && window.is_visible().is_ok_and(|shown| !shown)
             {
-                let _ = window.show();
+                launch::show(&window);
             }
         })?;
+    // Asks the system about each one, which takes a moment.
+    std::thread::spawn(move || core.refresh_tasks());
     Ok(())
 }
 
@@ -113,20 +130,67 @@ fn focus_main_window(app: &tauri::AppHandle) {
     }
 }
 
+/// The system's own, to start this app with. `None` where there is none yet.
+fn system_tasks(identifier: &str, data_dir: Option<PathBuf>) -> Option<Arc<dyn Tasks>> {
+    #[cfg(windows)]
+    {
+        Some(Arc::new(SystemTasks {
+            folder: tasks::folder_name(identifier).to_string(),
+            exe: std::env::current_exe().ok()?,
+            data_dir,
+        }))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (identifier, data_dir);
+        None
+    }
+}
+
+/// For the uninstaller: without the app, its tasks would only fail.
+fn remove_schedules(identifier: &str) {
+    #[cfg(windows)]
+    {
+        let tasks = SystemTasks {
+            folder: tasks::folder_name(identifier).to_string(),
+            exe: PathBuf::new(),
+            data_dir: None,
+        };
+        if let Err(e) = tasks.remove_all() {
+            eprintln!("FastFileSync: can't remove the schedules: {e}");
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = identifier;
+}
+
 pub fn run() {
+    let context = tauri::generate_context!();
+    let args = Args::parse(std::env::args_os().skip(1));
+    if args.remove_schedules {
+        remove_schedules(&context.config().identifier);
+        return;
+    }
     let builder = tauri::Builder::default();
     // Must be the first plugin: a second start ends here, before it does
     // anything else. Two copies would sync and save settings over each other.
     #[cfg(desktop)]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-        focus_main_window(app);
-    }));
+    let builder =
+        builder.plugin(tauri_plugin_single_instance::init(
+            |app, args, _cwd| match Args::parse(args.into_iter().skip(1).map(OsString::from))
+                .scheduled
+            {
+                Some(id) => launch::due(app, id),
+                None => focus_main_window(app),
+            },
+        ));
     builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .setup(setup)
+        .setup(move |app| setup(app, &args))
+        .on_window_event(launch::on_window_event)
         .invoke_handler(tauri::generate_handler![
             commands::app_version,
             commands::window_look,
@@ -166,10 +230,30 @@ pub fn run() {
             commands::settings_set_keep_screen_on,
             commands::settings_set_find_moves,
             commands::settings_set_check_updates,
+            commands::settings_set_measure_speed,
+            commands::drive_health,
+            commands::test_speed,
+            commands::stop_speed_test,
+            commands::measure_speed,
+            commands::queue_list,
+            commands::queue_add,
+            commands::queue_remove,
+            commands::queue_take,
+            commands::queue_put_back,
+            commands::schedule_list,
+            commands::schedule_add,
+            commands::schedule_set_when,
+            commands::schedule_set_on,
+            commands::schedule_remove,
+            commands::schedules_seen,
+            commands::schedule_start,
+            launch::show_window,
+            launch::take_due,
+            launch::close_if_unseen,
             update::update_check,
             update::update_install,
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running FastFileSync");
 }
 

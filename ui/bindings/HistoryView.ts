@@ -16,7 +16,11 @@ seconds: number | null, end: RunEndView, counts: DoneCountsView,
 /**
  * None for one from before 0.3.0.
  */
-bytesCopied: number | null, checked: number, hasLog: boolean, 
+bytesCopied: number | null, checked: number, 
+/**
+ * It ran by a schedule.
+ */
+scheduled: boolean, hasLog: boolean, 
 /**
  * Sides whose old files are still kept.
  */

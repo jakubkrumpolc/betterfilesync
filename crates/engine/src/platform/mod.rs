@@ -128,6 +128,54 @@ pub fn open_uncached(path: &Path) -> io::Result<std::fs::File> {
     std::fs::File::open(path)
 }
 
+/// Opens an existing file to write past the system's cache, in whole sectors
+/// from an aligned buffer.
+#[cfg(windows)]
+pub(crate) fn open_uncached_to_write(path: &Path) -> io::Result<std::fs::File> {
+    windows::open_uncached_to_write(path)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn open_uncached_to_write(path: &Path) -> io::Result<std::fs::File> {
+    std::fs::File::options().write(true).open(path)
+}
+
+/// Creates a file that goes away when it is closed, even in a crash.
+#[cfg(windows)]
+pub(crate) fn create_doomed(path: &Path) -> io::Result<std::fs::File> {
+    windows::create_doomed(path)
+}
+
+/// Elsewhere the caller has to delete it.
+#[cfg(not(windows))]
+pub(crate) fn create_doomed(path: &Path) -> io::Result<std::fs::File> {
+    std::fs::File::options()
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
+
+/// Writes all of `bytes` at `at`.
+pub(crate) fn write_at(f: &std::fs::File, bytes: &[u8], at: u64) -> io::Result<()> {
+    #[cfg(windows)]
+    let n = std::os::windows::fs::FileExt::seek_write(f, bytes, at)?;
+    #[cfg(not(windows))]
+    let n = std::os::unix::fs::FileExt::write_at(f, bytes, at)?;
+    match n == bytes.len() {
+        true => Ok(()),
+        false => Err(io::ErrorKind::WriteZero.into()),
+    }
+}
+
+/// Reads at `at` until `buf` is full or the file ends, at one go.
+pub(crate) fn read_at(f: &std::fs::File, buf: &mut [u8], at: u64) -> io::Result<u64> {
+    #[cfg(windows)]
+    let n = std::os::windows::fs::FileExt::seek_read(f, buf, at)?;
+    #[cfg(not(windows))]
+    let n = std::os::unix::fs::FileExt::read_at(f, buf, at)?;
+    Ok(n as u64)
+}
+
 /// Maps an I/O error to the problem kind shown to the user.
 #[cfg(windows)]
 pub fn classify(e: &std::io::Error) -> crate::fs::ProblemKind {
@@ -176,6 +224,16 @@ impl Location {
                 fold(share),
                 RelPath::new(rel).key().as_str()
             ),
+        }
+    }
+
+    /// What it is on: the volume, or the share. Equal for all folders there.
+    pub fn drive(&self) -> String {
+        match self {
+            Location::Volume { serial, .. } => format!("vol:{serial:08X}"),
+            Location::Network { server, share, .. } => {
+                format!("net:{}/{}", fold(server), fold(share))
+            }
         }
     }
 
@@ -298,6 +356,40 @@ pub trait Platform: Send + Sync {
     /// Makes the external drive with the folder `path` safe to unplug. Every
     /// volume on that drive goes. Can take a few seconds.
     fn eject(&self, path: &Path) -> Result<(), EjectError>;
+    /// How the drive at `root` (of a local volume) is doing. Only asks, and
+    /// never for administrator rights. `None` when it can't be asked.
+    fn health(&self, _root: &Path) -> Option<DriveHealth> {
+        None
+    }
+}
+
+/// From better to worse, but for `Unknown`, which says nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum HealthLevel {
+    #[default]
+    Unknown,
+    Healthy,
+    /// It works, but is near the end of the life it was made for.
+    Wearing,
+    /// It says itself that it can't be relied on.
+    Failing,
+}
+
+/// What a drive tells about itself; `None` for what it doesn't.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DriveHealth {
+    pub model: Option<String>,
+    pub level: HealthLevel,
+    pub celsius: Option<i32>,
+    /// How much of its rated life is used; can go over 100.
+    pub used_percent: Option<u32>,
+    pub spare_percent: Option<u32>,
+    pub bytes_written: Option<u64>,
+    pub hours_on: Option<u64>,
+    /// Data it couldn't read or write.
+    pub media_errors: Option<u64>,
 }
 
 /// Why a drive can't be unplugged safely yet.

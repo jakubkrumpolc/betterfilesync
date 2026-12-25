@@ -1110,6 +1110,7 @@ dependencies = [
 name = "filesync-app"
 version = "0.5.0"
 dependencies = [
+ "chrono",
  "filesync-engine",
  "serde",
  "serde_json",

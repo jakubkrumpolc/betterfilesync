@@ -65,6 +65,9 @@ pub struct PastRun {
     pub log: Option<String>,
     /// The name of its folder in each side's restore folder.
     pub restore: PerSide<Option<String>>,
+    /// It ran by a schedule. Not there in a file from before 0.5.0.
+    #[serde(default)]
+    pub scheduled: bool,
 }
 
 impl PastRun {
@@ -91,6 +94,7 @@ impl PastRun {
             counts: counts_view(&self.counts),
             bytes_copied: self.bytes_copied,
             checked: self.checked,
+            scheduled: self.scheduled,
             has_log: self.log.is_some(),
             restore_sides: self.restore_sides(now_ms),
         }
@@ -190,6 +194,11 @@ impl HistoryStore {
         self.runs.iter().map(|r| r.view(now_ms)).collect()
     }
 
+    /// Newest first.
+    pub fn runs(&self) -> &[PastRun] {
+        &self.runs
+    }
+
     pub fn find(&self, id: &str) -> Option<&PastRun> {
         self.runs.iter().find(|r| r.id == id)
     }
@@ -268,6 +277,7 @@ fn from_log(name: String, log: &LoggedRun, known: &[SideMemo]) -> Option<PastRun
         checked: 0,
         log: Some(name),
         restore: PerSide::new(None, None),
+        scheduled: false,
     })
 }
 
@@ -408,6 +418,7 @@ mod tests {
             checked: 3,
             log: Some("a.log".into()),
             restore: PerSide::new(None, Some("2026-12-25 10.00.00".into())),
+            scheduled: false,
         }
     }
 

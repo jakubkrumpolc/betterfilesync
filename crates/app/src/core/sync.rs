@@ -1,7 +1,7 @@
 //! `AppCore::sync`, the controls of a running sync, and the paths of the
 //! last run's report.
 
-use super::{AppCore, QUERY_LIMIT_MAX, checked_rel, lock};
+use super::{AppCore, QUERY_LIMIT_MAX, checked_rel, lock, schedule::PATIENCE};
 use crate::live::LiveRun;
 use crate::progress::ProgressSink;
 use crate::views::{
@@ -53,13 +53,33 @@ impl AppCore {
     /// selection methods and another `sync` return `Busy`. No lock is held
     /// while it waits or runs, nor while `progress` is called, so `progress`
     /// may use the core.
+    ///
+    /// What was confirmed when the compare went into the queue counts as well.
+    /// For a schedule, see [`AppCore::sync_unwatched`].
     pub fn sync(
         &self,
         confirmed: bool,
         progress: Box<dyn Fn(ProgressView) + Send + Sync>,
     ) -> Result<SyncOutcome, AppError> {
+        let schedule = lock(&self.session)
+            .as_ref()
+            .and_then(|s| s.schedule.clone());
+        match schedule {
+            Some(id) => self.sync_unwatched(&id, PATIENCE, progress, |progress| {
+                self.run_sync(confirmed, progress)
+            }),
+            None => self.run_sync(confirmed, progress),
+        }
+    }
+
+    fn run_sync(
+        &self,
+        confirmed: bool,
+        progress: Box<dyn Fn(ProgressView) + Send + Sync>,
+    ) -> Result<SyncOutcome, AppError> {
+        self.stop_speed_test();
         let running = Running::default();
-        let (compared, selection, check_copies) = {
+        let (compared, selection, check_copies, confirmed, scheduled) = {
             let mut slot = lock(&self.session);
             let session = slot.as_mut().ok_or(AppError::NoSession)?;
             if session.syncing || self.updating.load(Ordering::Relaxed) {
@@ -71,6 +91,8 @@ impl AppCore {
                 Arc::clone(&session.compared),
                 session.selection.clone(),
                 session.check_copies,
+                confirmed || session.confirmed,
+                session.schedule.is_some(),
             )
         };
         let _end = EndSync(self);
@@ -120,11 +142,12 @@ impl AppCore {
             Ok(report) => {
                 let seconds = live.seconds(Instant::now());
                 let view = report_view(&report, seconds, &compared.sides);
-                self.record(&compared, &report, seconds);
+                self.record(&compared, &report, seconds, scheduled);
                 // `compare` does not replace a syncing session, so this is
                 // still the one synced.
                 if let Some(session) = lock(&self.session).as_mut() {
                     session.last_report = Some(report);
+                    session.confirmed = false;
                 }
                 SyncOutcome::Done { report: view }
             }

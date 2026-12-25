@@ -152,6 +152,9 @@ pub struct Choices {
     /// Keep the screen on while a sync runs. The computer itself always stays
     /// awake.
     pub keep_screen_on: bool,
+    /// Test the speed of both drives when comparing, for the time a sync
+    /// takes.
+    pub measure_speed: bool,
 }
 
 impl Default for Choices {
@@ -162,6 +165,7 @@ impl Default for Choices {
             find_moves: true,
             check_updates: true,
             keep_screen_on: false,
+            measure_speed: false,
         }
     }
 }
@@ -239,6 +243,7 @@ impl SettingsStore {
             find_moves: self.choices.find_moves,
             check_updates: self.choices.check_updates,
             keep_screen_on: self.choices.keep_screen_on,
+            measure_speed: self.choices.measure_speed,
         }
     }
 
@@ -403,6 +408,7 @@ mod tests {
                 check_copies: true,
                 find_moves: false,
                 keep_screen_on: false,
+                measure_speed: false,
             }
         );
         assert_eq!(s.names(), ["keep"]);

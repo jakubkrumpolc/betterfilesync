@@ -14,7 +14,7 @@ use std::thread;
 
 /// How much is copied or compared at a time: a multiple of any drive's
 /// sector size.
-const CHUNK: usize = 1024 * 1024;
+pub(crate) const CHUNK: usize = 1024 * 1024;
 
 /// How many chunks a file is read ahead of its copy. Files with no more
 /// than that are read and written in turn.
@@ -106,19 +106,19 @@ pub const SAMPLE: u64 = 256 * 1024;
 const SECTOR: usize = 4096;
 
 /// A buffer an uncached read can use: it starts at a multiple of [`SECTOR`].
-struct SectorBuf {
+pub(crate) struct SectorBuf {
     bytes: Vec<u8>,
     start: usize,
 }
 
 impl SectorBuf {
-    fn new(len: usize) -> SectorBuf {
+    pub(crate) fn new(len: usize) -> SectorBuf {
         let bytes = vec![0u8; len + SECTOR];
         let start = bytes.as_ptr().align_offset(SECTOR);
         SectorBuf { bytes, start }
     }
 
-    fn as_mut(&mut self) -> &mut [u8] {
+    pub(crate) fn as_mut(&mut self) -> &mut [u8] {
         let end = self.start + self.bytes.len() - SECTOR;
         &mut self.bytes[self.start..end]
     }

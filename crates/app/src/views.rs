@@ -6,8 +6,9 @@ use filesync_engine::model::Meta;
 use filesync_engine::tree::{TreePage, TreeRow};
 use filesync_engine::{
     Action, BlockReason, Blocked, Category, ConflictKind, Count, DeviceInfo, DeviceKind,
-    DoneCounts, FolderRef, FolderRow, Guard, Kind, Location, Mode, Note, PerSide, ProblemKind,
-    RelPath, Resolution, RunEnd, RunReport, Selection, Side, Summary, Totals, Warning, Way,
+    DoneCounts, DriveHealth, FolderRef, FolderRow, Guard, HealthLevel, Kind, Location, Mode, Note,
+    PerSide, ProblemKind, RelPath, Resolution, RunEnd, RunReport, Selection, Side, Summary, Totals,
+    Warning, Way,
 };
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -242,6 +243,18 @@ pub struct ReviewView {
     pub deleted_on_right: u64,
     pub skipped: Vec<SkippedView>,
     pub guards: Vec<GuardView>,
+    // None when there is nothing to go by.
+    pub estimate: Option<EstimateView>,
+}
+
+/// How long a sync will take.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct EstimateView {
+    pub seconds: f64,
+    /// From a speed test just now, not from the last transfer.
+    pub tested: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -277,6 +290,251 @@ pub struct CompareView {
     pub settings_problem: Option<SettingsProblem>,
     // Why this pair couldn't be put in Recent.
     pub recent_problem: Option<String>,
+    // The time can be estimated with a speed test, which Settings allows.
+    pub measure: bool,
+}
+
+/// A reviewed compare that waits for its turn.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct QueueView {
+    pub id: String,
+    pub left: SideView,
+    pub right: SideView,
+    pub mode: Mode,
+    pub options: TransferOptions,
+    /// What it copies, whichever way.
+    pub copy: CountView,
+    pub remove_files: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum QueueOutcome {
+    Added {
+        queue: Vec<QueueView>,
+    },
+    Blocked {
+        guards: Vec<GuardView>,
+    },
+    NeedsConfirmation {
+        guards: Vec<GuardView>,
+    },
+    /// `side`'s folder is changed by one in the queue, or the other way round.
+    Clash {
+        side: Side,
+    },
+    /// With what the queue copies there already, `side` has too little room.
+    NoRoom {
+        side: Side,
+        need: u64,
+        free: u64,
+    },
+}
+
+/// What a drive says about itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct HealthView {
+    pub level: HealthLevel,
+    pub model: Option<String>,
+    pub celsius: Option<i32>,
+    pub used_percent: Option<u32>,
+    pub spare_percent: Option<u32>,
+    pub bytes_written: Option<u64>,
+    pub hours_on: Option<u64>,
+    pub media_errors: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum SpeedTestOutcome {
+    /// Bytes, and small files, per second.
+    Done {
+        write: f64,
+        read: f64,
+        small_files: f64,
+    },
+    Stopped,
+    /// Too little is free to test with.
+    NoRoom,
+    NotWritable,
+    Gone,
+    Failed {
+        detail: String,
+    },
+}
+
+/// When a scheduled transfer runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct When {
+    /// Days of the week; 0 is Monday.
+    pub days: Vec<u8>,
+    pub hour: u8,
+    pub minute: u8,
+}
+
+/// Why a scheduled transfer didn't start.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum NotRun {
+    FolderGone {
+        side: Side,
+    },
+    OtherDrive {
+        side: Side,
+    },
+    /// More would be removed than without asking.
+    ManyRemovals {
+        side: Side,
+        count: u64,
+        of: u64,
+    },
+    EmptySource,
+    NoRoom {
+        side: Side,
+        need: u64,
+        free: u64,
+    },
+    /// The names to leave out can't be read.
+    SettingsUnreadable,
+    Failed {
+        detail: String,
+    },
+}
+
+/// How a scheduled transfer ended.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum ScheduledEnd {
+    Done {
+        copied: u64,
+        moved: u64,
+        removed: u64,
+        problems: u64,
+        conflicts: u64,
+        /// What couldn't be compared, so was left alone.
+        unread: u64,
+    },
+    NothingToDo {
+        conflicts: u64,
+        unread: u64,
+    },
+    Stopped,
+    /// The connection was lost for too long.
+    LostConnection {
+        side: Side,
+    },
+    DiskFull {
+        side: Side,
+    },
+    NotRun {
+        why: NotRun,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ScheduledRun {
+    pub at_ms: i64,
+    pub end: ScheduledEnd,
+    /// The user has read about it.
+    pub seen: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ScheduleView {
+    pub id: String,
+    pub left: RecentSideView,
+    pub right: RecentSideView,
+    pub mode: Mode,
+    pub check_copies: bool,
+    /// How many files and folders it leaves out.
+    pub left_out: u64,
+    pub when: When,
+    pub on: bool,
+    /// None while it is off.
+    pub next_ms: Option<i64>,
+    pub last: Option<ScheduledRun>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum ScheduleError {
+    NoDays,
+    Overlap,
+    Unreachable {
+        side: Side,
+    },
+    /// Windows didn't take it.
+    System {
+        detail: String,
+    },
+    CouldNotSave {
+        detail: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum ScheduleResult {
+    Saved { list: Vec<ScheduleView> },
+    Rejected { error: ScheduleError },
+}
+
+/// A scheduled transfer whose time has come, after its compare.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum ScheduleStart {
+    Ready {
+        view: Box<CompareView>,
+    },
+    /// There is nothing to sync, or it must not run.
+    Ended {
+        end: ScheduledEnd,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -747,6 +1005,8 @@ pub struct HistoryView {
     /// None for one from before 0.3.0.
     pub bytes_copied: Option<u64>,
     pub checked: u64,
+    /// It ran by a schedule.
+    pub scheduled: bool,
     pub has_log: bool,
     /// Sides whose old files are still kept.
     pub restore_sides: Vec<Side>,
@@ -817,6 +1077,8 @@ pub struct SettingsView {
     pub check_updates: bool,
     // Keep the screen on while a sync runs.
     pub keep_screen_on: bool,
+    // Test the speed of both drives when comparing, for the time it takes.
+    pub measure_speed: bool,
 }
 
 // A version newer than this one, and what's new in it.
@@ -1073,6 +1335,7 @@ pub fn review_view(
     guards: &[Guard],
     free: &PerSide<u64>,
     keep_old: bool,
+    estimate: Option<EstimateView>,
 ) -> ReviewView {
     ReviewView {
         totals: totals_view(&sum.totals),
@@ -1097,6 +1360,20 @@ pub fn review_view(
         deleted_on_right: sum.deleted_on_right,
         skipped: sum.skipped.iter().map(skipped_view).collect(),
         guards: guards.iter().map(guard_view).collect(),
+        estimate,
+    }
+}
+
+pub fn health_view(h: &DriveHealth) -> HealthView {
+    HealthView {
+        level: h.level,
+        model: h.model.clone(),
+        celsius: h.celsius,
+        used_percent: h.used_percent,
+        spare_percent: h.spare_percent,
+        bytes_written: h.bytes_written,
+        hours_on: h.hours_on,
+        media_errors: h.media_errors,
     }
 }
 
@@ -1388,7 +1665,13 @@ mod tests {
 
     #[test]
     fn unknown_free_space_is_none() {
-        let v = review_view(&empty_summary(), &[], &PerSide::new(u64::MAX, 7), true);
+        let v = review_view(
+            &empty_summary(),
+            &[],
+            &PerSide::new(u64::MAX, 7),
+            true,
+            None,
+        );
         assert_eq!(
             v.free_bytes,
             Sides {

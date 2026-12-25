@@ -15,6 +15,7 @@ use crate::platform::{self, FolderRef, Platform, Reachability, WAKE_TIMEOUT};
 use crate::restore::{self, RestoreBin, run_folder_name};
 use crate::scan::{ScanError, Tree, scan};
 use crate::selection::Selection;
+use crate::speed::{self, Measured};
 use crate::state::{PairKey, PairState, StateStore, next_state};
 use crate::summary::{Summary, summarize};
 use chrono::Local;
@@ -233,6 +234,30 @@ impl Engine {
         PerSide::new(room(Side::Left), room(Side::Right))
     }
 
+    /// Measures both drives with a short test, for [`Measured::seconds`]. It
+    /// writes files of its own into the folders that get new files, but only
+    /// while they are still the ones compared, and deletes them again.
+    pub fn measure(
+        &self,
+        c: &Compared,
+        sel: &Selection,
+        stop: &AtomicBool,
+    ) -> io::Result<Measured> {
+        let sum = summarize(&c.comparison, sel);
+        for side in [Side::Left, Side::Right] {
+            let folder = c.sides.get(side);
+            if self.platform.resolve(&folder.path)?.location.id() != folder.location.id() {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+        }
+        let free = |side: Side| {
+            let space = self.platform.space(&c.sides.get(side).path);
+            space.map_or(0, |s| s.free)
+        };
+        let free = PerSide::new(free(Side::Left), free(Side::Right));
+        speed::measure(c, sel, &sum, free, speed::SHORT, stop)
+    }
+
     /// Runs the sync. First each folder must still resolve to the location
     /// the compare identified, the left one first, before anything is
     /// written: one that can't be found fails the sync with
@@ -436,7 +461,7 @@ impl Fs for SameFolders<'_> {
 }
 
 /// The sides a mode writes into.
-fn written_sides(mode: Mode) -> &'static [Side] {
+pub fn written_sides(mode: Mode) -> &'static [Side] {
     match mode {
         Mode::Mirror | Mode::Update => &[Side::Right],
         Mode::TwoWay => &[Side::Left, Side::Right],

@@ -2,6 +2,8 @@
 
 use std::os::windows::fs::MetadataExt;
 
+mod health;
+
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
 
 /// The right to delete or rename a file.
@@ -21,9 +23,9 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::OnceLock;
 use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_FLAG_NO_BUFFERING,
-    FILE_FLAGS_AND_ATTRIBUTES, GetFileAttributesW, INVALID_FILE_ATTRIBUTES, MOVE_FILE_FLAGS,
-    MoveFileExW, SetFileAttributesW,
+    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_FLAG_DELETE_ON_CLOSE,
+    FILE_FLAG_NO_BUFFERING, FILE_FLAGS_AND_ATTRIBUTES, GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
+    MOVE_FILE_FLAGS, MoveFileExW, SetFileAttributesW,
 };
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
@@ -96,6 +98,21 @@ pub fn open_uncached(path: &Path) -> io::Result<std::fs::File> {
     std::fs::File::options()
         .read(true)
         .custom_flags(FILE_FLAG_NO_BUFFERING.0)
+        .open(path)
+}
+
+pub fn open_uncached_to_write(path: &Path) -> io::Result<std::fs::File> {
+    OpenOptions::new()
+        .write(true)
+        .custom_flags(FILE_FLAG_NO_BUFFERING.0)
+        .open(path)
+}
+
+pub fn create_doomed(path: &Path) -> io::Result<std::fs::File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0)
         .open(path)
 }
 
@@ -220,7 +237,8 @@ pub fn classify(e: &io::Error) -> ProblemKind {
 // ---- Device identity, space, devices, keep-awake ----
 
 use super::{
-    AwakeGuard, Device, DeviceInfo, DeviceKind, EjectError, FolderRef, Location, Platform, Space,
+    AwakeGuard, Device, DeviceInfo, DeviceKind, DriveHealth, EjectError, FolderRef, Location,
+    Platform, Space,
 };
 use crate::paths::long_path;
 use std::path::PathBuf;
@@ -740,6 +758,10 @@ impl Platform for WindowsPlatform {
         Ok(AwakeGuard {
             _request: Box::new(request),
         })
+    }
+
+    fn health(&self, root: &Path) -> Option<DriveHealth> {
+        health::of_volume(drive_letter(root)?)
     }
 
     fn eject(&self, path: &Path) -> Result<(), EjectError> {

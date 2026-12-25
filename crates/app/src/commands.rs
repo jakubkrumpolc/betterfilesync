@@ -14,11 +14,12 @@ use crate::look;
 use crate::progress::{self, PROGRESS_EVERY, TaskbarStatus, Throttle};
 use crate::settings::SettingsStore;
 use crate::views::{
-    AppError, CompareOutcome, DeviceTile, EjectOutcome, FolderRowView, FolderStatus, HistoryView,
-    ItemPage, ItemQueryView, LiveFolderPage, LogPage, LogQuery, ProgressView, RecentResult,
-    RecentView, ScanProgressView, SelectionResult, SettingsError, SettingsProblem, SettingsResult,
-    SettingsView, Sides, SpeedView, SyncOutcome, ThemeChoice, TransferOptions, UnreachableReason,
-    WindowLook, display_path,
+    AppError, CompareOutcome, CompareView, DeviceTile, EjectOutcome, FolderRowView, FolderStatus,
+    HealthView, HistoryView, ItemPage, ItemQueryView, LiveFolderPage, LogPage, LogQuery,
+    ProgressView, QueueOutcome, QueueView, RecentResult, RecentView, ReviewView, ScanProgressView,
+    ScheduleError, ScheduleResult, ScheduleStart, ScheduleView, SelectionResult, SettingsError,
+    SettingsProblem, SettingsResult, SettingsView, Sides, SpeedTestOutcome, SpeedView, SyncOutcome,
+    ThemeChoice, TransferOptions, UnreachableReason, When, WindowLook, display_path,
 };
 use filesync_engine::excludes::DEFAULT_EXCLUDES;
 use filesync_engine::platform::WAKE_TIMEOUT;
@@ -110,6 +111,19 @@ pub async fn inspect_folder(app: AppHandle, path: String) -> FolderStatus {
     })
 }
 
+fn compare_progress(app: &AppHandle) -> impl Fn(ScanProgress) + Sync {
+    let throttle = PerSide::new(Throttle::new(PROGRESS_EVERY), Throttle::new(PROGRESS_EVERY));
+    move |p| {
+        if throttle.get(p.side).ready(Instant::now()) {
+            let view = ScanProgressView {
+                side: p.side,
+                entries: p.entries,
+            };
+            let _ = app.emit(COMPARE_PROGRESS, view);
+        }
+    }
+}
+
 /// Sends `compare-progress` while it scans.
 #[tauri::command]
 pub async fn start_compare(
@@ -122,16 +136,7 @@ pub async fn start_compare(
     options: TransferOptions,
 ) -> Result<CompareOutcome, AppError> {
     blocking(Arc::clone(&core), move |core| {
-        let throttle = PerSide::new(Throttle::new(PROGRESS_EVERY), Throttle::new(PROGRESS_EVERY));
-        let progress = |p: ScanProgress| {
-            if throttle.get(p.side).ready(Instant::now()) {
-                let view = ScanProgressView {
-                    side: p.side,
-                    entries: p.entries,
-                };
-                let _ = app.emit(COMPARE_PROGRESS, view);
-            }
-        };
+        let progress = compare_progress(&app);
         core.compare_shown(&left, &right, Some(&places), mode, options, &progress)
     })
     .await
@@ -466,8 +471,142 @@ pub async fn settings_get(app: AppHandle) -> SettingsView {
             find_moves: true,
             check_updates: true,
             keep_screen_on: false,
+            measure_speed: false,
         }
     })
+}
+
+#[tauri::command]
+pub async fn drive_health(core: Core<'_>, root: String) -> Result<Option<HealthView>, AppError> {
+    blocking(Arc::clone(&core), move |core| core.drive_health(&root))
+        .await
+        .map_err(io)
+}
+
+/// Takes some seconds. See [`stop_speed_test`].
+#[tauri::command]
+pub async fn test_speed(core: Core<'_>, root: String) -> Result<SpeedTestOutcome, AppError> {
+    blocking(Arc::clone(&core), move |core| core.test_speed(&root))
+        .await
+        .map_err(io)?
+}
+
+#[tauri::command]
+pub fn stop_speed_test(core: Core<'_>) {
+    core.stop_speed_test();
+}
+
+/// The review with an estimate from a speed test. `None` when there is none.
+#[tauri::command]
+pub async fn measure_speed(core: Core<'_>) -> Result<Option<ReviewView>, AppError> {
+    blocking(Arc::clone(&core), AppCore::measure_speed)
+        .await
+        .map_err(io)?
+}
+
+#[tauri::command]
+pub async fn queue_list(core: Core<'_>) -> Result<Vec<QueueView>, AppError> {
+    blocking(Arc::clone(&core), AppCore::queue)
+        .await
+        .map_err(io)
+}
+
+#[tauri::command]
+pub async fn queue_add(core: Core<'_>, confirmed: bool) -> Result<QueueOutcome, AppError> {
+    blocking(Arc::clone(&core), move |core| core.queue_add(confirmed))
+        .await
+        .map_err(io)?
+}
+
+#[tauri::command]
+pub async fn queue_remove(core: Core<'_>, id: String) -> Result<Vec<QueueView>, AppError> {
+    blocking(Arc::clone(&core), move |core| core.queue_remove(&id))
+        .await
+        .map_err(io)
+}
+
+#[tauri::command]
+pub async fn queue_take(core: Core<'_>, id: String, run: bool) -> Result<CompareView, AppError> {
+    blocking(Arc::clone(&core), move |core| core.queue_take(&id, run))
+        .await
+        .map_err(io)?
+}
+
+#[tauri::command]
+pub async fn queue_put_back(core: Core<'_>) -> Result<Vec<QueueView>, AppError> {
+    blocking(Arc::clone(&core), AppCore::queue_put_back)
+        .await
+        .map_err(io)?
+}
+
+#[tauri::command]
+pub async fn schedule_list(core: Core<'_>) -> Result<Vec<ScheduleView>, AppError> {
+    blocking(Arc::clone(&core), AppCore::schedules)
+        .await
+        .map_err(io)
+}
+
+async fn edit_schedules(
+    core: Arc<AppCore>,
+    edit: impl FnOnce(&AppCore) -> ScheduleResult + Send + 'static,
+) -> ScheduleResult {
+    blocking(core, edit).await.unwrap_or_else(|detail| {
+        log_failure("schedules", &detail);
+        ScheduleResult::Rejected {
+            error: ScheduleError::CouldNotSave { detail },
+        }
+    })
+}
+
+#[tauri::command]
+pub async fn schedule_add(
+    app: AppHandle,
+    left: String,
+    right: String,
+    mode: Mode,
+    check_copies: bool,
+    when: When,
+) -> ScheduleResult {
+    edit_schedules(core_of(&app), move |core| {
+        core.schedule_add(&left, &right, mode, check_copies, when)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn schedule_set_when(app: AppHandle, id: String, when: When) -> ScheduleResult {
+    edit_schedules(core_of(&app), move |core| core.schedule_set_when(&id, when)).await
+}
+
+#[tauri::command]
+pub async fn schedule_set_on(app: AppHandle, id: String, on: bool) -> ScheduleResult {
+    edit_schedules(core_of(&app), move |core| core.schedule_set_on(&id, on)).await
+}
+
+#[tauri::command]
+pub async fn schedule_remove(app: AppHandle, id: String) -> ScheduleResult {
+    edit_schedules(core_of(&app), move |core| core.schedule_remove(&id)).await
+}
+
+#[tauri::command]
+pub async fn schedules_seen(core: Core<'_>) -> Result<(), AppError> {
+    blocking(Arc::clone(&core), AppCore::schedules_seen)
+        .await
+        .map_err(io)
+}
+
+/// The compare of a scheduled transfer. Sends `compare-progress`.
+#[tauri::command]
+pub async fn schedule_start(
+    app: AppHandle,
+    core: Core<'_>,
+    id: String,
+) -> Result<ScheduleStart, AppError> {
+    blocking(Arc::clone(&core), move |core| {
+        core.schedule_start(&id, &compare_progress(&app))
+    })
+    .await
+    .map_err(io)?
 }
 
 #[tauri::command]
@@ -522,6 +661,14 @@ pub async fn settings_set_check_updates(app: AppHandle, on: bool) -> SettingsRes
 pub async fn settings_set_keep_screen_on(app: AppHandle, on: bool) -> SettingsResult {
     edit_settings(app, "settings_set_keep_screen_on", move |s| {
         s.choose(|c| c.keep_screen_on = on)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn settings_set_measure_speed(app: AppHandle, on: bool) -> SettingsResult {
+    edit_settings(app, "settings_set_measure_speed", move |s| {
+        s.choose(|c| c.measure_speed = on)
     })
     .await
 }
