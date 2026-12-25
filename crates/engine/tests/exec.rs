@@ -1127,6 +1127,38 @@ fn a_file_costs_few_calls() {
     assert_eq!(methods, all);
 }
 
+/// Windows takes many times longer for renames on one drive that overlap.
+#[test]
+fn files_moved_or_set_aside_on_one_drive_take_turns() {
+    let (l, r) = dirs();
+    for i in 0..30 {
+        write_file(r.path(), &format!("gone/{i}"), b"gone", T0);
+        write_file(r.path(), &format!("changed/{i}"), b"v1", T0);
+        write_file(l.path(), &format!("changed/{i}"), b"v2", T0 + 60);
+        let bytes = format!("moved {i}");
+        write_file(r.path(), &format!("a/{i}"), bytes.as_bytes(), T0);
+        write_file(l.path(), &format!("b/{i}"), bytes.as_bytes(), T0);
+    }
+    let (now, overlaps) = (Arc::new(AtomicUsize::new(0)), Arc::default());
+    let seen: Arc<AtomicUsize> = Arc::clone(&overlaps);
+    let fs = HookFs::default().before_rename(move |from, _| {
+        // A copy getting its name.
+        if is_tmp(from) {
+            return Ok(());
+        }
+        if now.fetch_add(1, Ordering::SeqCst) > 0 {
+            seen.fetch_add(1, Ordering::SeqCst);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+        now.fetch_sub(1, Ordering::SeqCst);
+        Ok(())
+    });
+    let rep = run(&l, &r, &moving_plan(&l, &r), &fs);
+    let c = rep.counts;
+    assert_eq!((c.moved, c.removed, c.replaced), (30, 30, 30));
+    assert_eq!(overlaps.load(Ordering::SeqCst), 0);
+}
+
 #[test]
 fn many_removed_and_moved_files_and_folders_all_get_there() {
     let (l, r) = dirs();

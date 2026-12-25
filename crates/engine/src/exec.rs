@@ -9,7 +9,7 @@ use crate::fs::{Extent, Fs, ProblemKind, tmp_name};
 use crate::model::{Kind, Meta, PerSide, Side, TIME_TOLERANCE_NS};
 use crate::paths::{Key, RelPath};
 use crate::plan::{Op, OpKind, Plan};
-use crate::platform::classify;
+use crate::platform::{self, classify};
 use crate::restore::RestoreBin;
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
@@ -446,6 +446,7 @@ pub fn execute(
         check_copies: opts.check_copies,
         copied_instead: Mutex::default(),
         old_stays: Mutex::default(),
+        turns: PerSide::new(turns_on(&roots.left), turns_on(&roots.right)),
     };
     sink.emit(Event::Started {
         ops: plan.ops.len(),
@@ -545,6 +546,24 @@ struct Ctx<'a> {
     copied_instead: Mutex<BTreeSet<usize>>,
     /// See [`RunReport::old_stays`].
     old_stays: Mutex<BTreeSet<usize>>,
+    turns: PerSide<Option<Mutex<()>>>,
+}
+
+/// See [`Ctx::turn`].
+fn turns_on(root: &Path) -> Option<Mutex<()>> {
+    (!platform::is_network(root)).then(Mutex::default)
+}
+
+impl Ctx<'_> {
+    /// Held while a file is moved on `side`, or set aside in the restore
+    /// folder. Windows takes about ten times longer for renames between
+    /// folders of one drive that overlap than for the same ones in turn. On a
+    /// NAS most of the time is waiting for its answer, so there they go out
+    /// together. A copy getting its name takes no turn: it was slower so.
+    fn turn(&self, side: Side) -> Option<MutexGuard<'_, ()>> {
+        let turn = self.turns.get(side).as_ref()?;
+        Some(turn.lock().unwrap_or_else(|e| e.into_inner()))
+    }
 }
 
 /// Where workers wait while the run is paused or the connection is lost.
@@ -1172,7 +1191,10 @@ fn move_file(
         _ => false,
     };
     if alike {
-        match in_folder(fs, &dest, &mut || fs.rename(&old, &dest)) {
+        let turn = ctx.turn(*on);
+        let moved = in_folder(fs, &dest, &mut || fs.rename(&old, &dest));
+        drop(turn);
+        match moved {
             Ok(()) => return set_attributes(fs, &dest, expect),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => {
@@ -1241,9 +1263,15 @@ fn remove(ctx: &Ctx, side: Side, path: &RelPath) -> Result<(), Skip> {
     let (fs, bin) = (ctx.fs, ctx.bins.get(side));
     match stat_expected(ctx, side, &path.to_os(ctx.roots.get(side)))? {
         None => Ok(()),
-        Some((Kind::File, _)) => Ok(bin.stash_file(fs, path)?),
+        Some((Kind::File, _)) => Ok(set_aside(ctx, side, path)?),
         Some((Kind::Dir, _)) => Ok(bin.stash_empty_dir(fs, path)?),
     }
+}
+
+/// Moves the file at `path` into the restore folder.
+fn set_aside(ctx: &Ctx, side: Side, path: &RelPath) -> io::Result<()> {
+    let _turn = ctx.turn(side);
+    ctx.bins.get(side).stash_file(ctx.fs, path)
 }
 
 /// Spec 6.4, in this order:
@@ -1430,7 +1458,7 @@ fn put_in_place(
     replace: Option<&RelPath>,
     moved_aside: &mut bool,
 ) -> Result<(), Skip> {
-    let (fs, root, bin) = (ctx.fs, ctx.roots.get(side), ctx.bins.get(side));
+    let (fs, root) = (ctx.fs, ctx.roots.get(side));
     let old = replace.unwrap_or(path);
     let dest = path.to_os(root);
     if replace.is_none() {
@@ -1448,13 +1476,13 @@ fn put_in_place(
             ));
         }
         Some((Kind::File, _)) => {
-            bin.stash_file(fs, old)?;
+            set_aside(ctx, side, old)?;
             *moved_aside = true;
         }
     }
     match fs.rename(tmp, &dest) {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            bin.stash_file(fs, path)?;
+            set_aside(ctx, side, path)?;
             *moved_aside = true;
             fs.rename(tmp, &dest)?;
         }

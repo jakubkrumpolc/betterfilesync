@@ -152,6 +152,14 @@ fn stopped() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "check stopped")
 }
 
+/// How much to read at a time from a file of `len` bytes. One byte more than
+/// a small file has finds its end at the first read.
+fn chunk_for(len: u64) -> usize {
+    (len.min(CHUNK as u64) as usize + 1)
+        .next_multiple_of(SECTOR)
+        .min(CHUNK)
+}
+
 /// Passes all of `f` to `each`, a chunk at a time. A file longer than `len`
 /// says is read to its end too. Large files are read on a thread of their
 /// own, a few chunks ahead: `each` often waits for another drive, and that
@@ -164,8 +172,7 @@ fn read_ahead(
     each: &mut dyn FnMut(&[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
     if len <= (AHEAD * CHUNK) as u64 {
-        // One byte more finds the end of a file at the first read.
-        let size = (len as usize + 1).next_multiple_of(SECTOR).min(CHUNK);
+        let size = chunk_for(len);
         let mut buf = SectorBuf::new(size);
         loop {
             let n = read_full(f, reads, buf.as_mut())?;
@@ -350,7 +357,7 @@ impl Fs for RealFs {
             return same_samples(&mut a, &mut b, len);
         }
         // `a` is read ahead, so both drives read at the same time.
-        let mut y = SectorBuf::new(CHUNK);
+        let mut y = SectorBuf::new(chunk_for(len));
         let (mut done, mut same) = (0, true);
         let compared = read_ahead(&mut a, Reads::Cached, len, None, &mut |x| {
             if !go_on(done) {
