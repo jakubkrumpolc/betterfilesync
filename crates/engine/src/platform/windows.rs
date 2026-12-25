@@ -92,9 +92,19 @@ pub fn classify(e: &io::Error) -> ProblemKind {
 
 // ---- Device identity, space, devices, keep-awake ----
 
-use super::{AwakeGuard, Device, DeviceInfo, DeviceKind, FolderRef, Location, Platform, Space};
+use super::{
+    AwakeGuard, Device, DeviceInfo, DeviceKind, EjectError, FolderRef, Location, Platform, Space,
+};
 use crate::paths::long_path;
 use std::path::PathBuf;
+use windows::Win32::Devices::DeviceAndDriverInstallation::{
+    CM_DEVCAP_REMOVABLE, CM_DRP_CAPABILITIES, CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+    CM_Get_DevNode_Registry_PropertyW, CM_Get_Device_Interface_List_SizeW,
+    CM_Get_Device_Interface_ListW, CM_Get_Device_Interface_PropertyW, CM_Get_Parent,
+    CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CM_Request_Device_EjectW, CONFIGRET,
+    CR_REMOVE_VETOED, CR_SUCCESS, PNP_VETO_TYPE,
+};
+use windows::Win32::Devices::Properties::{DEVPKEY_Device_InstanceId, DEVPROPTYPE};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::NetworkManagement::WNet::WNetGetConnectionW;
 use windows::Win32::Storage::FileSystem::{
@@ -104,7 +114,8 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::{
-    IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_DEVICE_DESCRIPTOR,
+    GUID_DEVINTERFACE_DISK, IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_QUERY_PROPERTY,
+    PropertyStandardQuery, STORAGE_DEVICE_DESCRIPTOR, STORAGE_DEVICE_NUMBER,
     STORAGE_PROPERTY_QUERY, StorageDeviceProperty,
 };
 use windows::Win32::System::Power::{
@@ -203,10 +214,11 @@ fn drive_type(root: &Path) -> u32 {
     unsafe { GetDriveTypeW(PCWSTR(w.as_ptr())) }
 }
 
-/// True when the drive sits on the USB bus. Opens `\\.\X:` with no access rights.
-fn is_usb(letter: char) -> bool {
-    let name = wide_str(&format!(r"\\.\{letter}:"));
-    let handle = unsafe {
+/// Opens a drive or volume by its device name with no access rights: enough
+/// to ask what it is, and no program is in its way.
+fn open_device(name: &str) -> Option<OwnedHandle> {
+    let name = wide_str(name);
+    unsafe {
         CreateFileW(
             PCWSTR(name.as_ptr()),
             0,
@@ -216,9 +228,128 @@ fn is_usb(letter: char) -> bool {
             FILE_FLAG_BACKUP_SEMANTICS,
             None,
         )
+    }
+    .ok()
+    .map(OwnedHandle)
+}
+
+/// Which physical disk a volume or disk device is, by its kind and number.
+fn disk_number(device: &OwnedHandle) -> Option<(u32, u32)> {
+    let mut out = STORAGE_DEVICE_NUMBER::default();
+    let mut returned = 0u32;
+    unsafe {
+        DeviceIoControl(
+            device.0,
+            IOCTL_STORAGE_GET_DEVICE_NUMBER,
+            None,
+            0,
+            Some(&mut out as *mut _ as *mut _),
+            std::mem::size_of::<STORAGE_DEVICE_NUMBER>() as u32,
+            Some(&mut returned),
+            None,
+        )
+    }
+    .ok()?;
+    Some((out.DeviceType, out.DeviceNumber))
+}
+
+fn cm(ret: CONFIGRET) -> Option<()> {
+    (ret == CR_SUCCESS).then_some(())
+}
+
+/// The device names of every disk that is connected.
+fn disk_devices() -> Option<Vec<String>> {
+    let mut len = 0u32;
+    cm(unsafe {
+        CM_Get_Device_Interface_List_SizeW(
+            &mut len,
+            &GUID_DEVINTERFACE_DISK,
+            PCWSTR::null(),
+            CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+        )
+    })?;
+    // Room for a disk that is plugged in meanwhile.
+    let mut buf = vec![0u16; len as usize + 1024];
+    cm(unsafe {
+        CM_Get_Device_Interface_ListW(
+            &GUID_DEVINTERFACE_DISK,
+            PCWSTR::null(),
+            &mut buf,
+            CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+        )
+    })?;
+    Some(
+        buf.split(|&c| c == 0)
+            .filter(|s| !s.is_empty())
+            .map(String::from_utf16_lossy)
+            .collect(),
+    )
+}
+
+/// The node in the device tree of the disk that the volume `letter` is on.
+fn disk_node(letter: char) -> Option<u32> {
+    let wanted = disk_number(&open_device(&format!(r"\\.\{letter}:"))?)?;
+    let device = disk_devices()?
+        .into_iter()
+        .find(|name| open_device(name).and_then(|device| disk_number(&device)) == Some(wanted))?;
+    let name = wide_str(&device);
+    let mut id = [0u16; 512];
+    let mut bytes = std::mem::size_of_val(&id) as u32;
+    let mut kind = DEVPROPTYPE::default();
+    cm(unsafe {
+        CM_Get_Device_Interface_PropertyW(
+            PCWSTR(name.as_ptr()),
+            &DEVPKEY_Device_InstanceId,
+            &mut kind,
+            Some(id.as_mut_ptr() as *mut u8),
+            &mut bytes,
+            0,
+        )
+    })?;
+    let mut node = 0u32;
+    cm(unsafe { CM_Locate_DevNodeW(&mut node, PCWSTR(id.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) })?;
+    Some(node)
+}
+
+/// What is unplugged with the disk `node`: the device it belongs to, if that
+/// is one that can be.
+fn removable_parent(node: u32) -> Option<u32> {
+    let mut parent = 0u32;
+    cm(unsafe { CM_Get_Parent(&mut parent, node, 0) })?;
+    let mut capabilities = 0u32;
+    let mut len = std::mem::size_of::<u32>() as u32;
+    cm(unsafe {
+        CM_Get_DevNode_Registry_PropertyW(
+            parent,
+            CM_DRP_CAPABILITIES,
+            None,
+            Some(&mut capabilities as *mut _ as *mut _),
+            &mut len,
+            0,
+        )
+    })?;
+    (capabilities & CM_DEVCAP_REMOVABLE.0 as u32 != 0).then_some(parent)
+}
+
+/// The drive letter to eject for a folder at `path`. Never one of a drive
+/// that is part of this computer, whatever the caller thinks it is.
+fn ejectable(path: &Path) -> Result<char, EjectError> {
+    let root = volume_root(path).map_err(|e| EjectError::Other(e.to_string()))?;
+    drive_letter(&root)
+        .filter(|&letter| !is_system_root(&root) && is_usb(letter))
+        .ok_or(EjectError::NotRemovable)
+}
+
+/// How often Windows is asked: a virus scanner may still look at what was
+/// just copied.
+const EJECT_TRIES: u32 = 4;
+const EJECT_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// True when the drive sits on the USB bus.
+fn is_usb(letter: char) -> bool {
+    let Some(handle) = open_device(&format!(r"\\.\{letter}:")) else {
+        return false;
     };
-    let Ok(handle) = handle else { return false };
-    let handle = OwnedHandle(handle);
     let query = STORAGE_PROPERTY_QUERY {
         PropertyId: StorageDeviceProperty,
         QueryType: PropertyStandardQuery,
@@ -476,6 +607,37 @@ impl Platform for WindowsPlatform {
             _request: Box::new(request),
         })
     }
+
+    fn eject(&self, path: &Path) -> Result<(), EjectError> {
+        let letter = ejectable(path)?;
+        let device = disk_node(letter)
+            .and_then(removable_parent)
+            .ok_or(EjectError::NotRemovable)?;
+        // A folder dialog leaves the last folder as this program's current
+        // one, which would keep the drive in use.
+        if let Some(home) = std::env::var_os("SystemRoot") {
+            let _ = std::env::set_current_dir(home);
+        }
+        for attempt in 1.. {
+            // With somewhere to put the reason, Windows shows no message.
+            let mut veto = PNP_VETO_TYPE::default();
+            let mut by = [0u16; 260];
+            let ret =
+                unsafe { CM_Request_Device_EjectW(device, Some(&mut veto), Some(&mut by), 0) };
+            if ret == CR_SUCCESS && veto == PNP_VETO_TYPE::default() {
+                return Ok(());
+            }
+            let in_use = ret == CR_SUCCESS || ret == CR_REMOVE_VETOED;
+            if !in_use {
+                return Err(EjectError::Other(format!("Windows error {}", ret.0)));
+            }
+            if attempt == EJECT_TRIES {
+                break;
+            }
+            std::thread::sleep(EJECT_WAIT);
+        }
+        Err(EjectError::InUse)
+    }
 }
 
 #[cfg(test)]
@@ -486,6 +648,16 @@ mod tests {
     fn mapped_drive_names() {
         assert_eq!(mapped_drive_name("homenas", 'Z'), "HOMENAS");
         assert_eq!(mapped_drive_name("", 'Z'), "Network drive (Z:)");
+    }
+
+    /// Never calls `eject`: whatever else goes wrong, this PC's own drive
+    /// must not get that far.
+    #[test]
+    fn this_pcs_drive_is_found_but_never_ejectable() {
+        let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        assert_eq!(ejectable(&windows), Err(EjectError::NotRemovable));
+        let letter = drive_letter(&windows).unwrap();
+        assert!(disk_node(letter).is_some(), "{:?}", disk_devices());
     }
 
     #[test]

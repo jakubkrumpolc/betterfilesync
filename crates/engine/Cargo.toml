@@ -23,6 +23,8 @@ tempfile = "3.27.0"
 
 [target."cfg(windows)".dependencies]
 windows = { version = "0.101.0", features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
     "Win32_Security",

@@ -243,6 +243,19 @@ pub trait Platform: Send + Sync {
     /// Lists drives without touching any network share.
     fn devices(&self) -> Vec<Device>;
     fn keep_awake(&self) -> io::Result<AwakeGuard>;
+    /// Makes the external drive with the folder `path` safe to unplug. Every
+    /// volume on that drive goes. Can take a few seconds.
+    fn eject(&self, path: &Path) -> Result<(), EjectError>;
+}
+
+/// Why a drive can't be unplugged safely yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EjectError {
+    /// A program still has something on it open.
+    InUse,
+    /// Not a drive that can be removed.
+    NotRemovable,
+    Other(String),
 }
 
 /// The platform implementation for this operating system.
@@ -277,6 +290,9 @@ impl Platform for Unsupported {
     }
     fn keep_awake(&self) -> io::Result<AwakeGuard> {
         Err(io::ErrorKind::Unsupported.into())
+    }
+    fn eject(&self, _path: &Path) -> Result<(), EjectError> {
+        Err(EjectError::NotRemovable)
     }
 }
 

@@ -105,6 +105,10 @@ pub fn summary_text(c: &Compared, s: &Summary) -> String {
         format!("Remove: {} ({})", t.remove.files, fmt_bytes(t.remove.bytes)),
         format!("Same: {}", t.same.files),
     ];
+    if t.moved.files > 0 {
+        let line = format!("Moved: {} ({})", t.moved.files, fmt_bytes(t.moved.bytes));
+        lines.insert(4, line);
+    }
     let add = s.new_folders.left + s.new_folders.right;
     let remove = s.remove_folders.left + s.remove_folders.right;
     if add + remove > 0 {
@@ -232,6 +236,7 @@ pub fn closing_text(
     end: &RunEnd,
     counts: &DoneCounts,
     speed: Option<String>,
+    checked: u64,
     problems: &[Problem],
     state_error: Option<&str>,
     log: Option<&std::path::Path>,
@@ -245,7 +250,15 @@ pub fn closing_text(
         "{head} {} copied, {} replaced, {} removed (restorable for 30 days).",
         counts.copied, counts.replaced, counts.removed
     )];
+    if counts.moved > 0 {
+        let moved = plural(counts.moved, "file", "files");
+        lines.push(format!("Moved {moved} without copying."));
+    }
     lines.extend(speed);
+    if checked > 0 {
+        let checked = plural(checked, "file", "files");
+        lines.push(format!("Checked {checked} against the original."));
+    }
     lines.extend(problems.iter().map(|p| {
         format!(
             "Skipped: {}: {}",

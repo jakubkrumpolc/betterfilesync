@@ -4,7 +4,9 @@
 use filesync_engine::fs::{Extent, Fs, RealFs};
 use filesync_engine::model::{Kind, Meta};
 use filesync_engine::paths::long_path;
-use filesync_engine::platform::{AwakeGuard, Device, FolderRef, Location, Platform, Space};
+use filesync_engine::platform::{
+    AwakeGuard, Device, EjectError, FolderRef, Location, Platform, Space,
+};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -593,6 +595,10 @@ impl Platform for SwapPlatform {
     fn keep_awake(&self) -> io::Result<AwakeGuard> {
         self.inner.keep_awake()
     }
+
+    fn eject(&self, path: &Path) -> Result<(), EjectError> {
+        self.inner.eject(path)
+    }
 }
 
 /// `inner`, except that every folder has `free` bytes free.
@@ -623,5 +629,9 @@ impl Platform for SpacePlatform {
 
     fn keep_awake(&self) -> io::Result<AwakeGuard> {
         self.inner.keep_awake()
+    }
+
+    fn eject(&self, path: &Path) -> Result<(), EjectError> {
+        self.inner.eject(path)
     }
 }

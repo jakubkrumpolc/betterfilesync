@@ -541,3 +541,32 @@ fn malformed_resolve_exits_1() {
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
 }
+
+#[test]
+fn a_renamed_folder_is_moved_unless_asked_not_to() {
+    for (flag, line) in [
+        (None, "Moved 1 file without copying."),
+        (Some("--no-moves"), "Copied "),
+    ] {
+        let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        fs::create_dir(l.path().join("old")).unwrap();
+        fs::write(l.path().join("old/a.txt"), b"abc").unwrap();
+        let sync = |flag: Option<&str>| {
+            let out = bin()
+                .args(["sync", "--yes", "--check-copies"])
+                .args(flag)
+                .arg(l.path())
+                .arg(r.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", stderr(&out));
+            stdout(&out)
+        };
+        assert!(sync(None).contains("Checked 1 file against the original."));
+        fs::rename(l.path().join("old"), l.path().join("new")).unwrap();
+        let text = sync(flag);
+        assert!(text.contains(line), "{flag:?}: {text}");
+        assert_eq!(text.contains("Moved: 1 (3 B)"), flag.is_none(), "{text}");
+        assert!(r.path().join("new/a.txt").exists() && !r.path().join("old").exists());
+    }
+}

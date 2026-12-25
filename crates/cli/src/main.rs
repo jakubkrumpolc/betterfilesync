@@ -67,6 +67,9 @@ struct CompareArgs {
     /// A name to always leave out, at any depth. `*` is a wildcard.
     #[arg(long = "always-leave-out", value_name = "NAME")]
     always_leave_out: Vec<String>,
+    /// Copy moved and renamed files again instead of moving them.
+    #[arg(long)]
+    no_moves: bool,
 }
 
 #[derive(Args)]
@@ -82,6 +85,9 @@ struct SyncArgs {
     /// Don't ask before removing many files.
     #[arg(long)]
     yes: bool,
+    /// Read every copy back and compare it with the original.
+    #[arg(long)]
+    check_copies: bool,
 }
 
 fn parse_resolve(s: &str) -> Result<(String, Resolution), String> {
@@ -166,7 +172,11 @@ fn run(cli: Cli) -> Result<u8, Failure> {
             if let Some(code) = print_summary(&engine, &compared, &sel) {
                 return Ok(code);
             }
-            sync(&engine, &compared, &sel, args.yes, &control)
+            let opts = ExecOptions {
+                check_copies: args.check_copies,
+                ..ExecOptions::default()
+            };
+            sync(&engine, &compared, &sel, args.yes, &opts, &control)
         }
     }
 }
@@ -186,6 +196,7 @@ fn compare(
         right: args.to.clone(),
         mode: args.mode.into(),
         always_leave_out: args.always_leave_out.clone(),
+        find_moves: !args.no_moves,
     };
     let entries = [AtomicU64::new(0), AtomicU64::new(0)];
     let progress = |p: ScanProgress| {
@@ -260,13 +271,13 @@ fn sync(
     c: &Compared,
     sel: &Selection,
     yes: bool,
+    opts: &ExecOptions,
     control: &Control,
 ) -> Result<u8, Failure> {
     let sink = ProgressSink::new(c);
-    let opts = ExecOptions::default();
     let mut confirmed = yes;
     let report = loop {
-        match engine.sync(c, sel, confirmed, &opts, control, &sink) {
+        match engine.sync(c, sel, confirmed, opts, control, &sink) {
             Ok(report) => break report,
             Err(SyncError::Blocked(guards)) => {
                 blocked_lines(c, &guards)
@@ -304,6 +315,7 @@ fn sync(
             &report.end,
             &report.counts,
             copy_speed_line(report.bytes_copied, seconds),
+            report.checked,
             &report.problems,
             report.state_error.as_deref(),
             report.log_path.as_deref()

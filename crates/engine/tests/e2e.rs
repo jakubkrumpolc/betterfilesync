@@ -1,11 +1,13 @@
 mod support;
 
 use chrono::TimeDelta;
-use filesync_engine::platform::{self, AwakeGuard, Device, FolderRef, Location, Platform, Space};
+use filesync_engine::platform::{
+    self, AwakeGuard, Device, EjectError, FolderRef, Location, Platform, Space,
+};
 use filesync_engine::restore::run_folder_name;
 use filesync_engine::{
     Action, CompareError, CompareRequest, Compared, Control, Engine, Event, EventSink, ExecOptions,
-    Guard, Mode, Note, NullSink, OpOutcome, PerSide, Plan, RelPath, Resolution, RunEnd,
+    Guard, LoggedRun, Mode, Note, NullSink, OpOutcome, PerSide, Plan, RelPath, Resolution, RunEnd,
     ScanProgress, Selection, Side, SyncError, Way, wait_until_reachable,
 };
 use std::io;
@@ -932,8 +934,74 @@ fn a_cancelled_run_is_logged_too() {
     assert!(lines[3].starts_with("Started: "));
     assert_eq!(
         lines[4..],
-        ["copy L->R a.txt\tnot run", "Result: Cancelled"]
+        ["copy L->R a.txt\tnot run\t1", "Result: Cancelled"]
     );
+}
+
+#[test]
+fn a_log_reads_back_as_it_was_written() {
+    let env = Env::new().finding_moves();
+    write_file(env.left(), "old/moved.txt", b"moved", T0);
+    write_file(env.left(), "alike-1.bin", b"one", T0 + 9);
+    write_file(env.left(), "changed.txt", b"v1", T0);
+    write_file(env.left(), "locked.txt", b"v1", T0);
+    write_file(env.left(), "gone.txt", b"gone", T0 + 3);
+    env.sync(&env.compare(Mode::Mirror), &Selection::default());
+    std::fs::rename(env.left().join("old"), env.left().join("new")).unwrap();
+    std::fs::remove_file(env.left().join("alike-1.bin")).unwrap();
+    write_file(env.left(), "alike-2.bin", b"two", T0 + 9);
+    write_file(env.left(), "changed.txt", b"version 2", T0 + 100);
+    write_file(env.left(), "locked.txt", b"version 2", T0 + 100);
+    std::fs::remove_file(env.left().join("gone.txt")).unwrap();
+    let c = env.compare(Mode::Mirror);
+    let held = lock_file(&env.right().join("locked.txt"));
+    let rep = env.sync(&c, &Selection::default());
+    drop(held);
+
+    let log = LoggedRun::read(rep.log_path.as_ref().unwrap()).unwrap();
+    assert_eq!(log.left, c.sides.left.path);
+    assert_eq!(log.right, c.sides.right.path);
+    assert_eq!(
+        (log.mode, log.end),
+        (Some(Mode::Mirror), Some(RunEnd::Completed))
+    );
+    assert_eq!(
+        log.started.unwrap().timestamp(),
+        rep.started.timestamp(),
+        "to the second"
+    );
+    let shown: Vec<String> = log
+        .ops
+        .iter()
+        .map(|o| {
+            let from = o.moved_from.as_ref().map(|p| p.as_str());
+            let outcome = match &o.outcome {
+                OpOutcome::Skipped { kind, .. } => format!("{kind:?}"),
+                other => format!("{other:?}"),
+            };
+            format!(
+                "{:?} {} {from:?} {:?} {outcome}",
+                o.action,
+                o.path.as_str(),
+                o.size
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "Remove gone.txt None None Done",
+            // Another file after all, so it was copied.
+            "Copy alike-2.bin None Some(3) Done",
+            "Move new/moved.txt Some(\"old/moved.txt\") Some(5) Done",
+            "RemoveFolder old None None Done",
+            "CreateFolder new None None Done",
+            "Replace changed.txt None Some(9) Done",
+            "Replace locked.txt None Some(9) InUse",
+        ]
+    );
+    assert_eq!(log.ops.len(), rep.outcomes.len());
+    assert!(log.ops.iter().all(|o| o.on == Side::Right));
 }
 
 #[test]
@@ -996,6 +1064,9 @@ impl Platform for NamedPlatform {
             return Err(io::Error::other("no power requests here"));
         }
         self.inner.keep_awake()
+    }
+    fn eject(&self, path: &Path) -> Result<(), EjectError> {
+        self.inner.eject(path)
     }
 }
 

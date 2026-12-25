@@ -31,10 +31,13 @@ pub use exec::{
 };
 pub use fs::{Extent, ProblemKind};
 pub use guards::Guard;
+pub use log::{LoggedAction, LoggedOp, LoggedRun};
 pub use model::{Kind, Mode, PerSide, Side};
 pub use paths::{Key, RelPath};
 pub use plan::{Op, OpKind, Plan};
-pub use platform::{Device, DeviceInfo, DeviceKind, FolderRef, Location, Platform, Space};
+pub use platform::{
+    Device, DeviceInfo, DeviceKind, EjectError, FolderRef, Location, Platform, Space,
+};
 pub use scan::{BlockReason, Blocked};
 pub use selection::{Resolution, Selection};
 pub use summary::{Category, Count, FolderRow, Summary, Totals, Warning, folder_rows};
