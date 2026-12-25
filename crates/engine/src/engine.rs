@@ -4,7 +4,7 @@
 use crate::compare::{self, Comparison};
 use crate::excludes::Excludes;
 use crate::exec::{self, Control, EventSink, ExecOptions, RunReport};
-use crate::fs::{Extent, Fs, RealFs};
+use crate::fs::{ContentHash, Extent, Fs, RealFs};
 use crate::guards::{Guard, check_guards};
 use crate::log::write_log;
 use crate::model::{Kind, Meta, Mode, PerSide, Side};
@@ -350,9 +350,19 @@ impl Fs for SameFolders<'_> {
         &self,
         src: &Path,
         tmp: &Path,
+        hash: bool,
         on_bytes: &mut dyn FnMut(u64) -> bool,
-    ) -> io::Result<()> {
-        self.fs.copy_to_tmp(src, tmp, on_bytes)
+    ) -> io::Result<Option<ContentHash>> {
+        self.fs.copy_to_tmp(src, tmp, hash, on_bytes)
+    }
+
+    fn holds(
+        &self,
+        copy: &Path,
+        hash: &ContentHash,
+        go_on: &mut dyn FnMut(u64) -> bool,
+    ) -> io::Result<bool> {
+        self.fs.holds(copy, hash, go_on)
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {

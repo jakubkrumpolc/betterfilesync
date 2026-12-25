@@ -21,6 +21,6 @@ filesDone: number, filesTotal: number, problems: number,
  */
 seconds: number, 
 /**
- * What is being worked on now, by slot.
+ * What is being worked on now, by slot: at most four files.
  */
 active: Array<ActiveFileView>, };

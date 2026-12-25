@@ -60,6 +60,10 @@ struct OpProgress {
     copies_instead: bool,
 }
 
+/// How many files are shown as being worked on. Many more small ones can be,
+/// but they come and go too fast to read.
+const SHOWN: usize = 4;
+
 pub(crate) struct Run {
     state: RunStateView,
     /// Between `Paused` and `Resumed`.
@@ -91,8 +95,10 @@ pub(crate) struct Run {
     skips: HashMap<usize, (ProblemKind, String)>,
     /// The ids of the ops that ended, in that order. It only grows.
     ended: Vec<u32>,
-    /// The ops being worked on. Each keeps its place until it ends.
-    slots: Vec<Option<u32>>,
+    /// The ops shown as being worked on. Each keeps its place until it ends.
+    slots: [Option<u32>; SHOWN],
+    /// The others being worked on.
+    not_shown: Vec<u32>,
     folders: Folders,
     speed: Speed,
 }
@@ -121,7 +127,8 @@ impl Default for Run {
             ops: Vec::new(),
             skips: HashMap::new(),
             ended: Vec::new(),
-            slots: Vec::new(),
+            slots: [None; SHOWN],
+            not_shown: Vec::new(),
             folders: Folders::default(),
             speed: Speed::default(),
         }
@@ -382,7 +389,7 @@ impl Run {
         self.folders.change(id, Change::Started);
         match self.slots.iter_mut().find(|s| s.is_none()) {
             Some(free) => *free = Some(count(id)),
-            None => self.slots.push(Some(count(id))),
+            None => self.not_shown.push(count(id)),
         }
     }
 
@@ -441,8 +448,12 @@ impl Run {
             self.folders.change(id, Change::Ended { problem, held });
         }
         self.ended.push(count(id));
+        self.not_shown.retain(|&other| other != count(id));
         if let Some(slot) = self.slots.iter_mut().find(|s| **s == Some(count(id))) {
-            *slot = None;
+            let size = |&at: &usize| size_of(&plan.ops[self.not_shown[at] as usize].kind);
+            // `rev`, so that the first of several equal ones wins.
+            let next = (0..self.not_shown.len()).rev().max_by_key(size);
+            *slot = next.map(|at| self.not_shown.remove(at));
         }
     }
 
@@ -453,7 +464,8 @@ impl Run {
             self.check_left = 0;
             self.ops_done = self.ops_total;
         }
-        self.slots.clear();
+        self.slots = [None; SHOWN];
+        self.not_shown.clear();
         // Nothing more will come for the ops that are left.
         for (id, op) in self.ops.iter_mut().enumerate() {
             if matches!(op.state, OpState::Waiting | OpState::Active) {

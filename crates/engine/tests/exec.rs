@@ -8,7 +8,7 @@ use filesync_engine::fs::{Fs, ProblemKind, RealFs};
 use filesync_engine::model::{Mode, PerSide};
 use filesync_engine::moves::pair_moves;
 use filesync_engine::paths::RelPath;
-use filesync_engine::plan::{Plan, PlanOptions, build_plan};
+use filesync_engine::plan::{OpKind, Plan, PlanOptions, build_plan};
 use filesync_engine::selection::{Resolution, Selection};
 use std::collections::BTreeSet;
 use std::io::{self, Write};
@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
-use support::fakes::HookFs;
+use support::fakes::{Fault, FaultyFs, HookFs};
 use support::run::*;
 use support::*;
 use tempfile::TempDir;
@@ -724,7 +724,12 @@ fn a_copy_that_moved_its_target_aside_but_did_not_finish_is_listed() {
 
     // Step 8 failed after step 6 moved the old version aside. Listed too,
     // though the copy is in place: the next compare finds both sides the same.
-    let (l, r, plan) = replace();
+    let (l, r, mut plan) = replace();
+    // Only attributes the copy doesn't have yet are set.
+    let OpKind::Copy { expect, .. } = &mut plan.ops[0].kind else {
+        panic!("not a copy");
+    };
+    expect.hidden = true;
     let fs = HookFs::default()
         .before_set_attributes(|_| Err(io::Error::from(io::ErrorKind::PermissionDenied)));
     let rep = run(&l, &r, &plan, &fs);
@@ -1081,4 +1086,79 @@ fn a_cancel_while_checking_leaves_the_old_version_and_no_temporary_file() {
     );
     assert_eq!(read(r.path(), "a.bin"), b"version 1");
     assert!(tmp_files(r.path()).is_empty());
+}
+
+/// Every call is a question to a NAS and back.
+#[test]
+fn a_file_costs_few_calls() {
+    let (l, r) = dirs();
+    write_file(l.path(), "d/new.txt", b"new", T0);
+    write_file(l.path(), "d/changed.txt", b"v2", T0 + 60);
+    write_file(r.path(), "d/changed.txt", b"v1", T0);
+    write_file(l.path(), "d/to.txt", b"moved", T0);
+    write_file(r.path(), "d/from.txt", b"moved", T0);
+    let fs = FaultyFs::new(usize::MAX, Fault::Io);
+    let one = ExecOptions {
+        parallel_copies: 1,
+        ..ExecOptions::default()
+    };
+    let (plan, ctrl) = (moving_plan(&l, &r), Control::default());
+    let rep = exec(l.path(), r.path(), &plan, &fs, &one, &ctrl, &NullSink);
+    assert_eq!((rep.counts.moved, rep.bytes_copied), (1, 5));
+    let methods: Vec<_> = fs.log().iter().map(|c| c.method).collect();
+    let moved = ["stat", "stat", "same_bytes", "rename", "set_attributes"];
+    let copied = ["stat", "copy_to_tmp", "stat", "stat", "rename"];
+    // The first file set aside makes the restore folder and, in it, `d`.
+    let replaced = ["stat", "copy_to_tmp", "stat", "stat", "stat"];
+    let aside = [
+        "create_dir_all",
+        "set_attributes",
+        "rename",
+        "create_dir_all",
+    ];
+    let all = [
+        &moved[..],
+        &replaced,
+        &aside,
+        &["rename", "rename"],
+        &copied,
+    ]
+    .concat();
+    assert_eq!(methods, all);
+}
+
+#[test]
+fn many_removed_and_moved_files_and_folders_all_get_there() {
+    let (l, r) = dirs();
+    let gone = |i: usize| format!("gone {}/sub {}/f{i}.txt", i % 5, i % 9);
+    for i in 0..200 {
+        write_file(r.path(), &gone(i), format!("gone {i}").as_bytes(), T0);
+        let bytes = format!("moved {i}");
+        write_file(
+            r.path(),
+            &format!("a/{}/m{i}", i % 11),
+            bytes.as_bytes(),
+            T0,
+        );
+        write_file(
+            l.path(),
+            &format!("b/{}/m{i}", i % 13),
+            bytes.as_bytes(),
+            T0,
+        );
+        mkdir(l.path(), &format!("made/{}/{i}", i % 7));
+    }
+    let rep = run(&l, &r, &moving_plan(&l, &r), &no_copies());
+    assert_eq!(rep.problems, []);
+    let c = rep.counts;
+    assert_eq!(
+        (c.moved, c.removed, c.removed_folders),
+        (200, 200, 5 + 45 + 12)
+    );
+    let left = mirror_plan(&l, &r);
+    assert_eq!(left.ops, [], "nothing is left to do");
+    for i in 0..200 {
+        let aside = std::fs::read(restored(r.path(), &gone(i))).unwrap();
+        assert_eq!(aside, format!("gone {i}").as_bytes());
+    }
 }

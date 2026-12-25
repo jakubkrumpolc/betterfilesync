@@ -88,8 +88,22 @@ fn reconnecting(reconnect: impl Fn() + Send + Sync + 'static) -> Recorder {
 }
 #[test]
 fn copies_run_in_parallel_up_to_the_limit() {
-    for (parallel, range) in [(1, 1..=1), (4, 2..=4)] {
+    // Small files, and files that count as large.
+    for (parallel, len, range) in [
+        (1, 10, 1..=1),
+        (1, 1 << 20, 1..=1),
+        (2, 10, 3..=16),
+        (2, 1 << 20, 2..=2),
+    ] {
         let (l, r) = twenty_files();
+        if len > 10 {
+            for i in 0..20 {
+                std::fs::remove_file(l.path().join(format!("f{i:02}"))).unwrap();
+            }
+            for i in 0..6 {
+                write_file(l.path(), &format!("big{i}"), &vec![1; len], T0);
+            }
+        }
         let (_, plan) = plan_for(
             l.path(),
             r.path(),
@@ -107,7 +121,8 @@ fn copies_run_in_parallel_up_to_the_limit() {
             &Control::default(),
             &NullSink,
         );
-        assert!(range.contains(&fs.max_active.load(Ordering::SeqCst)));
+        let most = fs.max_active.load(Ordering::SeqCst);
+        assert!(range.contains(&most), "{parallel} x {len}: {most}");
     }
 }
 #[test]
@@ -856,8 +871,8 @@ fn full_disk_with_parallel_copies_stops_every_worker_cleanly() {
 }
 #[test]
 fn a_copy_already_in_place_before_the_drop_only_sets_its_attributes() {
-    // Ruling R12. One copy makes 8 counted calls: stat, mkdir, copy, stat,
-    // stat, stat, rename, set_attributes. The connection drops at the last.
+    // Ruling R12. One copy makes 6 counted calls: stat, copy, stat, stat,
+    // rename, set_attributes. The connection drops at the last.
     let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     write_file(l.path(), "a.txt", b"new", T0);
     set_attrs(l.path(), "a.txt", false, true);
@@ -868,7 +883,7 @@ fn a_copy_already_in_place_before_the_drop_only_sets_its_attributes() {
         &Selection::default(),
         None,
     );
-    let fs = Arc::new(FaultyFs::new(7, Fault::Drop));
+    let fs = Arc::new(FaultyFs::new(5, Fault::Drop));
     let fs2 = fs.clone();
     let rec = reconnecting(move || fs2.reconnect());
     let rep = exec(

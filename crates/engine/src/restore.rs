@@ -79,9 +79,7 @@ impl RestoreBin {
         let run = self.ensure_run_dir(fs)?;
         let from = rel.to_os(&self.root);
         let dest = rel.to_os(&run);
-        if let Some(parent) = dest.parent() {
-            fs.create_dir_all(parent)?;
-        }
+        let mut has_folder = false;
         let name = rel.name();
         for n in 1..=MAX_SUFFIX {
             let target = if n == 1 {
@@ -89,7 +87,15 @@ impl RestoreBin {
             } else {
                 dest.with_file_name(numbered(name, n))
             };
-            match fs.rename(&from, &target) {
+            let mut moved = fs.rename(&from, &target);
+            if !has_folder && matches!(&moved, Err(e) if e.kind() == io::ErrorKind::NotFound) {
+                has_folder = true;
+                if let Some(parent) = dest.parent() {
+                    fs.create_dir_all(parent)?;
+                }
+                moved = fs.rename(&from, &target);
+            }
+            match moved {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                 other => return other,
             }

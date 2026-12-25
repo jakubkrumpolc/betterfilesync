@@ -113,6 +113,21 @@ impl OpKind {
         }
     }
 
+    /// Whether this op and `other`, of another item, can run at the same
+    /// time. What must come first is in an earlier phase, or for folders at
+    /// another depth.
+    pub(crate) fn runs_with(&self, other: &OpKind) -> bool {
+        self.phase() == other.phase()
+            && match self {
+                OpKind::Rename { .. } => false,
+                OpKind::Remove {
+                    kind: Kind::Dir, ..
+                }
+                | OpKind::CreateDir { .. } => self.depth() == other.depth(),
+                _ => true,
+            }
+    }
+
     fn depth(&self) -> usize {
         match self {
             OpKind::Rename { to, .. } => to.depth(),

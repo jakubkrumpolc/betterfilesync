@@ -1,7 +1,7 @@
 //! `Fs` wrappers that inject behaviour into the real filesystem, and
 //! `Platform` wrappers that fake free space or a swapped drive.
 
-use filesync_engine::fs::{Extent, Fs, RealFs};
+use filesync_engine::fs::{ContentHash, Extent, Fs, RealFs};
 use filesync_engine::model::{Kind, Meta};
 use filesync_engine::paths::long_path;
 use filesync_engine::platform::{
@@ -105,10 +105,11 @@ impl Fs for HookFs {
         &self,
         src: &Path,
         tmp: &Path,
+        hash: bool,
         on_bytes: &mut dyn FnMut(u64) -> bool,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<ContentHash>> {
         (self.before_copy)(src, tmp)?;
-        let result = self.inner.copy_to_tmp(src, tmp, on_bytes);
+        let result = self.inner.copy_to_tmp(src, tmp, hash, on_bytes);
         (self.after_copy)(src, tmp);
         result
     }
@@ -137,6 +138,15 @@ impl Fs for HookFs {
 
     fn reachable(&self, root: &Path) -> bool {
         (self.reachable)(root) && self.inner.reachable(root)
+    }
+
+    fn holds(
+        &self,
+        copy: &Path,
+        hash: &ContentHash,
+        go_on: &mut dyn FnMut(u64) -> bool,
+    ) -> io::Result<bool> {
+        self.inner.holds(copy, hash, go_on)
     }
 
     fn same_bytes(
@@ -296,10 +306,11 @@ impl Fs for FaultyFs {
         &self,
         src: &Path,
         tmp: &Path,
+        hash: bool,
         on_bytes: &mut dyn FnMut(u64) -> bool,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<ContentHash>> {
         match self.next_call("copy_to_tmp", &[src, tmp]) {
-            Inject::Pass => self.inner.copy_to_tmp(src, tmp, on_bytes),
+            Inject::Pass => self.inner.copy_to_tmp(src, tmp, hash, on_bytes),
             Inject::Fail(kind) => Err(injected(kind)),
             Inject::HalfThenFail(kind) => {
                 let bytes = std::fs::read(long_path(src))?;
@@ -337,6 +348,15 @@ impl Fs for FaultyFs {
 
     fn reachable(&self, root: &Path) -> bool {
         !self.dropped.load(Ordering::SeqCst) && self.inner.reachable(root)
+    }
+
+    fn holds(
+        &self,
+        copy: &Path,
+        hash: &ContentHash,
+        go_on: &mut dyn FnMut(u64) -> bool,
+    ) -> io::Result<bool> {
+        self.call("holds", &[copy], || self.inner.holds(copy, hash, go_on))
     }
 
     fn same_bytes(
@@ -381,12 +401,13 @@ impl Fs for SlowFs {
         &self,
         src: &Path,
         tmp: &Path,
+        hash: bool,
         on_bytes: &mut dyn FnMut(u64) -> bool,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<ContentHash>> {
         let now = self.active.fetch_add(1, Ordering::SeqCst) + 1;
         self.max_active.fetch_max(now, Ordering::SeqCst);
         std::thread::sleep(self.delay);
-        let result = self.inner.copy_to_tmp(src, tmp, on_bytes);
+        let result = self.inner.copy_to_tmp(src, tmp, hash, on_bytes);
         self.active.fetch_sub(1, Ordering::SeqCst);
         result
     }
@@ -413,6 +434,15 @@ impl Fs for SlowFs {
 
     fn reachable(&self, root: &Path) -> bool {
         self.inner.reachable(root)
+    }
+
+    fn holds(
+        &self,
+        copy: &Path,
+        hash: &ContentHash,
+        go_on: &mut dyn FnMut(u64) -> bool,
+    ) -> io::Result<bool> {
+        self.inner.holds(copy, hash, go_on)
     }
 
     fn same_bytes(
@@ -487,9 +517,12 @@ impl Fs for UnpluggedFs {
         &self,
         src: &Path,
         tmp: &Path,
+        hash: bool,
         on_bytes: &mut dyn FnMut(u64) -> bool,
-    ) -> io::Result<()> {
-        self.call(&[src, tmp], || self.inner.copy_to_tmp(src, tmp, on_bytes))
+    ) -> io::Result<Option<ContentHash>> {
+        self.call(&[src, tmp], || {
+            self.inner.copy_to_tmp(src, tmp, hash, on_bytes)
+        })
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -515,6 +548,15 @@ impl Fs for UnpluggedFs {
     fn reachable(&self, root: &Path) -> bool {
         let gone = self.gone.load(Ordering::SeqCst) && long_path(root) == self.root;
         !gone && self.inner.reachable(root)
+    }
+
+    fn holds(
+        &self,
+        copy: &Path,
+        hash: &ContentHash,
+        go_on: &mut dyn FnMut(u64) -> bool,
+    ) -> io::Result<bool> {
+        self.call(&[copy], || self.inner.holds(copy, hash, go_on))
     }
 
     fn same_bytes(

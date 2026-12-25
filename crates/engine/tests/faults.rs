@@ -231,7 +231,7 @@ fn check_every_fault_point(case: Case) {
     let (log, roots) = calls_of(case);
     let n = log.len();
     let copies: Vec<usize> = (0..n).filter(|&i| log[i].method == "copy_to_tmp").collect();
-    assert!(n >= 30 && !copies.is_empty(), "{mode:?}: only {n} calls");
+    assert!(n >= 20 && !copies.is_empty(), "{mode:?}: only {n} calls");
     let shown = |i: usize| describe(&log[i], &roots);
     let mut failures = Vec::new();
     for k in 0..n {

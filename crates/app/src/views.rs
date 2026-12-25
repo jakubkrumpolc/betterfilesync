@@ -452,7 +452,7 @@ pub struct ProgressView {
     pub problems: u32,
     /// How long it has run, without pauses and lost connections.
     pub seconds: f64,
-    /// What is being worked on now, by slot.
+    /// What is being worked on now, by slot: at most four files.
     pub active: Vec<ActiveFileView>,
 }
 

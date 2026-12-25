@@ -9,8 +9,19 @@ use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::mpsc;
+use std::thread;
 
-const CHUNK: usize = 4 * 1024 * 1024;
+/// How much is copied or compared at a time: a multiple of any drive's
+/// sector size.
+const CHUNK: usize = 1024 * 1024;
+
+/// How many chunks a file is read ahead of its copy. Files with no more
+/// than that are read and written in turn.
+const AHEAD: usize = 8;
+
+/// The contents of a file, as a BLAKE3 hash.
+pub type ContentHash = [u8; 32];
 
 /// What went wrong with one file, in terms the user can act on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,16 +41,27 @@ pub enum ProblemKind {
 pub trait Fs: Send + Sync {
     /// `None` when missing. Links are not followed.
     fn stat(&self, p: &Path) -> io::Result<Option<(Kind, Meta)>>;
-    /// Creates `tmp` (it must not exist) and copies `src` into it in 4 MiB
+    /// Creates `tmp` (it must not exist) and copies `src` into it in 1 MiB
     /// chunks. `on_bytes(chunk_len)` returning false stops with `Interrupted`.
     /// Then sets the modification time from `src` and syncs to disk.
     /// `Interrupted` means only that stop: interrupted reads and writes are retried.
+    /// With `hash`, returns the hash of what was read.
     fn copy_to_tmp(
         &self,
         src: &Path,
         tmp: &Path,
+        hash: bool,
         on_bytes: &mut dyn FnMut(u64) -> bool,
-    ) -> io::Result<()>;
+    ) -> io::Result<Option<ContentHash>>;
+    /// Whether the file at `copy` holds what `hash` is of. It is read from
+    /// its drive, not from the system's cache, so what was really written is
+    /// what counts. `go_on` as in [`Fs::same_bytes`].
+    fn holds(
+        &self,
+        copy: &Path,
+        hash: &ContentHash,
+        go_on: &mut dyn FnMut(u64) -> bool,
+    ) -> io::Result<bool>;
     /// Never replaces an existing `to` (`AlreadyExists`).
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
     fn create_dir_all(&self, p: &Path) -> io::Result<()>;
@@ -76,9 +98,6 @@ pub enum Extent {
 pub const SAMPLED_FROM: u64 = 1024 * 1024;
 /// The length of each sample.
 pub const SAMPLE: u64 = 256 * 1024;
-/// How much is compared at a time: a multiple of any drive's sector size.
-const COMPARE_CHUNK: usize = 1024 * 1024;
-
 /// Drives read whole sectors; none are larger than this.
 const SECTOR: usize = 4096;
 
@@ -101,12 +120,19 @@ impl SectorBuf {
     }
 }
 
-/// Reads until `buf` is full or the file ends. Returns how much it read. A
-/// read that ends inside a sector is the end of the file: an uncached read
-/// can't go on from there.
-fn read_full(f: &mut File, buf: &mut [u8]) -> io::Result<usize> {
+/// How a file was opened: read through the system's cache, or past it.
+#[derive(Clone, Copy, PartialEq)]
+enum Reads {
+    Cached,
+    Uncached,
+}
+
+/// Reads until `buf` is full or the file ends. Returns how much it read. An
+/// uncached read that ends inside a sector is the end of the file, and could
+/// not go on from there.
+fn read_full(f: &mut File, reads: Reads, buf: &mut [u8]) -> io::Result<usize> {
     let mut at = 0;
-    while at < buf.len() && at % SECTOR == 0 {
+    while at < buf.len() && (reads == Reads::Cached || at % SECTOR == 0) {
         match f.read(&mut buf[at..]) {
             Ok(0) => break,
             Ok(n) => at += n,
@@ -117,8 +143,72 @@ fn read_full(f: &mut File, buf: &mut [u8]) -> io::Result<usize> {
     Ok(at)
 }
 
+/// Ends a comparison early.
+fn different() -> io::Error {
+    io::Error::other("not the same")
+}
+
 fn stopped() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "check stopped")
+}
+
+/// Passes all of `f` to `each`, a chunk at a time. A file longer than `len`
+/// says is read to its end too. Large files are read on a thread of their
+/// own, a few chunks ahead: `each` often waits for another drive, and that
+/// time is used. The buffers can be used for uncached reads.
+fn read_ahead(
+    f: &mut File,
+    reads: Reads,
+    len: u64,
+    mut hasher: Option<&mut blake3::Hasher>,
+    each: &mut dyn FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    if len <= (AHEAD * CHUNK) as u64 {
+        // One byte more finds the end of a file at the first read.
+        let size = (len as usize + 1).next_multiple_of(SECTOR).min(CHUNK);
+        let mut buf = SectorBuf::new(size);
+        loop {
+            let n = read_full(f, reads, buf.as_mut())?;
+            let read = &buf.as_mut()[..n];
+            if let Some(h) = hasher.as_mut() {
+                h.update(read);
+            }
+            if n > 0 {
+                each(read)?;
+            }
+            if n < size {
+                return Ok(());
+            }
+        }
+    }
+    thread::scope(|s| {
+        let (full_tx, full_rx) = mpsc::channel::<io::Result<(SectorBuf, usize)>>();
+        let (free_tx, free_rx) = mpsc::channel::<SectorBuf>();
+        for _ in 0..AHEAD {
+            let _ = free_tx.send(SectorBuf::new(CHUNK));
+        }
+        // Ends when the other end of a channel is dropped, at the latest.
+        s.spawn(move || {
+            for mut buf in free_rx {
+                let read = read_full(f, reads, buf.as_mut());
+                if let (Ok(n), Some(h)) = (&read, hasher.as_mut()) {
+                    h.update(&buf.as_mut()[..*n]);
+                }
+                let last = !matches!(read, Ok(CHUNK));
+                if full_tx.send(read.map(|n| (buf, n))).is_err() || last {
+                    return;
+                }
+            }
+        });
+        for read in full_rx {
+            let (mut buf, n) = read?;
+            if n > 0 {
+                each(&buf.as_mut()[..n])?;
+            }
+            let _ = free_tx.send(buf);
+        }
+        Ok(())
+    })
 }
 
 fn same_samples(a: &mut File, b: &mut File, len: u64) -> io::Result<bool> {
@@ -126,7 +216,10 @@ fn same_samples(a: &mut File, b: &mut File, len: u64) -> io::Result<bool> {
     for at in [0, (len - SAMPLE) / 2, len - SAMPLE] {
         a.seek(SeekFrom::Start(at))?;
         b.seek(SeekFrom::Start(at))?;
-        let (n, m) = (read_full(a, &mut x)?, read_full(b, &mut y)?);
+        let (n, m) = (
+            read_full(a, Reads::Cached, &mut x)?,
+            read_full(b, Reads::Cached, &mut y)?,
+        );
         if x[..n] != y[..m] {
             return Ok(false);
         }
@@ -153,30 +246,64 @@ impl Fs for RealFs {
         &self,
         src: &Path,
         tmp: &Path,
+        hash: bool,
         on_bytes: &mut dyn FnMut(u64) -> bool,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<ContentHash>> {
         let mut input = File::open(long_path(src))?;
-        let modified = input.metadata()?.modified()?;
+        let source = input.metadata()?;
+        let modified = source.modified()?;
         let mut out = File::options()
             .write(true)
             .create_new(true)
             .open(long_path(tmp))?;
-        let mut buf = vec![0u8; CHUNK];
-        loop {
-            let n = match input.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e),
-            };
-            // write_all retries `Interrupted` itself.
-            out.write_all(&buf[..n])?;
-            if !on_bytes(n as u64) {
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "copy stopped"));
-            }
-        }
+        let mut hasher = hash.then(blake3::Hasher::new);
+        read_ahead(
+            &mut input,
+            Reads::Cached,
+            source.len(),
+            hasher.as_mut(),
+            &mut |read| {
+                // write_all retries `Interrupted` itself.
+                out.write_all(read)?;
+                match on_bytes(read.len() as u64) {
+                    true => Ok(()),
+                    false => Err(io::Error::new(io::ErrorKind::Interrupted, "copy stopped")),
+                }
+            },
+        )?;
         out.set_modified(modified)?;
-        out.sync_all()
+        out.sync_all()?;
+        Ok(hasher.map(|h| *h.finalize().as_bytes()))
+    }
+
+    fn holds(
+        &self,
+        copy: &Path,
+        hash: &ContentHash,
+        go_on: &mut dyn FnMut(u64) -> bool,
+    ) -> io::Result<bool> {
+        let mut f = platform::open_uncached(&long_path(copy))?;
+        let len = f.metadata()?.len();
+        let mut hasher = blake3::Hasher::new();
+        let mut done = 0;
+        if !go_on(0) {
+            return Err(stopped());
+        }
+        read_ahead(
+            &mut f,
+            Reads::Uncached,
+            len,
+            Some(&mut hasher),
+            &mut |read| {
+                done += read.len() as u64;
+                // The end is for the caller to tell.
+                match done == len || go_on(done) {
+                    true => Ok(()),
+                    false => Err(stopped()),
+                }
+            },
+        )?;
+        Ok(hasher.finalize().as_bytes() == hash)
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -212,9 +339,9 @@ impl Fs for RealFs {
     ) -> io::Result<bool> {
         let mut a = File::open(long_path(original))?;
         let len = a.metadata()?.len();
-        let mut b = match extent {
-            Extent::Samples => File::open(long_path(copy))?,
-            Extent::Everything => platform::open_uncached(&long_path(copy))?,
+        let (mut b, reads) = match extent {
+            Extent::Samples => (File::open(long_path(copy))?, Reads::Cached),
+            Extent::Everything => (platform::open_uncached(&long_path(copy))?, Reads::Uncached),
         };
         if b.metadata()?.len() != len {
             return Ok(false);
@@ -222,24 +349,28 @@ impl Fs for RealFs {
         if extent == Extent::Samples && len > SAMPLED_FROM {
             return same_samples(&mut a, &mut b, len);
         }
-        let mut x = vec![0u8; COMPARE_CHUNK];
-        let mut y = SectorBuf::new(COMPARE_CHUNK);
-        let mut left = len;
-        while left > 0 {
-            if !go_on(len - left) {
+        // `a` is read ahead, so both drives read at the same time.
+        let mut y = SectorBuf::new(CHUNK);
+        let (mut done, mut same) = (0, true);
+        let compared = read_ahead(&mut a, Reads::Cached, len, None, &mut |x| {
+            if !go_on(done) {
                 return Err(stopped());
             }
-            // An uncached read must ask for whole sectors, so both ask for a
-            // full chunk and get less at the end of the file.
-            let want = left.min(COMPARE_CHUNK as u64) as usize;
-            let n = read_full(&mut a, &mut x)?;
-            let m = read_full(&mut b, y.as_mut())?;
-            if n != want || m != want || x[..n] != y.as_mut()[..m] {
-                return Ok(false);
+            // An uncached read must ask for whole sectors, so it asks for a
+            // full chunk and gets less at the end of the file.
+            let m = read_full(&mut b, reads, y.as_mut())?;
+            same = *x == y.as_mut()[..m];
+            done += x.len() as u64;
+            match same {
+                true => Ok(()),
+                false => Err(different()),
             }
-            left -= want as u64;
+        });
+        match compared {
+            Err(_) if !same => Ok(false),
+            Err(e) => Err(e),
+            Ok(()) => Ok(done == len),
         }
-        Ok(true)
     }
 }
 

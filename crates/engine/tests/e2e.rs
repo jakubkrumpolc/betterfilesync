@@ -1249,8 +1249,10 @@ fn a_two_way_move_that_failed_halfway_does_not_bring_the_old_path_back() {
     std::fs::rename(env.left().join("d"), env.left().join("e")).unwrap();
     let c = env.compare(Mode::TwoWay);
     write_file(env.right(), "e/a.txt", b"other", T0 + 60);
-    let fs = HookFs::default().before_rename(|from, _| {
-        match from.extension().is_some_and(|e| e == "filesync-tmp") {
+    // Once the other file is out of the way.
+    let fs = HookFs::default().before_rename(|from, to| {
+        let copied = from.extension().is_some_and(|e| e == "filesync-tmp");
+        match copied && !to.exists() {
             true => Err(std::io::Error::from_raw_os_error(5)),
             false => Ok(()),
         }

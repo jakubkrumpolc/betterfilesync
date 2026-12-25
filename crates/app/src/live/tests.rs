@@ -591,6 +591,29 @@ fn each_file_being_copied_keeps_its_place() {
 }
 
 #[test]
+fn of_many_files_at_once_the_largest_are_shown() {
+    let sizes = [1, 2, 3, 4, 5, 900, 6];
+    let files = sizes.iter().map(|&s| copy(&format!("f{s}"), s)).collect();
+    let mut p = Probe::new(plan(files));
+    let shown = |p: &Probe| -> Vec<(u32, u64)> {
+        let active = p.view().active;
+        active.into_iter().map(|a| (a.slot, a.size)).collect()
+    };
+    (0..7).for_each(|op| p.start(op));
+    assert_eq!(shown(&p), [(0, 1), (1, 2), (2, 3), (3, 4)]);
+    // The large one takes the first place that is free, and keeps it.
+    p.end(1, OpOutcome::Done);
+    assert_eq!(shown(&p), [(0, 1), (1, 900), (2, 3), (3, 4)]);
+    // One that ended before it was shown never is.
+    p.end(6, OpOutcome::Done);
+    p.end(0, OpOutcome::Done);
+    p.end(2, OpOutcome::Done);
+    assert_eq!(shown(&p), [(0, 5), (1, 900), (3, 4)]);
+    p.end(5, OpOutcome::Done);
+    assert_eq!(shown(&p), [(0, 5), (3, 4)]);
+}
+
+#[test]
 fn time_leaves_out_pauses_and_waits() {
     let mut p = Probe::new(plan(vec![copy("a", 10)]));
     p.wait(3);

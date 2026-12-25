@@ -27,10 +27,21 @@ const TICK: Duration = Duration::from_millis(100);
 /// The shortest interval between two checks of a lost connection.
 const MIN_RETRY: Duration = Duration::from_millis(10);
 
+/// Files from this size on count as large: copying them is a matter of the
+/// drives' speed, and more at once would only make a hard disk jump about.
+/// Smaller ones are read at one go, and most of the time goes into waiting
+/// for answers, such as that a file is safely on the drive.
+const LARGE: u64 = 1024 * 1024;
+
+/// See [`ExecOptions::parallel_copies`].
+pub const SMALL_AT_ONCE: usize = 8;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecOptions {
-    /// How many files are copied at the same time; 0 counts as 1.
+    /// How many large files are copied at the same time; 0 counts as 1. Up
+    /// to [`SMALL_AT_ONCE`] times as many small files and steps that copy
+    /// nothing run at once, except that with 1 nothing does.
     pub parallel_copies: usize,
     /// How often a lost connection is checked again. Less than 10 ms counts
     /// as 10 ms.
@@ -377,8 +388,10 @@ fn checked_size(kind: &OpKind) -> u64 {
 
 /// Runs the plan's ops. `bins` must have the same roots as `roots`.
 ///
-/// Renames, removes, moves and folder creations run first, one at a time in plan
-/// order. Then `opts.parallel_copies` workers copy the files.
+/// The ops run in groups, in plan order: a group ends before the next begins.
+/// The ops of one group don't depend on each other (see
+/// [`OpKind::runs_with`]), so several workers share them; the copies are the
+/// last group. See [`ExecOptions::parallel_copies`] for how many.
 ///
 /// The ops of one comparison item (same `Op::key`) depend on each other
 /// (ruling R9). Once one of them is skipped, the item's later ops end
@@ -443,35 +456,16 @@ pub fn execute(
         },
     });
     let mut outcomes = vec![OpOutcome::NotRun; plan.ops.len()];
-    // The plan puts copies last.
-    let first_copy = plan
+    let groups = plan
         .ops
-        .iter()
-        .position(|op| matches!(op.kind, OpKind::Copy { .. }))
-        .unwrap_or(plan.ops.len());
-    let (serial, copies) = plan.ops.split_at(first_copy);
-    for op in serial {
-        if !ctx.hold() {
+        .chunk_by(|a, b| a.key == b.key || a.kind.runs_with(&b.kind));
+    for group in groups {
+        if ctx.gate.lock().stop.is_some() {
             break;
         }
-        outcomes[op.id] = ctx.dispatch(op);
-    }
-    let units: Vec<&[Op]> = copies.chunk_by(|a, b| a.key == b.key).collect();
-    if !units.is_empty() {
-        let next = AtomicUsize::new(0);
-        let workers = opts.parallel_copies.clamp(1, units.len());
-        let (ctx, units, next) = (&ctx, &units, &next);
-        thread::scope(|s| {
-            let handles: Vec<_> = (0..workers)
-                .map(|_| s.spawn(move || ctx.work(units, next)))
-                .collect();
-            for h in handles {
-                let ran = h.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
-                for (id, outcome) in ran {
-                    outcomes[id] = outcome;
-                }
-            }
-        });
+        for (id, outcome) in ctx.run_group(group, opts.parallel_copies.max(1)) {
+            outcomes[id] = outcome;
+        }
     }
     let end = ctx.gate.lock().stop.unwrap_or(RunEnd::Completed);
     sink.emit(Event::Finished { end });
@@ -603,6 +597,19 @@ impl Gate {
     }
 }
 
+/// The ops of one item each, taken one after the other by the workers.
+struct Units<'p>(Vec<&'p [Op]>, AtomicUsize);
+
+impl<'p> Units<'p> {
+    fn new(units: Vec<&'p [Op]>) -> Units<'p> {
+        Units(units, AtomicUsize::new(0))
+    }
+
+    fn next(&self) -> Option<&'p [Op]> {
+        self.0.get(self.1.fetch_add(1, Ordering::SeqCst)).copied()
+    }
+}
+
 /// Stops the run when a worker panics, so the others don't wait at the gate
 /// for it forever. The panic then reaches the caller of [`execute`].
 struct StopOnPanic<'c, 'a>(&'c Ctx<'a>);
@@ -707,14 +714,55 @@ impl Ctx<'_> {
         });
     }
 
-    /// One copy worker: takes units of work until none are left or the run
-    /// stops. A unit is all copies of one item, run in plan order (ruling R9).
-    /// Returns the outcomes of the ops it ran.
-    fn work(&self, units: &[&[Op]], next: &AtomicUsize) -> Vec<(usize, OpOutcome)> {
+    /// Runs ops that don't depend on each other, except that a unit, all ops
+    /// of one item, runs in plan order (ruling R9). `large` workers start
+    /// with the large files, and the others take only small ones, so there
+    /// are never more large files at once. Returns the outcomes of the ops
+    /// that ran.
+    fn run_group(&self, ops: &[Op], large: usize) -> Vec<(usize, OpOutcome)> {
+        let all = Units::new(ops.chunk_by(|a, b| a.key == b.key).collect());
+        if large == 1 || all.0.len() == 1 {
+            return self.work(&[&all]);
+        }
+        let is_large = |unit: &&&[Op]| unit.iter().any(|op| self.reads(&op.kind) >= LARGE);
+        let (big, small) = all.0.iter().partition::<Vec<&[Op]>, _>(is_large);
+        let (big, small) = (Units::new(big), Units::new(small));
+        let any = large.min(all.0.len());
+        let only_small = (large * SMALL_AT_ONCE - large).min(small.0.len());
+        let (big, small) = (&big, &small);
+        thread::scope(|s| {
+            let handles: Vec<_> = (0..any + only_small)
+                .map(|n| {
+                    s.spawn(move || match n < any {
+                        true => self.work(&[big, small]),
+                        false => self.work(&[small]),
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                .collect()
+        })
+    }
+
+    /// How many bytes an op reads, about.
+    fn reads(&self, kind: &OpKind) -> u64 {
+        match kind {
+            OpKind::Copy { expect, .. } => expect.size,
+            OpKind::Move { expect, .. } if self.check_copies => expect.size,
+            _ => 0,
+        }
+    }
+
+    /// One worker: takes units from the first of `queues`, then from the
+    /// next, until none are left or the run stops. Returns the outcomes of
+    /// the ops it ran.
+    fn work(&self, queues: &[&Units]) -> Vec<(usize, OpOutcome)> {
         let _guard = StopOnPanic(self);
         let mut outcomes = Vec::new();
-        while let Some(unit) = units.get(next.fetch_add(1, Ordering::SeqCst)) {
-            for op in *unit {
+        for unit in queues.iter().flat_map(|q| std::iter::from_fn(|| q.next())) {
+            for op in unit {
                 if !self.hold() {
                     return outcomes;
                 }
@@ -1124,9 +1172,7 @@ fn move_file(
         _ => false,
     };
     if alike {
-        let parent = dest.parent().expect("a moved file is never the sync root");
-        fs.create_dir_all(parent)?;
-        match fs.rename(&old, &dest) {
+        match in_folder(fs, &dest, &mut || fs.rename(&old, &dest)) {
             Ok(()) => return set_attributes(fs, &dest, expect),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => {
@@ -1149,6 +1195,24 @@ fn move_file(
     match remove_old {
         true => remove_moved(ctx, op.id, *on, from),
         false => Ok(()),
+    }
+}
+
+/// Runs `make`, which makes `dest`. The folder is there almost always: the
+/// plan makes folders before it copies files into them, and asking for each
+/// file would take a NAS a while. So only when `make` finds something missing
+/// is the folder created, and `make` run once more.
+fn in_folder<T>(
+    fs: &dyn Fs,
+    dest: &Path,
+    make: &mut dyn FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    match make() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            fs.create_dir_all(dest.parent().expect("a file is never the sync root"))?;
+            make()
+        }
+        other => other,
     }
 }
 
@@ -1184,14 +1248,14 @@ fn remove(ctx: &Ctx, side: Side, path: &RelPath) -> Result<(), Skip> {
 
 /// Spec 6.4, in this order:
 /// 1. the source must still be the file the comparison saw;
-/// 2. create the target's folder;
+/// 2. create the target's folder, if it is missing;
 /// 3. copy into a temporary file next to the target;
 /// 4. the source must not have changed during the copy;
 /// 5. the temporary file must have the source's size and time, and with
-///    [`ExecOptions::check_copies`] its contents;
+///    [`ExecOptions::check_copies`] the contents that were read in step 3;
 /// 6. move the file at the target, if any, into the restore folder;
 /// 7. rename the temporary file into place;
-/// 8. set the read-only and hidden attributes.
+/// 8. set the read-only and hidden attributes, if they are not right yet.
 ///
 /// Every failure from step 3 to step 7 removes the temporary file, except
 /// when step 3 finds its name already taken (ruling R10). If that removal
@@ -1212,34 +1276,38 @@ fn copy(
     let src = path.to_os(ctx.roots.get(from));
     let dest = path.to_os(ctx.roots.get(to));
     check_source(ctx, from, &src, expect, CHANGED_SINCE)?;
-    let parent = dest.parent().expect("a copied file is never the sync root");
-    fs.create_dir_all(parent)?;
-    let tmp = parent.join(tmp_name());
-    if let Err(e) = fs.copy_to_tmp(&src, &tmp, on_bytes) {
-        // R10: `AlreadyExists` means the name was already taken, so that file isn't ours.
-        let ours = e.kind() != io::ErrorKind::AlreadyExists;
-        let mut skip = Skip::from(e);
-        if ours {
-            skip.leftover = discard(fs, &tmp);
+    let tmp = dest.with_file_name(tmp_name());
+    let copied = in_folder(fs, &tmp, &mut || {
+        fs.copy_to_tmp(&src, &tmp, ctx.check_copies, on_bytes)
+    });
+    let hash = match copied {
+        Ok(hash) => hash,
+        Err(e) => {
+            // R10: `AlreadyExists` means the name was already taken, so that file isn't ours.
+            let ours = e.kind() != io::ErrorKind::AlreadyExists;
+            let mut skip = Skip::from(e);
+            if ours {
+                skip.leftover = discard(fs, &tmp);
+            }
+            return Err(skip);
         }
-        return Err(skip);
-    }
+    };
     let source_unchanged = || check_source(ctx, from, &src, expect, CHANGED_DURING);
     let placed = source_unchanged()
         .and_then(|()| verify_copy(fs, &tmp, expect))
-        .and_then(|()| {
-            if !ctx.check_copies {
-                return Ok(());
-            }
+        .and_then(|made| {
+            let Some(hash) = &hash else {
+                return Ok(made);
+            };
             ctx.sink.emit(Event::Checking { op, done: 0 });
-            let same = fs.same_bytes(&src, &tmp, Extent::Everything, &mut |done| {
+            let same = fs.holds(&tmp, hash, &mut |done| {
                 if done > 0 {
                     ctx.sink.emit(Event::Checking { op, done });
                 }
                 on_bytes(0)
             })?;
             if same {
-                return Ok(());
+                return Ok(made);
             }
             source_unchanged()?;
             Err(Skip::new(
@@ -1247,12 +1315,15 @@ fn copy(
                 "the copy was read back and is not the same as the source",
             ))
         })
-        .and_then(|()| put_in_place(ctx, to, &tmp, path, replace, moved_aside));
-    if let Err(mut skip) = placed {
-        skip.leftover = discard(fs, &tmp);
-        return Err(skip);
+        .and_then(|made| put_in_place(ctx, to, &tmp, path, replace, moved_aside).map(|()| made));
+    match placed {
+        Ok(made) if (made.readonly, made.hidden) == (expect.readonly, expect.hidden) => Ok(()),
+        Ok(_) => set_attributes(fs, &dest, expect),
+        Err(mut skip) => {
+            skip.leftover = discard(fs, &tmp);
+            Err(skip)
+        }
     }
-    set_attributes(fs, &dest, expect)
 }
 
 /// Ruling R12, for a copy that runs again after a lost connection: an earlier
@@ -1329,14 +1400,15 @@ fn stat_expected(ctx: &Ctx, side: Side, p: &Path) -> Result<Option<(Kind, Meta)>
     Ok(ctx.fs.stat(p)?)
 }
 
-/// Step 5: the copy has the source's size, and its time is within the tolerance.
-fn verify_copy(fs: &dyn Fs, tmp: &Path, expect: &Meta) -> Result<(), Skip> {
+/// Step 5: the copy has the source's size, and its time is within the
+/// tolerance. Returns what it has.
+fn verify_copy(fs: &dyn Fs, tmp: &Path, expect: &Meta) -> Result<Meta, Skip> {
     match fs.stat(tmp)? {
         Some((Kind::File, m))
             if m.size == expect.size
                 && m.mtime_ns.abs_diff(expect.mtime_ns) <= TIME_TOLERANCE_NS as u64 =>
         {
-            Ok(())
+            Ok(m)
         }
         _ => Err(Skip::new(
             ProblemKind::VerifyFailed,
@@ -1346,7 +1418,8 @@ fn verify_copy(fs: &dyn Fs, tmp: &Path, expect: &Meta) -> Result<(), Skip> {
 }
 
 /// Steps 6 and 7: moves the file at `replace` (or `path`) into the restore
-/// folder, then renames `tmp` to `path`. A file that appears at `path` in the
+/// folder, then renames `tmp` to `path`. Without `replace` nothing should be
+/// there, so it is looked at only when the name turns out to be taken. A file that appears at `path` in the
 /// meantime is moved into the restore folder too, and the rename tried once more.
 /// Each move into the restore folder sets `moved_aside` (ruling R14).
 fn put_in_place(
@@ -1359,6 +1432,13 @@ fn put_in_place(
 ) -> Result<(), Skip> {
     let (fs, root, bin) = (ctx.fs, ctx.roots.get(side), ctx.bins.get(side));
     let old = replace.unwrap_or(path);
+    let dest = path.to_os(root);
+    if replace.is_none() {
+        match fs.rename(tmp, &dest) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            other => return Ok(other?),
+        }
+    }
     match fs.stat(&old.to_os(root))? {
         None => {}
         Some((Kind::Dir, _)) => {
@@ -1372,7 +1452,6 @@ fn put_in_place(
             *moved_aside = true;
         }
     }
-    let dest = path.to_os(root);
     match fs.rename(tmp, &dest) {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             bin.stash_file(fs, path)?;
