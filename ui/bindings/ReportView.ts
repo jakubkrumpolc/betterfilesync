@@ -6,10 +6,18 @@ import type { Side } from "./Side";
 
 export type ReportView = { end: RunEndView, counts: DoneCountsView, problems: Array<ProblemView>, bytesCopied: number, 
 /**
+ * Files compared with their original after copying.
+ */
+checked: number, 
+/**
  * From start to end.
  */
 seconds: number, 
 /**
  * The same without pauses and lost connections.
  */
-activeSeconds: number, hasLog: boolean, restoreSides: Array<Side>, stateError: string | null, };
+activeSeconds: number, hasLog: boolean, restoreSides: Array<Side>, 
+/**
+ * Sides on an external drive, one for each drive.
+ */
+externalSides: Array<Side>, stateError: string | null, };

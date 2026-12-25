@@ -5,4 +5,8 @@ export type ActiveFileView = {
 /**
  * The place it keeps until it ends.
  */
-slot: number, path: string, action: LogAction, done: number, size: number, };
+slot: number, path: string, action: LogAction, done: number, size: number, 
+/**
+ * It is written, and now read back and compared.
+ */
+checking: boolean, };

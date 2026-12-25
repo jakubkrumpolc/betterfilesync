@@ -2,4 +2,4 @@
 import type { ReviewView } from "./ReviewView";
 import type { RowsUnder } from "./RowsUnder";
 
-export type SelectionResult = { review: ReviewView, rows: Array<RowsUnder>, };
+export type SelectionResult = { review: ReviewView, rows: Array<RowsUnder>, recentProblem: string | null, };

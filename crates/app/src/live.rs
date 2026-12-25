@@ -20,6 +20,7 @@ use crate::views::{
 use filesync_engine::{Event, Kind, OpKind, OpOutcome, Plan, ProblemKind, RelPath, RunEnd, Side};
 use folders::{Change, Folders};
 use log::Hits;
+pub(crate) use log::fold;
 use speed::Speed;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -51,6 +52,10 @@ struct OpProgress {
     /// The most bytes any attempt has written.
     done: u64,
     state: OpState,
+    /// It is written, and now compared with its original.
+    checking: bool,
+    /// A move that copies its file after all.
+    copies_instead: bool,
 }
 
 pub(crate) struct Run {
@@ -114,12 +119,13 @@ impl Default for Run {
     }
 }
 
-/// Whether an op moves a file, as the file counts mean it: copies and
-/// removed files, not folders and renames.
+/// Whether an op is about a file, as the file counts mean it: copied, moved
+/// and removed files, not folders and renames.
 fn is_file(kind: &OpKind) -> bool {
     matches!(
         kind,
         OpKind::Copy { .. }
+            | OpKind::Move { .. }
             | OpKind::Remove {
                 kind: Kind::File,
                 ..
@@ -127,10 +133,18 @@ fn is_file(kind: &OpKind) -> bool {
     )
 }
 
-/// The size of the file an op copies.
-fn size_of(kind: &OpKind) -> Option<u64> {
+/// The bytes an op is planned to copy.
+fn copy_size(kind: &OpKind) -> Option<u64> {
     match kind {
         OpKind::Copy { expect, .. } => Some(expect.size),
+        _ => None,
+    }
+}
+
+/// The size of the file an op copies or moves.
+fn size_of(kind: &OpKind) -> Option<u64> {
+    match kind {
+        OpKind::Copy { expect, .. } | OpKind::Move { expect, .. } => Some(expect.size),
         _ => None,
     }
 }
@@ -149,6 +163,7 @@ fn action_of(kind: &OpKind) -> LogAction {
         } => LogAction::RemoveFolder,
         OpKind::CreateDir { .. } => LogAction::CreateFolder,
         OpKind::Rename { .. } => LogAction::Rename,
+        OpKind::Move { .. } => LogAction::Move,
     }
 }
 
@@ -173,6 +188,8 @@ impl LiveRun {
             .map(|_| OpProgress {
                 done: 0,
                 state: OpState::Waiting,
+                checking: false,
+                copies_instead: false,
             })
             .collect();
         let mut run = self.lock();
@@ -241,9 +258,10 @@ impl Run {
                 Some(ActiveFileView {
                     slot: count(slot),
                     path: rel_display(kind.path()),
-                    action: action_of(kind),
+                    action: self.action(id, kind),
                     done: self.ops[id].done,
-                    size: size_of(kind).unwrap_or(0),
+                    size: copy_size(kind).unwrap_or(0),
+                    checking: self.ops[id].checking,
                 })
             })
             .collect()
@@ -269,6 +287,18 @@ impl Run {
             }
             Event::Bytes { op, op_done, done } => {
                 self.op_bytes(op, op_done, done, now);
+                return false;
+            }
+            Event::Checking { op } => {
+                if let Some(op) = self.ops.get_mut(op) {
+                    op.checking = true;
+                }
+                return false;
+            }
+            Event::CopiesInstead { op } => {
+                if let Some(op) = self.ops.get_mut(op) {
+                    op.copies_instead = true;
+                }
                 return false;
             }
             Event::OpFinished { op, outcome } => {
@@ -319,6 +349,7 @@ impl Run {
             return;
         };
         op.state = OpState::Active;
+        op.checking = false;
         self.folders.change(id, Change::Started);
         match self.slots.iter_mut().find(|s| s.is_none()) {
             Some(free) => *free = Some(count(id)),
@@ -333,6 +364,7 @@ impl Run {
         self.speed.add(self.active(now), more);
         if let Some(op) = self.ops.get_mut(id) {
             op.done = op_done;
+            op.checking = false;
             self.folders.change(id, Change::Bytes(more));
         }
     }
@@ -359,7 +391,9 @@ impl Run {
             }
         };
         op.state = state;
-        let unwritten = size_of(&planned.kind).unwrap_or(0).saturating_sub(op.done);
+        let unwritten = copy_size(&planned.kind)
+            .unwrap_or(0)
+            .saturating_sub(op.done);
         self.bytes_left = self.bytes_left.saturating_sub(unwritten);
         self.problems += u32::from(problem);
         self.not_done += u32::from(state == OpState::NotDone);
@@ -388,6 +422,15 @@ impl Run {
                 self.not_done += 1;
                 self.ended.push(count(id));
             }
+        }
+    }
+
+    /// What the op does, as far as is known by now.
+    fn action(&self, id: usize, kind: &OpKind) -> LogAction {
+        if self.ops[id].copies_instead {
+            LogAction::Copy
+        } else {
+            action_of(kind)
         }
     }
 

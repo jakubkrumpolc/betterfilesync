@@ -8,7 +8,7 @@ export type ProgressView = { state: RunStateView, bytesDone: number, bytesTotal:
  */
 bytesLeft: number, opsDone: number, opsTotal: number, 
 /**
- * Copied and removed files; folders and renames are only in the ops.
+ * Copied, moved and removed files; folders and renames are only in the ops.
  */
 filesDone: number, filesTotal: number, problems: number, 
 /**

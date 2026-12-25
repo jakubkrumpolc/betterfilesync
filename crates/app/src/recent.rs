@@ -41,7 +41,7 @@ pub struct RecentStore {
     no_save: Option<String>,
 }
 
-fn memo(folder: &FolderRef) -> SideMemo {
+pub fn memo(folder: &FolderRef) -> SideMemo {
     SideMemo {
         location: folder.location.clone(),
         path: folder.path.clone(),
@@ -189,7 +189,7 @@ impl RecentStore {
 mod tests {
     use super::*;
     use crate::settings::SettingsStore;
-    use filesync_engine::platform::{AwakeGuard, Device, Space};
+    use filesync_engine::platform::{AwakeGuard, Device, EjectError, Space};
     use filesync_engine::{DeviceKind, Platform};
     use std::io;
     use std::path::Path;
@@ -214,6 +214,9 @@ mod tests {
         }
         fn keep_awake(&self) -> io::Result<AwakeGuard> {
             Err(io::ErrorKind::Unsupported.into())
+        }
+        fn eject(&self, _: &Path) -> Result<(), EjectError> {
+            Err(EjectError::NotRemovable)
         }
     }
 

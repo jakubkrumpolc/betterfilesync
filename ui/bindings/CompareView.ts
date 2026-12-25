@@ -6,4 +6,4 @@ import type { SettingsProblem } from "./SettingsProblem";
 import type { SideView } from "./SideView";
 import type { Sides } from "./Sides";
 
-export type CompareView = { mode: Mode, sides: Sides<SideView>, review: ReviewView, rows: Array<FolderRowView>, settingsProblem: SettingsProblem | null, };
+export type CompareView = { mode: Mode, sides: Sides<SideView>, review: ReviewView, rows: Array<FolderRowView>, settingsProblem: SettingsProblem | null, recentProblem: string | null, };

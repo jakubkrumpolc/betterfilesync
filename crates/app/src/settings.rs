@@ -1,5 +1,5 @@
-//! The "always leave out" names the user added and the theme, saved as
-//! `settings.json`.
+//! The "always leave out" names the user added, the theme and how to compare
+//! and copy, saved as `settings.json`.
 
 use crate::views::{SettingsError, SettingsProblem, SettingsView, ThemeChoice};
 use filesync_engine::excludes::DEFAULT_EXCLUDES;
@@ -131,15 +131,36 @@ pub fn check_name(name: &str, existing: &[String]) -> Result<String, SettingsErr
 struct File {
     version: u32,
     always_leave_out: Vec<String>,
-    /// Missing in files from before 0.2.0.
-    #[serde(default)]
-    theme: ThemeChoice,
+    #[serde(flatten)]
+    choices: Choices,
+}
+
+/// Everything but the names. What a file from an earlier version lacks is as
+/// in a new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Choices {
+    pub theme: ThemeChoice,
+    /// Read every copy back and compare it with its original.
+    pub check_copies: bool,
+    /// Recognise moved and renamed files.
+    pub find_moves: bool,
+}
+
+impl Default for Choices {
+    fn default() -> Choices {
+        Choices {
+            theme: ThemeChoice::Auto,
+            check_copies: false,
+            find_moves: true,
+        }
+    }
 }
 
 pub struct SettingsStore {
     path: PathBuf,
     names: Vec<String>,
-    theme: ThemeChoice,
+    choices: Choices,
     no_save: Option<String>,
     problem: Option<SettingsProblem>,
 }
@@ -153,14 +174,14 @@ impl SettingsStore {
 
     fn read(path: PathBuf) -> SettingsStore {
         let loaded = load::<File>(&path);
-        let (names, theme) = loaded
+        let (names, choices) = loaded
             .data
-            .map(|f| (f.always_leave_out, f.theme))
+            .map(|f| (f.always_leave_out, f.choices))
             .unwrap_or_default();
         SettingsStore {
             path,
             names,
-            theme,
+            choices,
             no_save: loaded.no_save,
             problem: loaded.problem,
         }
@@ -188,19 +209,23 @@ impl SettingsStore {
             always_leave_out: self.names.clone(),
             built_in: DEFAULT_EXCLUDES.iter().map(|s| s.to_string()).collect(),
             problem: self.problem,
-            theme: self.theme,
+            theme: self.choices.theme,
+            check_copies: self.choices.check_copies,
+            find_moves: self.choices.find_moves,
         }
     }
 
-    pub fn theme(&self) -> ThemeChoice {
-        self.theme
+    pub fn choices(&self) -> Choices {
+        self.choices
     }
 
     /// A problem with the names stays: they are still missing.
-    pub fn set_theme(&mut self, theme: ThemeChoice) -> Result<(), SettingsError> {
+    pub fn choose(&mut self, change: impl FnOnce(&mut Choices)) -> Result<(), SettingsError> {
         self.refresh();
-        self.save(&self.names, theme)?;
-        self.theme = theme;
+        let mut choices = self.choices;
+        change(&mut choices);
+        self.save(&self.names, choices)?;
+        self.choices = choices;
         Ok(())
     }
 
@@ -209,7 +234,7 @@ impl SettingsStore {
         let name = check_name(name, &self.names)?;
         let mut names = self.names.clone();
         names.push(name);
-        self.save(&names, self.theme)?;
+        self.save(&names, self.choices)?;
         self.names = names;
         self.problem = None;
         Ok(())
@@ -227,13 +252,13 @@ impl SettingsStore {
         if names.len() == self.names.len() {
             return Ok(());
         }
-        self.save(&names, self.theme)?;
+        self.save(&names, self.choices)?;
         self.names = names;
         self.problem = None;
         Ok(())
     }
 
-    fn save(&self, names: &[String], theme: ThemeChoice) -> Result<(), SettingsError> {
+    fn save(&self, names: &[String], choices: Choices) -> Result<(), SettingsError> {
         if let Some(why) = &self.no_save {
             return Err(SettingsError::CouldNotSave {
                 detail: why.clone(),
@@ -242,7 +267,7 @@ impl SettingsStore {
         let file = File {
             version: 1,
             always_leave_out: names.to_vec(),
-            theme,
+            choices,
         };
         let bytes = serde_json::to_vec_pretty(&file).expect("settings serialize");
         write_atomic(&self.path, &bytes).map_err(|e| SettingsError::CouldNotSave {
@@ -302,12 +327,12 @@ mod tests {
         let mut s = SettingsStore::open(dir.path());
         assert_eq!(s.view().theme, ThemeChoice::Auto);
         s.add("keep").unwrap();
-        s.set_theme(ThemeChoice::Dark).unwrap();
+        s.choose(|c| c.theme = ThemeChoice::Dark).unwrap();
         s.add("new").unwrap();
         s.remove("keep").unwrap();
         let s = SettingsStore::open(dir.path());
         assert_eq!(
-            (s.theme(), s.names()),
+            (s.choices().theme, s.names()),
             (ThemeChoice::Dark, &["new".to_string()][..])
         );
     }
@@ -318,7 +343,8 @@ mod tests {
         let file = dir.path().join("settings.json");
         std::fs::write(&file, r#"{"version":1,"alwaysLeaveOut":["keep"]}"#).unwrap();
         let s = SettingsStore::open(dir.path());
-        assert_eq!((s.theme(), s.problem()), (ThemeChoice::Auto, None));
+        assert_eq!((s.choices(), s.problem()), (Choices::default(), None));
+        assert!(s.choices().find_moves && !s.choices().check_copies);
         assert_eq!(s.names(), ["keep"]);
     }
 
@@ -327,9 +353,30 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut s = SettingsStore::open(dir.path());
         std::fs::create_dir(dir.path().join("settings.json")).unwrap();
-        let got = s.set_theme(ThemeChoice::Light);
+        let got = s.choose(|c| c.theme = ThemeChoice::Light);
         assert!(matches!(got, Err(E::CouldNotSave { .. })));
-        assert_eq!(s.theme(), ThemeChoice::Auto);
+        assert_eq!(s.choices(), Choices::default());
+    }
+
+    #[test]
+    fn a_file_of_0_2_keeps_its_theme() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let old = r#"{"version":1,"alwaysLeaveOut":["keep"],"theme":"dark"}"#;
+        std::fs::write(&file, old).unwrap();
+        let mut s = SettingsStore::open(dir.path());
+        s.choose(|c| c.check_copies = true).unwrap();
+        s.choose(|c| c.find_moves = false).unwrap();
+        let s = SettingsStore::open(dir.path());
+        assert_eq!(
+            s.choices(),
+            Choices {
+                theme: ThemeChoice::Dark,
+                check_copies: true,
+                find_moves: false
+            }
+        );
+        assert_eq!(s.names(), ["keep"]);
     }
 
     /// The names are still lost, so the message about them stays.
@@ -338,7 +385,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("settings.json"), "{not json").unwrap();
         let mut s = SettingsStore::open(dir.path());
-        s.set_theme(ThemeChoice::Dark).unwrap();
+        s.choose(|c| c.theme = ThemeChoice::Dark).unwrap();
         assert_eq!(s.view().problem, Some(SettingsProblem::Damaged));
     }
 

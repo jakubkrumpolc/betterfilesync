@@ -5,9 +5,9 @@
 use filesync_engine::model::Meta;
 use filesync_engine::tree::{TreePage, TreeRow};
 use filesync_engine::{
-    Action, BlockReason, Blocked, Category, ConflictKind, Count, DeviceInfo, DeviceKind, FolderRef,
-    FolderRow, Guard, Kind, Mode, Note, PerSide, ProblemKind, RelPath, Resolution, RunEnd,
-    RunReport, Selection, Side, Summary, Totals, Warning, Way,
+    Action, BlockReason, Blocked, Category, ConflictKind, Count, DeviceInfo, DeviceKind,
+    DoneCounts, FolderRef, FolderRow, Guard, Kind, Location, Mode, Note, PerSide, ProblemKind,
+    RelPath, Resolution, RunEnd, RunReport, Selection, Side, Summary, Totals, Warning, Way,
 };
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -125,6 +125,8 @@ pub struct CountView {
 #[ts(export)]
 pub struct TotalsView {
     pub new: CountView,
+    /// Files that only get another path.
+    pub moved: CountView,
     pub changed: CountView,
     pub remove: CountView,
     pub same: CountView,
@@ -220,6 +222,7 @@ pub struct FolderRowView {
     pub key: String,
     pub loose_files: bool,
     pub new: u64,
+    pub moved: u64,
     pub changed: u64,
     pub remove: u64,
     pub conflicts: u64,
@@ -241,6 +244,8 @@ pub struct CompareView {
     pub rows: Vec<FolderRowView>,
     // Set when the "Always leave out" names didn't apply to this compare.
     pub settings_problem: Option<SettingsProblem>,
+    // Why this pair couldn't be put in Recent.
+    pub recent_problem: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -272,6 +277,8 @@ pub struct RowsUnder {
 pub struct SelectionResult {
     pub review: ReviewView,
     pub rows: Vec<RowsUnder>,
+    // Why what is left out won't be remembered.
+    pub recent_problem: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -304,10 +311,25 @@ pub struct MetaView {
 #[ts(export)]
 pub enum ActionView {
     Nothing,
-    Copy { to: Side },
-    Replace { on: Side },
-    Remove { from: Side },
-    RenameCase { on: Side },
+    Copy {
+        to: Side,
+    },
+    Replace {
+        on: Side,
+    },
+    Remove {
+        from: Side,
+    },
+    Move {
+        on: Side,
+    },
+    /// The path a moved file has now, when it is listed.
+    MoveAway {
+        on: Side,
+    },
+    RenameCase {
+        on: Side,
+    },
     KeepBoth,
 }
 
@@ -357,6 +379,8 @@ pub struct ItemRowView {
     pub folder_left_out: bool,
     pub left: Option<MetaView>,
     pub right: Option<MetaView>,
+    /// For a moved file, the path it has now.
+    pub moved_from: Option<String>,
     /// Folders above it.
     pub depth: u32,
     /// Where in the list the row of its folder is.
@@ -417,7 +441,7 @@ pub struct ProgressView {
     pub bytes_left: u64,
     pub ops_done: u32,
     pub ops_total: u32,
-    /// Copied and removed files; folders and renames are only in the ops.
+    /// Copied, moved and removed files; folders and renames are only in the ops.
     pub files_done: u32,
     pub files_total: u32,
     pub problems: u32,
@@ -433,6 +457,7 @@ pub struct ProgressView {
 pub enum LogAction {
     Copy,
     Replace,
+    Move,
     Remove,
     RemoveFolder,
     CreateFolder,
@@ -449,6 +474,8 @@ pub struct ActiveFileView {
     pub action: LogAction,
     pub done: u64,
     pub size: u64,
+    /// It is written, and now read back and compared.
+    pub checking: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -536,10 +563,12 @@ pub enum LogResult {
 #[ts(export)]
 pub struct LogRowView {
     pub path: String,
+    /// For a moved file, the path it had.
+    pub moved_from: Option<String>,
     pub action: LogAction,
     /// The side it was done on.
     pub to: Side,
-    /// Copies only.
+    /// Copies and moves only.
     pub size: Option<u64>,
     pub result: LogResult,
 }
@@ -588,6 +617,7 @@ pub struct DoneCountsView {
     pub removed: u64,
     pub removed_folders: u64,
     pub renamed: u64,
+    pub moved: u64,
     pub skipped: u64,
 }
 
@@ -608,13 +638,75 @@ pub struct ReportView {
     pub counts: DoneCountsView,
     pub problems: Vec<ProblemView>,
     pub bytes_copied: u64,
+    /// Files compared with their original after copying.
+    pub checked: u64,
     /// From start to end.
     pub seconds: f64,
     /// The same without pauses and lost connections.
     pub active_seconds: f64,
     pub has_log: bool,
     pub restore_sides: Vec<Side>,
+    /// Sides on an external drive, one for each drive.
+    pub external_sides: Vec<Side>,
     pub state_error: Option<String>,
+}
+
+/// What became of a request to unplug a drive safely.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export)]
+pub enum EjectOutcome {
+    Removed,
+    InUse,
+    NotRemovable,
+    /// It is not there, or another drive is in its place.
+    Gone,
+    Failed {
+        detail: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct HistorySideView {
+    pub device: DeviceView,
+    pub short_path: String,
+}
+
+/// A past transfer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct HistoryView {
+    pub id: String,
+    pub left: HistorySideView,
+    pub right: HistorySideView,
+    pub mode: Mode,
+    pub started_ms: i64,
+    /// Without pauses and lost connections. None for one from before 0.3.0.
+    pub seconds: Option<f64>,
+    pub end: RunEndView,
+    pub counts: DoneCountsView,
+    /// None for one from before 0.3.0.
+    pub bytes_copied: Option<u64>,
+    pub checked: u64,
+    pub has_log: bool,
+    /// Sides whose old files are still kept.
+    pub restore_sides: Vec<Side>,
+}
+
+/// The Recent list after a change, and why the change wasn't saved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RecentResult {
+    pub list: Vec<RecentView>,
+    pub problem: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -661,6 +753,10 @@ pub struct SettingsView {
     pub built_in: Vec<String>,
     pub problem: Option<SettingsProblem>,
     pub theme: ThemeChoice,
+    // Read every copy back and compare it with its original.
+    pub check_copies: bool,
+    // Recognise moved and renamed files.
+    pub find_moves: bool,
 }
 
 // Whether FileSync is light or dark. Auto follows the system.
@@ -778,6 +874,7 @@ fn count_view(c: &Count) -> CountView {
 fn totals_view(t: &Totals) -> TotalsView {
     TotalsView {
         new: count_view(&t.new),
+        moved: count_view(&t.moved),
         changed: count_view(&t.changed),
         remove: count_view(&t.remove),
         same: count_view(&t.same),
@@ -886,6 +983,7 @@ pub fn folder_row_view(r: &FolderRow) -> FolderRowView {
         key: r.key.as_str().to_string(),
         loose_files: r.loose_files,
         new: r.new,
+        moved: r.moved,
         changed: r.changed,
         remove: r.remove,
         conflicts: r.conflicts,
@@ -920,6 +1018,8 @@ pub fn action_view(a: Action) -> ActionView {
         Action::Remove(side) => ActionView::Remove { from: side },
         Action::RenameCase(side) => ActionView::RenameCase { on: side },
         Action::KeepBoth => ActionView::KeepBoth,
+        Action::Move(w) => ActionView::Move { on: to_side(w) },
+        Action::MoveAway(side) => ActionView::MoveAway { on: side },
     }
 }
 
@@ -957,7 +1057,7 @@ pub fn item_page(page: &TreePage, sel: &Selection) -> ItemPage {
     }
 }
 
-fn count(n: usize) -> u32 {
+pub(crate) fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
@@ -974,6 +1074,7 @@ fn item_row_view(row: &TreeRow, sel: &Selection) -> ItemRowView {
         folder_left_out: row.folder_left_out,
         left: row.left.as_ref().map(meta_view),
         right: row.right.as_ref().map(meta_view),
+        moved_from: row.moved_from.as_ref().map(rel_display),
         depth: count(row.depth),
         parent: row.parent.map(count),
         folder: row.folder.map(|f| FolderPartView {
@@ -987,27 +1088,56 @@ fn item_row_view(row: &TreeRow, sel: &Selection) -> ItemRowView {
     }
 }
 
-pub fn report_view(r: &RunReport, active_seconds: f64) -> ReportView {
-    let end = match r.end {
+pub fn end_view(end: RunEnd) -> RunEndView {
+    match end {
         RunEnd::Completed => RunEndView::Completed,
         RunEnd::Cancelled => RunEndView::Cancelled,
         RunEnd::DiskFull { side } => RunEndView::DiskFull { side },
+    }
+}
+
+pub fn counts_view(c: &DoneCounts) -> DoneCountsView {
+    DoneCountsView {
+        copied: c.copied,
+        replaced: c.replaced,
+        removed: c.removed,
+        removed_folders: c.removed_folders,
+        renamed: c.renamed,
+        moved: c.moved,
+        skipped: c.skipped,
+    }
+}
+
+/// The sides on an external drive; only the first of two on the same one.
+fn external_sides(folders: &PerSide<FolderRef>) -> Vec<Side> {
+    let drive = |side: Side| match &folders.get(side).location {
+        Location::Volume { serial, .. }
+            if folders.get(side).device.kind == DeviceKind::External =>
+        {
+            Some(*serial)
+        }
+        _ => None,
     };
+    let (left, right) = (drive(Side::Left), drive(Side::Right));
+    let mut sides = Vec::new();
+    if left.is_some() {
+        sides.push(Side::Left);
+    }
+    if right.is_some() && right != left {
+        sides.push(Side::Right);
+    }
+    sides
+}
+
+pub fn report_view(r: &RunReport, active_seconds: f64, folders: &PerSide<FolderRef>) -> ReportView {
     let restore_sides = [Side::Left, Side::Right]
         .into_iter()
         .filter(|s| r.restore_dirs.get(*s).is_some())
         .collect();
     let millis = (r.finished - r.started).num_milliseconds().max(0);
     ReportView {
-        end,
-        counts: DoneCountsView {
-            copied: r.counts.copied,
-            replaced: r.counts.replaced,
-            removed: r.counts.removed,
-            removed_folders: r.counts.removed_folders,
-            renamed: r.counts.renamed,
-            skipped: r.counts.skipped,
-        },
+        end: end_view(r.end),
+        counts: counts_view(&r.counts),
         problems: r
             .problems
             .iter()
@@ -1018,10 +1148,12 @@ pub fn report_view(r: &RunReport, active_seconds: f64) -> ReportView {
             })
             .collect(),
         bytes_copied: r.bytes_copied,
+        checked: r.checked,
         seconds: millis as f64 / 1000.0,
         active_seconds,
         has_log: r.log_path.is_some(),
         restore_sides,
+        external_sides: external_sides(folders),
         state_error: r.state_error.clone(),
     }
 }
@@ -1144,11 +1276,13 @@ mod tests {
         serde_json::from_value(json!({
             "outcomes": [],
             "end": "completed",
-            "counts": {"copied":1,"replaced":0,"removed":0,"removedFolders":0,"renamed":0,"skipped":0},
+            "counts": {"copied":1,"replaced":0,"removed":0,"removedFolders":0,"renamed":0,"moved":2,"skipped":0},
             "problems": [],
             "bytesCopied": 9,
             "restoreDirs": {"left": dir(restore.0), "right": dir(restore.1)},
             "movedAside": [],
+            "copiedInstead": [],
+            "checked": 1,
             "started": "2026-12-16T10:00:00+00:00",
             "finished": "2026-12-16T10:00:02.500+00:00",
             "logPath": log.then_some("log.txt"),
@@ -1157,13 +1291,50 @@ mod tests {
         .unwrap()
     }
 
+    /// Folders on external drives with these serials, or on this PC.
+    fn folders(left: Option<u32>, right: Option<u32>) -> PerSide<FolderRef> {
+        let folder = |serial: Option<u32>| FolderRef {
+            path: PathBuf::from("X:\\"),
+            location: Location::Volume {
+                serial: serial.unwrap_or(1),
+                rel: String::new(),
+            },
+            device: DeviceInfo {
+                kind: serial.map_or(DeviceKind::Internal, |_| DeviceKind::External),
+                name: "T7".into(),
+            },
+        };
+        PerSide::new(folder(left), folder(right))
+    }
+
+    #[test]
+    fn each_external_drive_can_be_removed_once() {
+        use Side::{Left, Right};
+        for (left, right, want) in [
+            (None, None, vec![]),
+            (Some(5), None, vec![Left]),
+            (None, Some(5), vec![Right]),
+            (Some(5), Some(6), vec![Left, Right]),
+            (Some(5), Some(5), vec![Left]),
+        ] {
+            assert_eq!(external_sides(&folders(left, right)), want);
+        }
+        let mut nas = folders(Some(5), None);
+        nas.left.location = Location::Network {
+            server: "nas".into(),
+            share: "s".into(),
+            rel: String::new(),
+        };
+        assert_eq!(external_sides(&nas), []);
+    }
+
     #[test]
     fn report_lists_restore_sides_left_first() {
-        let v = report_view(&report((true, true), true), 1.5);
+        let v = report_view(&report((true, true), true), 1.5, &folders(None, None));
         assert_eq!(v.restore_sides, vec![Side::Left, Side::Right]);
         assert!(v.has_log);
         assert_eq!((v.seconds, v.active_seconds), (2.5, 1.5));
-        let v = report_view(&report((false, true), false), 1.5);
+        let v = report_view(&report((false, true), false), 1.5, &folders(None, None));
         assert_eq!(v.restore_sides, vec![Side::Right]);
         assert!(!v.has_log);
         assert_eq!(v.bytes_copied, 9);
@@ -1173,7 +1344,7 @@ mod tests {
     fn negative_duration_is_zero() {
         let mut r = report((false, false), false);
         std::mem::swap(&mut r.started, &mut r.finished);
-        assert_eq!(report_view(&r, 0.0).seconds, 0.0);
+        assert_eq!(report_view(&r, 0.0, &folders(None, None)).seconds, 0.0);
     }
 
     #[test]

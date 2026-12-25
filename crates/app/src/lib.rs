@@ -2,6 +2,7 @@ pub mod commands;
 pub mod core;
 pub mod drives;
 pub mod folders;
+pub mod history;
 pub mod live;
 pub mod look;
 pub mod progress;
@@ -50,7 +51,10 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let core = Arc::new(AppCore::for_os(dir));
-    let theme = core::lock(&core.settings).theme();
+    let theme = core::lock(&core.settings).choices().theme;
+    // Reading many logs takes a moment, so it doesn't wait for History.
+    let first = Arc::clone(&core);
+    std::thread::spawn(move || first.take_over_logs());
     app.manage(core);
 
     let window = app.get_webview_window("main");
@@ -125,12 +129,20 @@ pub fn run() {
             commands::sync_speed,
             commands::open_log,
             commands::open_restore_folder,
+            commands::eject_drive,
+            commands::history_list,
+            commands::history_folders,
+            commands::history_log,
+            commands::open_history_log,
+            commands::open_history_restore_folder,
             commands::recent_list,
             commands::recent_remove,
             commands::settings_get,
             commands::settings_add,
             commands::settings_remove,
             commands::settings_set_theme,
+            commands::settings_set_check_copies,
+            commands::settings_set_find_moves,
         ])
         .run(tauri::generate_context!())
         .expect("error while running FileSync");

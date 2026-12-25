@@ -2,4 +2,4 @@
 import type { SettingsProblem } from "./SettingsProblem";
 import type { ThemeChoice } from "./ThemeChoice";
 
-export type SettingsView = { alwaysLeaveOut: Array<string>, builtIn: Array<string>, problem: SettingsProblem | null, theme: ThemeChoice, };
+export type SettingsView = { alwaysLeaveOut: Array<string>, builtIn: Array<string>, problem: SettingsProblem | null, theme: ThemeChoice, checkCopies: boolean, findMoves: boolean, };

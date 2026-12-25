@@ -14,10 +14,11 @@ use crate::look;
 use crate::progress::{self, PROGRESS_EVERY, TaskbarStatus, Throttle};
 use crate::settings::SettingsStore;
 use crate::views::{
-    AppError, CompareOutcome, DeviceTile, FolderRowView, FolderStatus, ItemPage, ItemQueryView,
-    LiveFolderPage, LogPage, LogQuery, ProgressView, RecentView, ScanProgressView, SelectionResult,
-    SettingsError, SettingsProblem, SettingsResult, SettingsView, SpeedView, SyncOutcome,
-    ThemeChoice, UnreachableReason, WindowLook, display_path,
+    AppError, CompareOutcome, DeviceTile, EjectOutcome, FolderRowView, FolderStatus, HistoryView,
+    ItemPage, ItemQueryView, LiveFolderPage, LogPage, LogQuery, ProgressView, RecentResult,
+    RecentView, ScanProgressView, SelectionResult, SettingsError, SettingsProblem, SettingsResult,
+    SettingsView, Sides, SpeedView, SyncOutcome, ThemeChoice, UnreachableReason, WindowLook,
+    display_path,
 };
 use filesync_engine::excludes::DEFAULT_EXCLUDES;
 use filesync_engine::platform::WAKE_TIMEOUT;
@@ -337,8 +338,72 @@ pub async fn open_restore_folder(
     .map_err(io)?
 }
 
-/// Opens `path` with its default app. Only paths from the core's last
-/// report come here, never one from the interface.
+/// Makes `side`'s external drive safe to unplug.
+#[tauri::command]
+pub async fn eject_drive(core: Core<'_>, side: Side) -> Result<EjectOutcome, AppError> {
+    blocking(Arc::clone(&core), move |core| core.eject(side))
+        .await
+        .map_err(io)?
+}
+
+/// Past transfers, newest first.
+#[tauri::command]
+pub async fn history_list(core: Core<'_>) -> Result<Vec<HistoryView>, AppError> {
+    blocking(Arc::clone(&core), AppCore::history)
+        .await
+        .map_err(io)
+}
+
+/// Where the folders of a past transfer are now.
+#[tauri::command]
+pub async fn history_folders(
+    core: Core<'_>,
+    id: String,
+) -> Result<Sides<Option<String>>, AppError> {
+    blocking(Arc::clone(&core), move |core| core.history_folders(&id))
+        .await
+        .map_err(io)?
+}
+
+#[tauri::command]
+pub async fn history_log(core: Core<'_>, id: String, query: LogQuery) -> Result<LogPage, AppError> {
+    blocking(Arc::clone(&core), move |core| core.history_log(&id, &query))
+        .await
+        .map_err(io)?
+}
+
+/// Opens the log of a past transfer. `NotApplicable` when it has none.
+#[tauri::command]
+pub async fn open_history_log(app: AppHandle, core: Core<'_>, id: String) -> Result<(), AppError> {
+    blocking(Arc::clone(&core), move |core| {
+        let path = core.history_log_path(&id).ok_or(AppError::NotApplicable)?;
+        open_path(&app, &path)
+    })
+    .await
+    .map_err(io)?
+}
+
+/// Opens the old files a past transfer kept on `side`. `NotApplicable` when
+/// they are gone or their drive isn't connected.
+#[tauri::command]
+pub async fn open_history_restore_folder(
+    app: AppHandle,
+    core: Core<'_>,
+    id: String,
+    side: Side,
+) -> Result<(), AppError> {
+    blocking(Arc::clone(&core), move |core| {
+        let path = core
+            .history_restore_dir(&id, side)?
+            .ok_or(AppError::NotApplicable)?;
+        open_path(&app, &path)
+    })
+    .await
+    .map_err(io)?
+}
+
+/// Opens `path` with its default app. Only paths the core made come here,
+/// never one from the interface.
 fn open_path(app: &AppHandle, path: &Path) -> Result<(), AppError> {
     app.opener()
         .open_path(display_path(path), None::<&str>)
@@ -359,18 +424,19 @@ pub async fn recent_list(app: AppHandle) -> Vec<RecentView> {
 
 /// The list after removing `id`. If that can't be saved, the entry stays.
 #[tauri::command]
-pub async fn recent_remove(app: AppHandle, id: String) -> Vec<RecentView> {
+pub async fn recent_remove(app: AppHandle, id: String) -> RecentResult {
     blocking(core_of(&app), move |core| {
         let mut recent = lock(&core.recent);
-        if let Err(e) = recent.remove(&id) {
-            log_failure("recent_remove", &e.to_string());
+        let problem = recent.remove(&id).err().map(|e| e.to_string());
+        RecentResult {
+            list: recent.views(core.engine.platform()),
+            problem,
         }
-        recent.views(core.engine.platform())
     })
     .await
-    .unwrap_or_else(|detail| {
-        log_failure("recent_remove", &detail);
-        Vec::new()
+    .unwrap_or_else(|detail| RecentResult {
+        list: Vec::new(),
+        problem: Some(detail),
     })
 }
 
@@ -382,7 +448,7 @@ pub async fn settings_get(app: AppHandle) -> SettingsView {
         settings.refresh();
         // The file may have been unreadable when FileSync started.
         if let Some(window) = window {
-            look::set_theme(&window, settings.theme());
+            look::set_theme(&window, settings.choices().theme);
         }
         settings.view()
     })
@@ -394,6 +460,8 @@ pub async fn settings_get(app: AppHandle) -> SettingsView {
             built_in: DEFAULT_EXCLUDES.iter().map(|s| s.to_string()).collect(),
             problem: Some(SettingsProblem::Unreadable),
             theme: ThemeChoice::Auto,
+            check_copies: false,
+            find_moves: true,
         }
     })
 }
@@ -413,11 +481,27 @@ pub async fn settings_remove(app: AppHandle, name: String) -> SettingsResult {
 pub async fn settings_set_theme(app: AppHandle, theme: ThemeChoice) -> SettingsResult {
     let window = app.get_webview_window("main");
     edit_settings(app, "settings_set_theme", move |s| {
-        s.set_theme(theme)?;
+        s.choose(|c| c.theme = theme)?;
         if let Some(window) = window {
             look::set_theme(&window, theme);
         }
         Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn settings_set_check_copies(app: AppHandle, on: bool) -> SettingsResult {
+    edit_settings(app, "settings_set_check_copies", move |s| {
+        s.choose(|c| c.check_copies = on)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn settings_set_find_moves(app: AppHandle, on: bool) -> SettingsResult {
+    edit_settings(app, "settings_set_find_moves", move |s| {
+        s.choose(|c| c.find_moves = on)
     })
     .await
 }

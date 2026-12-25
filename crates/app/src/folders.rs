@@ -175,6 +175,9 @@ mod tests {
         fn keep_awake(&self) -> io::Result<filesync_engine::platform::AwakeGuard> {
             Err(io::ErrorKind::Unsupported.into())
         }
+        fn eject(&self, _: &Path) -> Result<(), filesync_engine::EjectError> {
+            Err(filesync_engine::EjectError::NotRemovable)
+        }
     }
 
     const T: Duration = Duration::from_secs(10);

@@ -270,6 +270,7 @@ fn opt_in_only_for_deleted_on_right() {
         right: env.right.clone(),
         mode: Mode::Update,
         always_leave_out: vec![],
+        find_moves: false,
     };
     let c = env
         .core
@@ -384,6 +385,9 @@ impl Platform for CountingPlatform {
     }
     fn keep_awake(&self) -> io::Result<AwakeGuard> {
         self.inner.keep_awake()
+    }
+    fn eject(&self, path: &Path) -> Result<(), filesync_engine::EjectError> {
+        self.inner.eject(path)
     }
 }
 

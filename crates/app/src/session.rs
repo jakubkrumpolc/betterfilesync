@@ -60,6 +60,7 @@ impl Session {
         SelectionResult {
             review: self.review(),
             rows,
+            recent_problem: None,
         }
     }
 

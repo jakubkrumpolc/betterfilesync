@@ -2,7 +2,7 @@
 //! up to the root when it happens, so a page of rows costs nothing but the
 //! rows, however many files there are.
 
-use super::{is_file, size_of};
+use super::{copy_size, is_file};
 use crate::views::{LiveFolderPage, LiveFolderState, LiveFolderView, rel_display};
 use filesync_engine::{Kind, OpKind, Plan, RelPath};
 use std::collections::{HashMap, HashSet};
@@ -149,7 +149,7 @@ impl Folders {
                 loose: !about_folder,
                 file: is_file(&op.kind),
             };
-            let bytes = size_of(&op.kind).unwrap_or(0);
+            let bytes = copy_size(&op.kind).unwrap_or(0);
             f.up_from(&place, |tally| tally.plan(place.file, bytes));
             f.places.push(place);
         }

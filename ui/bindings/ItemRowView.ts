@@ -13,6 +13,10 @@ export type ItemRowView = { path: string, key: string, kind: Kind, category: Cat
  */
 folderLeftOut: boolean, left: MetaView | null, right: MetaView | null, 
 /**
+ * For a moved file, the path it has now.
+ */
+movedFrom: string | null, 
+/**
  * Folders above it.
  */
 depth: number, 

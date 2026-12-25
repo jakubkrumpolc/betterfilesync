@@ -2,13 +2,14 @@
 //! it across threads, so all state sits behind mutexes.
 //!
 //! Lock order: when more than one lock is held, take `session`, then
-//! `recent`, then `settings`. `running` (the sync's controls) may be taken
+//! `recent`, then `history`, then `settings`. `running` (the sync's controls) may be taken
 //! while `session` is held, and no other lock is taken while it is held. No
 //! lock is held while `Engine::compare` or a sync runs, nor while sync
 //! progress is sent: a compare or a sync can take minutes, and the controls
 //! (or the progress callback) must be able to use the core meanwhile. The
 //! sync lives in the `sync` submodule.
 
+use crate::history::HistoryStore;
 use crate::live::LiveRun;
 use crate::recent::RecentStore;
 use crate::session::Session;
@@ -29,6 +30,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod history;
 mod sync;
 
 /// The most rows one `query_items` call returns.
@@ -71,6 +73,7 @@ pub struct AppCore {
     pub engine: Engine,
     pub recent: Mutex<RecentStore>,
     pub settings: Mutex<SettingsStore>,
+    pub(crate) history: Mutex<HistoryStore>,
     /// The last finished compare. A sync marks it `syncing` under this lock
     /// and clears the mark when it ends; while it is set, `compare` and the
     /// selection methods return `Busy`.
@@ -90,6 +93,7 @@ impl AppCore {
             engine: Engine::with_parts(data_dir.clone(), platform, fs),
             recent: Mutex::new(RecentStore::open(&data_dir)),
             settings: Mutex::new(SettingsStore::open(&data_dir)),
+            history: Mutex::new(HistoryStore::open(&data_dir)),
             session: Mutex::new(None),
             compare_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             running: Mutex::new(None),
@@ -124,16 +128,21 @@ impl AppCore {
         }
         let cancel = Arc::new(AtomicBool::new(false));
         *lock(&self.compare_cancel) = Arc::clone(&cancel);
-        let (always_leave_out, settings_problem) = {
+        let (always_leave_out, settings_problem, find_moves) = {
             let mut settings = lock(&self.settings);
             settings.refresh();
-            (settings.names().to_vec(), settings.problem())
+            (
+                settings.names().to_vec(),
+                settings.problem(),
+                settings.choices().find_moves,
+            )
         };
         let req = CompareRequest {
             left: PathBuf::from(left),
             right: PathBuf::from(right),
             mode,
             always_leave_out,
+            find_moves,
         };
         let compared = match self.engine.compare(&req, progress, &cancel) {
             Ok(c) => c,
@@ -159,7 +168,7 @@ impl AppCore {
         if slot.as_ref().is_some_and(|s| s.syncing) {
             return Err(AppError::Busy);
         }
-        let (recent_id, left_out) = self.remember(&compared);
+        let (recent_id, left_out, recent_problem) = self.remember(&compared);
         let session = Session {
             compared: Arc::new(compared),
             selection: Selection {
@@ -181,6 +190,7 @@ impl AppCore {
             review: session.review(),
             rows: session.rows(&RelPath::root()),
             settings_problem,
+            recent_problem,
         };
         *slot = Some(session);
         *lock(&self.live) = Arc::default();
@@ -200,16 +210,20 @@ impl AppCore {
             .map_or(u64::MAX, |s| s.free)
     }
 
-    /// Puts the pair at the front of Recent. Returns its id and the keys
-    /// left out last time, skipping any that fail `checked_rel` and the root.
-    /// Saving is best effort: a Recent file that can't be written must not
-    /// stop a compare; the choices are then only not remembered.
-    fn remember(&self, c: &Compared) -> (String, BTreeSet<Key>) {
+    /// Puts the pair at the front of Recent. Returns its id, the keys left
+    /// out last time, skipping any that fail `checked_rel` and the root, and
+    /// why Recent couldn't be saved. That must not stop a compare; the
+    /// choices are then only not remembered.
+    fn remember(&self, c: &Compared) -> (String, BTreeSet<Key>, Option<String>) {
         let (left, right) = (&c.sides.left, &c.sides.right);
         let mut recent = lock(&self.recent);
-        let id = recent
-            .upsert(left, right, c.mode, now_ms())
-            .unwrap_or_else(|_| RecentStore::pair_id(&left.location, &right.location));
+        let (id, problem) = match recent.upsert(left, right, c.mode, now_ms()) {
+            Ok(id) => (id, None),
+            Err(e) => {
+                let id = RecentStore::pair_id(&left.location, &right.location);
+                (id, Some(e.to_string()))
+            }
+        };
         let left_out = recent
             .find(&id)
             .map(|e| {
@@ -221,7 +235,7 @@ impl AppCore {
                     .collect()
             })
             .unwrap_or_default();
-        (id, left_out)
+        (id, left_out, problem)
     }
 
     /// The folder rows under `parent` (a row's path; `""` is the root).
@@ -251,11 +265,22 @@ impl AppCore {
             return Err(AppError::Busy);
         }
         edit(session)?;
+        let mut result = session.result(&expanded);
         if save_left_out {
             let keys = session.left_out_keys();
-            let _ = lock(&self.recent).set_left_out(&session.recent_id, keys);
+            let c = &session.compared;
+            let mut recent = lock(&self.recent);
+            // It is missing when the compare couldn't save it.
+            let saved = match recent.find(&session.recent_id) {
+                Some(_) => Ok(()),
+                None => recent
+                    .upsert(&c.sides.left, &c.sides.right, c.mode, now_ms())
+                    .map(|_| ()),
+            }
+            .and_then(|()| recent.set_left_out(&session.recent_id, keys));
+            result.recent_problem = saved.err().map(|e| e.to_string());
         }
-        Ok(session.result(&expanded))
+        Ok(result)
     }
 
     /// Leaves out (or puts back) the item at `key` and everything under it.
@@ -369,7 +394,7 @@ mod tests {
     use crate::views::SyncOutcome;
     use filesync_engine::fs::RealFs;
     use filesync_engine::platform::{
-        self, AwakeGuard, Device, FolderRef, Location, Platform, Space,
+        self, AwakeGuard, Device, EjectError, FolderRef, Location, Platform, Space,
     };
     use std::io;
 
@@ -575,6 +600,9 @@ mod tests {
         }
         fn keep_awake(&self) -> io::Result<AwakeGuard> {
             self.real.keep_awake()
+        }
+        fn eject(&self, path: &Path) -> Result<(), EjectError> {
+            self.real.eject(path)
         }
     }
 

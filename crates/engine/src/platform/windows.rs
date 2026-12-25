@@ -328,7 +328,7 @@ fn removable_parent(node: u32) -> Option<u32> {
             0,
         )
     })?;
-    (capabilities & CM_DEVCAP_REMOVABLE.0 as u32 != 0).then_some(parent)
+    (capabilities & CM_DEVCAP_REMOVABLE.0 != 0).then_some(parent)
 }
 
 /// The drive letter to eject for a folder at `path`. Never one of a drive

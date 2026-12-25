@@ -50,7 +50,7 @@ fn plan(kinds: Vec<OpKind>) -> Arc<Plan> {
             op(id, &key, kind)
         })
         .collect();
-    let bytes_total = ops.iter().map(|o| size_of(&o.kind).unwrap_or(0)).sum();
+    let bytes_total = ops.iter().map(|o| copy_size(&o.kind).unwrap_or(0)).sum();
     Arc::new(Plan { ops, bytes_total })
 }
 

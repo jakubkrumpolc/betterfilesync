@@ -1,9 +1,9 @@
 //! The log's rows: what ended, in that order, searched and filtered.
 
-use super::{LiveRun, OpState, Run, action_of, count, lock, size_of};
-use crate::views::{LogFilter, LogPage, LogQuery, LogRowView, rel_display};
+use super::{LiveRun, OpState, Run, count, lock, size_of};
+use crate::views::{LogAction, LogFilter, LogPage, LogQuery, LogRowView, rel_display};
 use filesync_engine::plan::Op;
-use filesync_engine::{Plan, RelPath};
+use filesync_engine::{OpKind, Plan, RelPath};
 
 /// The log entries one search found so far. The log only grows, so the same
 /// search goes on where it stopped.
@@ -31,6 +31,7 @@ fn matches(op: &Op, needle: &str) -> bool {
         || key.contains(needle)
         // A "Keep both" copy has another name than its item.
         || (path.as_str().len() != key.len() && path.key().as_str().contains(needle))
+        || matches!(&op.kind, OpKind::Move { from, .. } if from.key().as_str().contains(needle))
 }
 
 impl LiveRun {
@@ -73,7 +74,7 @@ fn search(plan: &Plan, needle: &str, mut ids: Vec<u32>) -> Vec<u32> {
 }
 
 /// As keys are folded, but with the slashes at the ends kept.
-fn fold(search: &str) -> String {
+pub(crate) fn fold(search: &str) -> String {
     let slashed = search.replace('\\', "/");
     let core = RelPath::new(&slashed).key().as_str().to_string();
     if core.is_empty() {
@@ -98,9 +99,16 @@ impl Run {
                 .take(limit)
                 .map(|&id| {
                     let kind = &plan.ops[id as usize].kind;
+                    let action = self.action(id as usize, kind);
                     LogRowView {
                         path: rel_display(kind.path()),
-                        action: action_of(kind),
+                        moved_from: match kind {
+                            OpKind::Move { from, .. } if action == LogAction::Move => {
+                                Some(rel_display(from))
+                            }
+                            _ => None,
+                        },
+                        action,
                         to: kind.target_side(),
                         size: size_of(kind),
                         result: self.result(id as usize),

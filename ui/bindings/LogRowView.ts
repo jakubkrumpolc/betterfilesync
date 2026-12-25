@@ -3,12 +3,16 @@ import type { LogAction } from "./LogAction";
 import type { LogResult } from "./LogResult";
 import type { Side } from "./Side";
 
-export type LogRowView = { path: string, action: LogAction, 
+export type LogRowView = { path: string, 
+/**
+ * For a moved file, the path it had.
+ */
+movedFrom: string | null, action: LogAction, 
 /**
  * The side it was done on.
  */
 to: Side, 
 /**
- * Copies only.
+ * Copies and moves only.
  */
 size: number | null, result: LogResult, };

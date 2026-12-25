@@ -135,6 +135,10 @@ pub enum Event {
     Checking {
         op: usize,
     },
+    /// The move `op` copies its file after all ([`RunReport::copied_instead`]).
+    CopiesInstead {
+        op: usize,
+    },
     /// Closes an op: one that started, or one held back by ruling R9. A copy
     /// stopped by cancel or a full disk ends `NotRun`.
     OpFinished {
@@ -222,7 +226,7 @@ pub enum RunEnd {
 
 /// What a run did, for the Done screen.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct DoneCounts {
     /// Files copied where there was none.
     pub copied: u64,
@@ -634,6 +638,7 @@ impl Ctx<'_> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(op);
+        self.sink.emit(Event::CopiesInstead { op });
     }
 
     /// Adds `n` bytes of `op`, which has now written `op_done`, to the run's

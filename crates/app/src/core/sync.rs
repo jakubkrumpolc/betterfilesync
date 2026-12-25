@@ -5,11 +5,12 @@ use super::{AppCore, QUERY_LIMIT_MAX, checked_rel, lock};
 use crate::live::LiveRun;
 use crate::progress::ProgressSink;
 use crate::views::{
-    AppError, LiveFolderPage, LogPage, LogQuery, ProgressView, SpeedView, SyncOutcome, guard_view,
-    report_view,
+    AppError, EjectOutcome, LiveFolderPage, LogPage, LogQuery, ProgressView, SpeedView,
+    SyncOutcome, guard_view, report_view,
 };
 use filesync_engine::{
-    CompareError, Control, ExecOptions, PerSide, Side, SyncError, wait_until_reachable,
+    CompareError, Control, DeviceKind, EjectError, ExecOptions, FolderRef, PerSide, Side,
+    SyncError, wait_until_reachable,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -73,6 +74,8 @@ impl AppCore {
         *lock(&self.live) = Arc::clone(&live);
         let sink = ProgressSink::new(Arc::clone(&live), progress);
         sink.connecting();
+        // Before this run has a log, or it would be taken over as well.
+        self.take_over_logs();
         let sides = &compared.sides;
         let paths = PerSide::new(sides.left.path.clone(), sides.right.path.clone());
         match wait_until_reachable(&paths, &running.wait_cancel) {
@@ -92,11 +95,15 @@ impl AppCore {
         if running.wait_cancel.load(Ordering::SeqCst) {
             return Ok(SyncOutcome::CancelledBeforeStart);
         }
+        let opts = ExecOptions {
+            check_copies: lock(&self.settings).choices().check_copies,
+            ..ExecOptions::default()
+        };
         let result = self.engine.sync(
             &compared,
             &selection,
             confirmed,
-            &ExecOptions::default(),
+            &opts,
             &running.control,
             &sink,
         );
@@ -106,7 +113,9 @@ impl AppCore {
         }
         Ok(match result {
             Ok(report) => {
-                let view = report_view(&report, live.seconds(Instant::now()));
+                let seconds = live.seconds(Instant::now());
+                let view = report_view(&report, seconds, &compared.sides);
+                self.record(&compared, &report, seconds);
                 // `compare` does not replace a syncing session, so this is
                 // still the one synced.
                 if let Some(session) = lock(&self.session).as_mut() {
@@ -122,6 +131,33 @@ impl AppCore {
             },
             Err(SyncError::FolderGone { side }) => SyncOutcome::FolderGone { side },
             Err(SyncError::FolderChanged { side }) => SyncOutcome::FolderChanged { side },
+        })
+    }
+
+    /// Makes `side`'s external drive safe to unplug. Not while a sync runs,
+    /// and only if it is still the drive that was compared.
+    pub fn eject(&self, side: Side) -> Result<EjectOutcome, AppError> {
+        let folder = {
+            let slot = lock(&self.session);
+            let session = slot.as_ref().ok_or(AppError::NoSession)?;
+            if session.syncing {
+                return Err(AppError::Busy);
+            }
+            session.compared.sides.get(side).clone()
+        };
+        if folder.device.kind != DeviceKind::External {
+            return Ok(EjectOutcome::NotRemovable);
+        }
+        let platform = self.engine.platform();
+        let same = |now: FolderRef| now.location.id() == folder.location.id();
+        if !platform.resolve(&folder.path).is_ok_and(same) {
+            return Ok(EjectOutcome::Gone);
+        }
+        Ok(match platform.eject(&folder.path) {
+            Ok(()) => EjectOutcome::Removed,
+            Err(EjectError::InUse) => EjectOutcome::InUse,
+            Err(EjectError::NotRemovable) => EjectOutcome::NotRemovable,
+            Err(EjectError::Other(detail)) => EjectOutcome::Failed { detail },
         })
     }
 

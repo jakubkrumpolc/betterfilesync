@@ -2,8 +2,8 @@
 
 use crate::{fmt_bytes, plural};
 use filesync_engine::{
-    BlockReason, Compared, DoneCounts, Guard, Mode, Problem, ProblemKind, RelPath, RunEnd, Side,
-    Summary, Warning,
+    BlockReason, Compared, Guard, Mode, ProblemKind, RelPath, RunEnd, RunReport, Side, Summary,
+    Warning,
 };
 
 /// The device's name, or `Unknown device` when the platform has none.
@@ -231,17 +231,9 @@ pub fn copy_speed_line(bytes: u64, seconds: f64) -> Option<String> {
 
 /// The closing block: the end line, the copy speed, one line per problem, a
 /// warning when the run's state could not be saved, and the log path.
-pub fn closing_text(
-    c: &Compared,
-    end: &RunEnd,
-    counts: &DoneCounts,
-    speed: Option<String>,
-    checked: u64,
-    problems: &[Problem],
-    state_error: Option<&str>,
-    log: Option<&std::path::Path>,
-) -> String {
-    let head = match end {
+pub fn closing_text(c: &Compared, r: &RunReport, speed: Option<String>) -> String {
+    let counts = &r.counts;
+    let head = match &r.end {
         RunEnd::Completed => "Done.".to_string(),
         RunEnd::Cancelled => "Cancelled.".to_string(),
         RunEnd::DiskFull { side } => format!("Stopped: {} is full.", device_name(c, *side)),
@@ -255,24 +247,24 @@ pub fn closing_text(
         lines.push(format!("Moved {moved} without copying."));
     }
     lines.extend(speed);
-    if checked > 0 {
-        let checked = plural(checked, "file", "files");
+    if r.checked > 0 {
+        let checked = plural(r.checked, "file", "files");
         lines.push(format!("Checked {checked} against the original."));
     }
-    lines.extend(problems.iter().map(|p| {
+    lines.extend(r.problems.iter().map(|p| {
         format!(
             "Skipped: {}: {}",
             p.path.as_str(),
             problem_text(p.kind, &p.detail)
         )
     }));
-    if let Some(e) = state_error {
+    if let Some(e) = &r.state_error {
         lines.push(format!(
             "Warning: couldn't save this sync's record: {e}. \
              The next compare may show changes that were already synced."
         ));
     }
-    if let Some(log) = log {
+    if let Some(log) = &r.log_path {
         lines.push(format!("Log: {}", log.display()));
     }
     lines.join("\n")

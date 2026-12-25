@@ -310,16 +310,7 @@ fn sync(
         .map_or(0.0, |d| d.as_secs_f64());
     println!(
         "{}",
-        closing_text(
-            c,
-            &report.end,
-            &report.counts,
-            copy_speed_line(report.bytes_copied, seconds),
-            report.checked,
-            &report.problems,
-            report.state_error.as_deref(),
-            report.log_path.as_deref()
-        )
+        closing_text(c, &report, copy_speed_line(report.bytes_copied, seconds))
     );
     Ok(match report.end {
         RunEnd::Completed if report.problems.is_empty() => 0,
