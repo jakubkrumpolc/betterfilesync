@@ -238,6 +238,9 @@ impl Walk<'_> {
     /// carrying on would show it with fewer entries than it has.
     fn list(&self, folder: Folder, found: &mut Found) -> Result<Vec<Folder>, ScanError> {
         let mut inside = Vec::new();
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(ScanError::Cancelled);
+        }
         let listing = match std::fs::read_dir(&folder.os) {
             Ok(listing) => listing,
             Err(e) if folder.path.as_str().is_empty() => return Err(self.unreachable(e)),

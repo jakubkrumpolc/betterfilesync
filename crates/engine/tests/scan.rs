@@ -198,6 +198,34 @@ fn a_file_changed_through_its_other_name_has_its_real_size() {
     assert_eq!((b.size, b.mtime_ns), (17, (T0 + 60) * 1_000_000_000));
 }
 
+/// The share of another Windows PC passes on the listing of its NTFS drive.
+#[cfg(windows)]
+#[test]
+fn a_file_changed_through_its_other_name_has_its_true_size_on_a_share() {
+    let d = tempfile::tempdir().unwrap();
+    let share = d.path().to_string_lossy().replacen(":\\", "$\\", 1);
+    let share = std::path::PathBuf::from(format!(r"\\localhost\{share}"));
+    write_file(d.path(), "a.txt", b"one", T0);
+    if !share.join("a.txt").exists() {
+        eprintln!("not tested: this PC doesn't share its drives with itself");
+        return;
+    }
+    mkdir(d.path(), "in");
+    std::fs::hard_link(d.path().join("a.txt"), d.path().join("in/b.txt")).unwrap();
+    write_file(d.path(), "a.txt", b"one and much more", T0 + 60);
+    let t = scan_ok(&share);
+    let b = &t.entries[&key("in/b.txt")].meta;
+    assert_eq!((b.size, b.mtime_ns), (17, (T0 + 60) * 1_000_000_000));
+}
+
+#[test]
+fn cancel_is_noticed_in_a_folder_without_entries() {
+    let d = tempfile::tempdir().unwrap();
+    let ex = Excludes::new(&[]);
+    let r = scan(d.path(), &ex, &|_| {}, &AtomicBool::new(true));
+    assert!(matches!(r, Err(ScanError::Cancelled)));
+}
+
 #[test]
 fn a_scan_agrees_with_a_look_at_each_file() {
     let d = tempfile::tempdir().unwrap();

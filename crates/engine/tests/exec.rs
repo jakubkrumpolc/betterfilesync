@@ -1127,6 +1127,45 @@ fn a_file_costs_few_calls() {
     assert_eq!(methods, all);
 }
 
+/// Samba shows names that start with a dot as hidden, such as the temporary
+/// file's.
+#[test]
+fn a_hidden_file_stays_hidden_when_its_temporary_file_already_looked_so() {
+    let (l, r) = dirs();
+    write_file(l.path(), "h.txt", b"hidden", T0);
+    RealFs
+        .set_attributes(&l.path().join("h.txt"), false, true)
+        .unwrap();
+    let hide = |p: &Path, hidden| RealFs.set_attributes(p, false, hidden);
+    let fs = HookFs::default()
+        .after_copy(move |_, tmp| hide(tmp, true).unwrap())
+        .before_rename(move |tmp, _| hide(tmp, false));
+    let rep = run(&l, &r, &mirror_plan(&l, &r), &fs);
+    assert_eq!(rep.problems, []);
+    let (_, there) = RealFs.stat(&r.path().join("h.txt")).unwrap().unwrap();
+    assert!(there.hidden);
+}
+
+/// Windows says "network path not found" for a lost share, which looks like a
+/// missing folder.
+#[test]
+fn a_copy_that_starts_again_leaves_nothing_of_the_first_try() {
+    let (l, r) = dirs();
+    write_file(l.path(), "a.txt", b"all of it", T0);
+    let first = AtomicBool::new(true);
+    let fs = HookFs::default().before_copy(move |_, tmp| {
+        if !first.swap(false, Ordering::SeqCst) {
+            return Ok(());
+        }
+        std::fs::write(tmp, b"all")?;
+        Err(io::ErrorKind::NotFound.into())
+    });
+    let rep = run(&l, &r, &mirror_plan(&l, &r), &fs);
+    assert_eq!(rep.problems, []);
+    assert_eq!(std::fs::read(r.path().join("a.txt")).unwrap(), b"all of it");
+    assert_eq!(tmp_files(r.path()), Vec::<std::path::PathBuf>::new());
+}
+
 /// Windows takes many times longer for renames on one drive that overlap.
 #[test]
 fn files_moved_or_set_aside_on_one_drive_take_turns() {

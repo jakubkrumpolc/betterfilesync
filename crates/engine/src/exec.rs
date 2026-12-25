@@ -1283,7 +1283,7 @@ fn set_aside(ctx: &Ctx, side: Side, path: &RelPath) -> io::Result<()> {
 ///    [`ExecOptions::check_copies`] the contents that were read in step 3;
 /// 6. move the file at the target, if any, into the restore folder;
 /// 7. rename the temporary file into place;
-/// 8. set the read-only and hidden attributes, if they are not right yet.
+/// 8. set the read-only and hidden attributes, unless they are surely right.
 ///
 /// Every failure from step 3 to step 7 removes the temporary file, except
 /// when step 3 finds its name already taken (ruling R10). If that removal
@@ -1304,8 +1304,15 @@ fn copy(
     let src = path.to_os(ctx.roots.get(from));
     let dest = path.to_os(ctx.roots.get(to));
     check_source(ctx, from, &src, expect, CHANGED_SINCE)?;
-    let tmp = dest.with_file_name(tmp_name());
-    let copied = in_folder(fs, &tmp, &mut || {
+    let mut tmp = dest.with_file_name(tmp_name());
+    let mut again = false;
+    let copied = in_folder(fs, &dest, &mut || {
+        // A lost share can look like a missing folder, with a part of the
+        // file written already.
+        if std::mem::replace(&mut again, true) {
+            discard(fs, &tmp);
+            tmp = dest.with_file_name(tmp_name());
+        }
         fs.copy_to_tmp(&src, &tmp, ctx.check_copies, on_bytes)
     });
     let hash = match copied {
@@ -1345,7 +1352,9 @@ fn copy(
         })
         .and_then(|made| put_in_place(ctx, to, &tmp, path, replace, moved_aside).map(|()| made));
     match placed {
-        Ok(made) if (made.readonly, made.hidden) == (expect.readonly, expect.hidden) => Ok(()),
+        // A NAS can show the temporary file as hidden for the dot in its name,
+        // which says nothing about the file under its own name.
+        Ok(made) if !expect.hidden && !made.hidden && made.readonly == expect.readonly => Ok(()),
         Ok(_) => set_attributes(fs, &dest, expect),
         Err(mut skip) => {
             skip.leftover = discard(fs, &tmp);

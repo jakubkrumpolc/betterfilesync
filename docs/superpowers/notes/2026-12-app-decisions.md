@@ -148,7 +148,8 @@ The design is in `../specs/2026-12-25-v0.3.0-design.md`. What was settled on the
 
 | | Before | After |
 |---|---|---|
-| Listing 100,000 files | 2.4–2.8 s | 0.45–0.55 s |
+| Listing 100,000 files | 2.4–2.8 s | 0.4–0.55 s |
+| The same over a share of this PC | 34 s | 15 s |
 | Comparing 1,000,000 files on each side, after listing | 2.3 s | 0.32 s |
 | Copying 4,000 files of 10 KB | 6.5–9.0 s | 3.6–3.7 s |
 | Moving 2,000 files of a renamed folder | 21 s | 1.6 s |
@@ -159,7 +160,8 @@ The design is in `../specs/2026-12-25-v0.3.0-design.md`. What was settled on the
 - 32 small files at once, and 4 of 1 MB or more. The screen shows at most 4 of them.
 - Renames between folders on one drive take turns: overlapping ones take Windows about ten times longer.
 - Each copy is still written through to the drive before it gets its name. Without that, small files would take half the time, but a power cut could leave damaged files that look right.
-- Sizes and times come from the folder listing, except on drives with hard links (NTFS), where the listing can be out of date for a file with two names. A NAS is trusted.
+- Each file is asked for its size and time, because a listing can be out of date for a file with two names. Only a network share that says it has no hard links is trusted to list them right; that takes under a second for 100,000 files. Which of the two the owner's NAS is, is still to be seen.
+- A review of the speed work found four things, all fixed: a changed file could be missed on another Windows PC's share, a hidden file could become visible on a NAS, a part of a file could stay behind after a lost connection, and Cancel was not noticed in empty folders. Its random tests lost no file.
 - Tried without a gain, and left out: stricter compiler settings, writing files in batches and renaming them afterwards, showing the window before its first frame. Opening the app takes 1.1–1.7 s, of which 0.15 s is FileSync's own; the rest is the web view of Windows.
 
 **Known small things, left for later**

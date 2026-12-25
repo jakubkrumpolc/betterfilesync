@@ -155,8 +155,8 @@ pub fn is_network(path: &Path) -> bool {
 }
 
 pub fn listing_can_be_stale(root: &Path) -> bool {
-    if is_network(root) {
-        return false;
+    if !is_network(root) {
+        return true;
     }
     let flags = || {
         let volume = wide(&volume_root(root).ok()?);
