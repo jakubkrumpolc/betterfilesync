@@ -201,7 +201,19 @@ impl AppCore {
         options: TransferOptions,
         progress: &(dyn Fn(ScanProgress) + Sync),
     ) -> Result<CompareOutcome, AppError> {
-        self.compare_for(left, right, shown, mode, options, None, progress)
+        let cancel = self.new_compare()?;
+        self.compare_for(left, right, shown, mode, options, None, &cancel, progress)
+    }
+
+    /// What cancels a compare that is about to start. From here on a cancel
+    /// counts for it, and an earlier compare no longer does.
+    fn new_compare(&self) -> Result<Arc<AtomicBool>, AppError> {
+        if self.syncing() {
+            return Err(AppError::Busy);
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        *lock(&self.compare_cancel) = Arc::clone(&cancel);
+        Ok(cancel)
     }
 
     /// As [`AppCore::compare_shown`]. With a `schedule`, what it leaves out
@@ -215,14 +227,10 @@ impl AppCore {
         mode: Mode,
         options: TransferOptions,
         schedule: Option<&Schedule>,
+        cancel: &Arc<AtomicBool>,
         progress: &(dyn Fn(ScanProgress) + Sync),
     ) -> Result<CompareOutcome, AppError> {
-        if self.syncing() {
-            return Err(AppError::Busy);
-        }
         self.stop_speed_test();
-        let cancel = Arc::new(AtomicBool::new(false));
-        *lock(&self.compare_cancel) = Arc::clone(&cancel);
         let (always_leave_out, settings_problem, find_moves, measure_speed) = {
             let mut settings = lock(&self.settings);
             settings.refresh();
@@ -241,7 +249,7 @@ impl AppCore {
             find_moves,
             keep_old: options.keep_old,
         };
-        let compared = match self.engine.compare(&req, progress, &cancel) {
+        let compared = match self.engine.compare(&req, progress, cancel) {
             Ok(c) => c,
             Err(CompareError::Overlap) => return Ok(CompareOutcome::Overlap),
             Err(CompareError::Unreachable { side, detail }) => {
@@ -265,7 +273,7 @@ impl AppCore {
         // newer compare has its own flag. Checked under the session lock, so
         // a newer compare can only store after this one. Lock order: session,
         // then compare_cancel.
-        if cancel.load(Ordering::Relaxed) || !Arc::ptr_eq(&cancel, &lock(&self.compare_cancel)) {
+        if cancel.load(Ordering::Relaxed) || !Arc::ptr_eq(cancel, &lock(&self.compare_cancel)) {
             return Ok(CompareOutcome::Cancelled);
         }
         // A sync of the previous compare may have started meanwhile.
@@ -288,6 +296,7 @@ impl AppCore {
             last_report: None,
             syncing: false,
             confirmed: false,
+            agreed: false,
             schedule: schedule.map(|s| s.id.clone()),
             pace: None,
             measure: false,
@@ -378,6 +387,7 @@ impl AppCore {
         edit(session)?;
         // What was agreed to was the selection before.
         session.confirmed = false;
+        session.agreed = false;
         let mut result = session.result(&expanded);
         if save_left_out {
             let keys = session.left_out_keys();

@@ -5,6 +5,7 @@ import type { UpdateView } from "../bindings/UpdateView";
 import { Bar, Button, Dialog } from "../components/controls";
 import { subscription } from "../lib/subscribe";
 import { updateFailureText } from "../lib/text";
+import { holdSchedules } from "../runs";
 import "./updates.css";
 
 export type Updates = {
@@ -107,6 +108,7 @@ export function UpdatesProvider(p: {
     setProgress({ done: 0, total: null });
     if (blocked !== null) return;
     busy.current = true;
+    const release = holdSchedules(api);
     try {
       // The app closes before this comes back, unless something went wrong.
       const failed = await api.updateInstall();
@@ -115,6 +117,7 @@ export function UpdatesProvider(p: {
       console.error("FastFileSync: could not install the update", error);
       setFailure("Couldn't install the update.");
     } finally {
+      release();
       busy.current = false;
     }
   };

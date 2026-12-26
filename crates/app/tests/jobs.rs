@@ -30,6 +30,8 @@ struct Fake {
     free: AtomicU64,
     drive: Mutex<Option<PathBuf>>,
     gone: AtomicBool,
+    /// Runs when a folder is looked for, once.
+    on_locate: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Platform for Fake {
@@ -37,6 +39,10 @@ impl Platform for Fake {
         self.real.resolve(path)
     }
     fn locate(&self, loc: &Location) -> Option<PathBuf> {
+        let hook = self.on_locate.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
         match self.gone.load(Ordering::Relaxed) {
             true => None,
             false => self.real.locate(loc),
@@ -130,6 +136,7 @@ impl Env {
             free: AtomicU64::new(100 * GB),
             drive: Mutex::default(),
             gone: AtomicBool::new(false),
+            on_locate: Mutex::default(),
         });
         let tasks = Arc::new(FakeTasks::default());
         let core = Env::core(&tmp, &platform, &tasks);
@@ -515,7 +522,10 @@ fn a_removal_is_asked_about_once_when_it_is_queued() {
     let QueueOutcome::Added { queue } = env.core.queue_add(true).unwrap() else {
         panic!("it was confirmed");
     };
-    // Looked at again, it is asked again.
+    // Looked at and put back as it is, it isn't asked again.
+    env.core.queue_take(&queue[0].id, false).unwrap();
+    let queue = env.add();
+    // To sync it from there, it is.
     env.core.queue_take(&queue[0].id, false).unwrap();
     assert!(matches!(env.sync(), SyncOutcome::NeedsConfirmation { .. }));
     let QueueOutcome::Added { queue } = env.core.queue_add(true).unwrap() else {
@@ -537,6 +547,8 @@ fn a_changed_choice_is_asked_about_again() {
     env.core.queue_take(&queue[0].id, true).unwrap();
     env.core.set_left_out("1.txt", true, &[]).unwrap();
     assert!(matches!(env.sync(), SyncOutcome::NeedsConfirmation { .. }));
+    let again = env.core.queue_add(false).unwrap();
+    assert!(matches!(again, QueueOutcome::NeedsConfirmation { .. }));
 }
 
 // Schedules.
@@ -781,6 +793,52 @@ fn a_sync_of_the_same_folders_outdates_what_is_in_the_queue() {
     }
     assert_eq!(env.core.queue().len(), 2);
     assert!(env.core.queue_take(&queue[0].id, true).is_ok());
+}
+
+#[test]
+fn a_sync_that_only_reads_a_folder_of_the_queue_outdates_nothing() {
+    let env = Env::new();
+    env.write("third/a.txt", b"a");
+    env.write("left/b.txt", b"b");
+    env.compare("third", "left", Mode::Mirror);
+    env.add();
+    env.compare("left", "right", Mode::Mirror);
+    assert!(is_done(&env.sync()));
+    assert!(!env.core.queue()[0].outdated);
+    // One that writes to what the queue reads does.
+    env.compare("right", "third", Mode::Update);
+    assert!(is_done(&env.sync()));
+    assert!(env.core.queue()[0].outdated);
+}
+
+/// The user cancels while the schedule still looks for its folders, and goes
+/// on to something else.
+#[test]
+fn a_schedule_cancelled_at_once_never_replaces_what_is_opened_next() {
+    let env = Env::new();
+    env.write("left/scheduled.txt", b"a");
+    env.write("other/queued.txt", b"a");
+    let id = env.schedule("left", "right", Mode::Mirror).id;
+    env.compare("other", "elsewhere", Mode::Mirror);
+    let queue = env.add();
+    let (looks, looking) = std::sync::mpsc::channel();
+    let (go, goes) = std::sync::mpsc::channel::<()>();
+    *env.platform.on_locate.lock().unwrap() = Some(Box::new(move || {
+        looks.send(()).unwrap();
+        goes.recv().unwrap();
+    }));
+    let end = std::thread::scope(|scope| {
+        let schedule = scope.spawn(|| env.ended(&id));
+        looking.recv().unwrap();
+        env.core.cancel_compare();
+        env.core.queue_take(&queue[0].id, false).unwrap();
+        go.send(()).unwrap();
+        schedule.join().unwrap()
+    });
+    assert_eq!(end, ScheduledEnd::Stopped);
+    assert!(is_done(&env.sync()));
+    assert!(env.has("elsewhere/queued.txt"));
+    assert!(!env.has("right/scheduled.txt"));
 }
 
 #[test]

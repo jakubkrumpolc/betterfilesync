@@ -37,6 +37,8 @@ const wanted = new WeakMap<Api, number>();
 /** How many compares have not answered yet. */
 const unanswered = new WeakMap<Api, number>();
 const syncing = new WeakSet<Api>();
+/** While the app is being updated, which closes it. */
+const updating = new WeakSet<Api>();
 /** Lets go of the lock of a schedule that is still comparing. */
 const letGo = new WeakMap<Api, () => void>();
 /** The queue was told to end, also between two of its transfers. */
@@ -196,8 +198,17 @@ export function runSync(api: Api, dispatch: Dispatch<Action>, confirmed: boolean
   );
 }
 
-/** Whether a sync, or a queue or schedule with its next one, is running. */
-export const isRunning = (api: Api): boolean => syncing.has(api);
+/**
+ * Whether a sync, or a queue or schedule with its next one, is running, or an
+ * update is.
+ */
+export const isRunning = (api: Api): boolean => syncing.has(api) || updating.has(api);
+
+/** No schedule starts until `done` is called: the update would end it. */
+export function holdSchedules(api: Api): () => void {
+  updating.add(api);
+  return () => void updating.delete(api);
+}
 
 /** Puts the compare on screen in the queue. `confirmed` as for `runSync`. */
 export function addToQueue(
@@ -442,7 +453,12 @@ export async function runSchedule(
     const sides = { left: side(schedule.left), right: side(schedule.right) };
     dispatch({ type: "compareStarted", run, sides });
     letGo.set(api, release);
-    const start = await afterEarlier(api, () => api.scheduleStart(id));
+    const start = await afterEarlier(api, () => {
+      const started = api.scheduleStart(id);
+      // Cancelled just before: it still has to say how it ended.
+      if (wanted.get(api) !== run) api.cancelCompare().catch(() => {});
+      return started;
+    });
     letGo.delete(api);
     const report = (text: string) => notify(api, `Scheduled transfer, ${about}: ${text}`);
     // "Cancel" went back to the start screen by itself.

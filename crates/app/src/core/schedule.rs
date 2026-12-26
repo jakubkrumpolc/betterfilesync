@@ -13,7 +13,8 @@ use filesync_engine::platform::overlaps;
 use filesync_engine::summary::summarize;
 use filesync_engine::{BlockReason, Mode, ScanProgress, Side};
 use std::path::Path;
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
@@ -287,7 +288,9 @@ impl AppCore {
     ) -> Result<ScheduleStart, AppError> {
         let schedule = lock(&self.schedules).find(id).cloned();
         let schedule = schedule.ok_or(AppError::NotApplicable)?;
-        let end = match self.prepare(&schedule, progress)? {
+        // Before anything that takes a while: the user can cancel it already.
+        let cancel = self.new_compare()?;
+        let end = match self.prepare(&schedule, &cancel, progress)? {
             Ok(view) => {
                 return Ok(ScheduleStart::Ready {
                     view: Box::new(view),
@@ -309,6 +312,7 @@ impl AppCore {
     fn prepare(
         &self,
         schedule: &Schedule,
+        cancel: &Arc<AtomicBool>,
         progress: &(dyn Fn(ScanProgress) + Sync),
     ) -> Result<Result<CompareView, ScheduledEnd>, AppError> {
         let not = |why| Ok(Err(ScheduledEnd::NotRun { why }));
@@ -339,6 +343,7 @@ impl AppCore {
             schedule.mode,
             options,
             Some(schedule),
+            cancel,
             progress,
         )?;
         let view = match outcome {

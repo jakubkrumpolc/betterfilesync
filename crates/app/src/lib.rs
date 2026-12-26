@@ -77,7 +77,7 @@ fn setup(app: &mut App, args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let updates = update::Updates::new(&dir);
-    if updates.has_restarted() {
+    if updates.has_restarted(args.scheduled.as_deref()) {
         app.state::<Launch>().forget_start(args);
     }
     app.manage(updates);

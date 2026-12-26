@@ -26,6 +26,9 @@ pub struct Session {
     /// The user has agreed to what the guard rails ask about, for just this
     /// selection.
     pub confirmed: bool,
+    /// They had agreed to it when it was in the queue, and have changed
+    /// nothing since. That is enough to put it back, not to sync it.
+    pub agreed: bool,
     /// The schedule this runs for; nobody is looking at it.
     pub schedule: Option<String>,
     /// What an estimate of the time goes by.

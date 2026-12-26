@@ -3,6 +3,7 @@
 //! key they must be signed with.
 
 use crate::core::{AppCore, lock};
+use crate::launch::Args;
 use crate::progress::Throttle;
 use crate::settings::write_atomic;
 use crate::views::{UpdateCheck, UpdateFailure, UpdateProgress, UpdateView};
@@ -41,25 +42,26 @@ impl Updates {
         }
     }
 
-    /// The installer starts the app with the arguments it had before. This
-    /// tells such a start from any other; if it can't be saved, a schedule may
-    /// run twice.
-    fn restarts(&self, now: u64) {
-        if let Err(e) = write_atomic(&self.installing, now.to_string().as_bytes()) {
+    /// The installer starts the app with the arguments it had before, also
+    /// the id of the schedule it was started for. This tells such a start from
+    /// any other; if it can't be saved, a schedule may run twice.
+    fn restarts(&self, now: u64, scheduled: Option<&str>) {
+        let mark = format!("{now} {}", scheduled.unwrap_or_default());
+        if let Err(e) = write_atomic(&self.installing, mark.as_bytes()) {
             eprintln!("FastFileSync: can't save that an update is installed: {e}");
         }
     }
 
-    /// Whether this start is the installer's. True once.
-    pub fn has_restarted(&self) -> bool {
-        let at = std::fs::read_to_string(&self.installing);
+    /// Whether this start, for the schedule `scheduled`, is the installer's
+    /// and not the system's. True once.
+    pub fn has_restarted(&self, scheduled: Option<&str>) -> bool {
+        let mark = std::fs::read_to_string(&self.installing).unwrap_or_default();
         let _ = std::fs::remove_file(&self.installing);
-        let at = at.ok().and_then(|at| at.trim().parse().ok());
-        at.is_some_and(|at| {
-            now_seconds()
-                .checked_sub(at)
-                .is_some_and(|past| past < INSTALL_TAKES.as_secs())
-        })
+        let Some((at, id)) = mark.split_once(' ') else {
+            return false;
+        };
+        let past = at.parse().ok().and_then(|at| now_seconds().checked_sub(at));
+        past.is_some_and(|past| past < INSTALL_TAKES.as_secs()) && id == scheduled.unwrap_or("")
     }
 
     fn checked_at(&self) -> Option<u64> {
@@ -188,10 +190,11 @@ async fn install(app: &AppHandle) -> Result<(), UpdateFailure> {
             failure(e)
         })?;
     let updates = app.state::<Updates>();
-    updates.restarts(now_seconds());
+    let scheduled = Args::parse(std::env::args_os().skip(1)).scheduled;
+    updates.restarts(now_seconds(), scheduled.as_deref());
     // On Windows the app ends in here.
     update.install(bytes).map_err(|e| {
-        updates.has_restarted();
+        updates.has_restarted(None);
         eprintln!("FastFileSync: can't install the update: {e}");
         failure(e)
     })?;
@@ -227,12 +230,19 @@ mod tests {
     fn the_start_after_an_update_is_told_from_others() {
         let dir = tempfile::tempdir().unwrap();
         let updates = Updates::new(dir.path());
-        assert!(!updates.has_restarted());
-        updates.restarts(now_seconds());
-        assert!(updates.has_restarted());
-        assert!(!updates.has_restarted(), "only once");
-        updates.restarts(now_seconds() - 3_600);
-        assert!(!updates.has_restarted(), "that one never came");
+        assert!(!updates.has_restarted(None));
+        updates.restarts(now_seconds(), None);
+        assert!(updates.has_restarted(None));
+        assert!(!updates.has_restarted(None), "only once");
+        updates.restarts(now_seconds() - 3_600, None);
+        assert!(!updates.has_restarted(None), "that one never came");
+        updates.restarts(now_seconds(), Some("a1"));
+        assert!(updates.has_restarted(Some("a1")));
+        updates.restarts(now_seconds(), Some("a1"));
+        assert!(
+            !updates.has_restarted(Some("b2")),
+            "the system's, for another"
+        );
     }
 
     #[test]

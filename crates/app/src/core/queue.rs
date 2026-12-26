@@ -2,7 +2,7 @@
 //! by one to be synced.
 
 use super::{AppCore, lock};
-use crate::queue::{Queued, clash, taken};
+use crate::queue::{Queued, changes_for, clash, taken};
 use crate::session::Session;
 use crate::views::{AppError, CompareView, GuardView, QueueOutcome, QueueView, guard_view};
 use filesync_engine::guards::{Guard, check_guards};
@@ -54,7 +54,7 @@ impl AppCore {
             }
         }
         let to_confirm = views(false);
-        if !confirmed && !to_confirm.is_empty() {
+        if !(confirmed || session.agreed || to_confirm.is_empty()) {
             return Ok(QueueOutcome::NeedsConfirmation { guards: to_confirm });
         }
         let mut session = slot.take().expect("looked at above");
@@ -80,7 +80,7 @@ impl AppCore {
     }
 
     /// Takes one out of the queue and makes it the session: to `run` it, or
-    /// to look at it again. Then what was confirmed is asked again. An
+    /// to look at it again. Then a sync asks again what was confirmed. An
     /// outdated one is only good for comparing anew.
     pub fn queue_take(&self, id: &str, run: bool) -> Result<CompareView, AppError> {
         self.stop_speed_test();
@@ -93,6 +93,7 @@ impl AppCore {
         let mut session = queue.remove(at.ok_or(AppError::NotApplicable)?).session;
         // A compare that is still going on must not replace it.
         self.cancel_compare();
+        session.agreed = session.confirmed;
         session.confirmed &= run;
         session.measure = false;
         let view = session.view();
@@ -128,10 +129,10 @@ impl AppCore {
     }
 
     /// After a sync of `synced`, what was reviewed for those in the queue
-    /// that share a folder with it may no longer hold.
+    /// that use a folder it changed may no longer hold.
     pub(super) fn outdate_queue(&self, synced: &Session) {
         for queued in lock(&self.queue).iter_mut() {
-            queued.outdated |= clash(synced, &queued.session).is_some();
+            queued.outdated |= changes_for(synced, &queued.session);
         }
     }
 }

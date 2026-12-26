@@ -222,7 +222,7 @@ The design is in `../specs/2026-12-25-v0.3.0-design.md`. What was settled on the
 - One that didn't start goes back into the queue; one that started never does. Each is tried once per run.
 - An update closes the app, so it isn't installed while the queue holds something.
 - After any other sync that changed one of its folders, an entry is marked: it doesn't run, and offers to compare again.
-- "Back" on a compare opened from the queue puts it back, so looking at one never loses it.
+- "Back" on a compare opened from the queue puts it back, so looking at one never loses it. What was agreed to holds for that; a sync from there asks again.
 
 **Schedules**
 - Windows' Task Scheduler starts the app; nothing of ours runs in between. It is used through its COM interface: `schtasks.exe` answers in the user's language and can't be asked reliably.

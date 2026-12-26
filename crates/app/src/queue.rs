@@ -54,6 +54,16 @@ pub fn clash(new: &Session, other: &Session) -> Option<Side> {
     })
 }
 
+/// Whether a sync of `synced` changes a folder that `other` uses.
+pub fn changes_for(synced: &Session, other: &Session) -> bool {
+    written_sides(synced.compared.mode).iter().any(|&side| {
+        let changed = &synced.compared.sides.get(side).location;
+        [Side::Left, Side::Right]
+            .into_iter()
+            .any(|theirs| overlaps(changed, &other.compared.sides.get(theirs).location))
+    })
+}
+
 /// How much `queue` still writes to the drive of each side of `new`.
 pub fn taken(queue: &[Queued], new: &Session) -> PerSide<u64> {
     let on = |side: Side| {

@@ -4,6 +4,7 @@ import { expect, test, vi } from "vitest";
 import App from "../App";
 import type { Api } from "../api";
 import type { UpdateFailure } from "../bindings/UpdateFailure";
+import { isRunning } from "../runs";
 import { initialState } from "../state";
 import { makeFakeApi } from "../test/fakeApi";
 
@@ -109,4 +110,16 @@ test("automatic checks can be switched off", async () => {
   await user.click(auto);
   expect(api.settingsSetCheckUpdates).toHaveBeenCalledExactlyOnceWith(false);
   expect(auto).not.toBeChecked();
+});
+
+test("no schedule starts while an update is installed, but after one that failed", async () => {
+  let fail!: (f: UpdateFailure) => void;
+  const { api, user } = show({
+    updateCheck: vi.fn(available),
+    updateInstall: vi.fn(() => new Promise<UpdateFailure | null>((r) => (fail = r))),
+  });
+  await user.click(await screen.findByRole("button", { name: "Update and restart" }));
+  expect(isRunning(api)).toBe(true);
+  await act(async () => fail({ type: "download", detail: "gone" }));
+  expect(isRunning(api)).toBe(false);
 });
