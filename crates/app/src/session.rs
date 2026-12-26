@@ -5,7 +5,7 @@ use crate::views::{CompareView, Sides, folder_row_view, review_view, side_view};
 use crate::views::{FolderRowView, ReviewView, RowsUnder, SelectionResult, TransferOptions};
 use filesync_engine::guards::check_guards;
 use filesync_engine::summary::{folder_rows, summarize};
-use filesync_engine::{Compared, PerSide, RelPath, RunReport, Selection};
+use filesync_engine::{Compared, Key, Kind, PerSide, RelPath, RunReport, Selection};
 use std::sync::Arc;
 
 pub struct Session {
@@ -64,7 +64,18 @@ impl Session {
             settings_problem: None,
             recent_problem: None,
             measure: self.measure,
+            opted_in_folders: self.opted_in_folders(),
         }
+    }
+
+    fn opted_in_folders(&self) -> Vec<String> {
+        let items = &self.compared.comparison.items;
+        let is_folder = |key: &&Key| {
+            let left = items.get(*key).and_then(|i| i.left.as_ref());
+            left.is_some_and(|there| there.kind == Kind::Dir)
+        };
+        let folders = self.selection.opted_in.iter().filter(is_folder);
+        folders.map(|k| k.as_str().to_string()).collect()
     }
 
     pub fn options(&self) -> TransferOptions {

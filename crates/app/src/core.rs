@@ -391,10 +391,11 @@ impl AppCore {
                     .upsert(&c.sides.left, &c.sides.right, c.mode, options, now_ms())
                     .map(|_| ()),
             }
-            .and_then(|()| recent.set_left_out(&session.recent_id, keys.clone()))
-            // A schedule for this pair leaves out the same.
-            .and_then(|()| lock(&self.schedules).set_left_out(&session.recent_id, &keys));
-            result.recent_problem = saved.err().map(|e| e.to_string());
+            .and_then(|()| recent.set_left_out(&session.recent_id, keys.clone()));
+            // A schedule for this pair leaves out the same, whatever Recent
+            // can save.
+            let scheduled = lock(&self.schedules).set_left_out(&session.recent_id, &keys);
+            result.recent_problem = saved.and(scheduled).err().map(|e| e.to_string());
         }
         Ok(result)
     }

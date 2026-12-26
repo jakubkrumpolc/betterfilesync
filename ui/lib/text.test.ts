@@ -681,7 +681,7 @@ test("problemLines has a sentence for every kind", () => {
   expect(texts(2)).toEqual([
     "2 files were skipped because another program is using them",
     "2 files were skipped because access was denied",
-    "2 files were skipped because they changed during the sync. Compare again to copy them.",
+    "2 files were skipped because they changed after the comparison. Compare again to include them.",
     "2 files were skipped because the copy didn't match the original",
     "2 folders weren't removed because they still hold files",
     "2 items were skipped because something with the same name is in the way",
@@ -691,7 +691,7 @@ test("problemLines has a sentence for every kind", () => {
   expect(texts(1)).toEqual([
     "1 file was skipped because another program is using it",
     "1 file was skipped because access was denied",
-    "1 file was skipped because it changed during the sync. Compare again to copy it.",
+    "1 file was skipped because it changed after the comparison. Compare again to include it.",
     "1 file was skipped because the copy didn't match the original",
     "1 folder wasn't removed because it still holds files",
     "1 item was skipped because something with the same name is in the way",
@@ -855,5 +855,5 @@ test("old files that were kept after all are not said to be gone", () => {
   const line = doneLine({ ...fixtureReport, counts, keptAnyway: 1 }, NAMES, { keepOld: false });
   expect(line).toBe("Done. 2 files replaced, 3 removed.");
   expect(keptAnywayText(0)).toBeNull();
-  expect(keptAnywayText(1)).toMatch(/^1 old file was kept in the restore folder, to be safe: it changed/);
+  expect(keptAnywayText(1)).toMatch(/^1 old file was kept in the restore folder, to be safe: it wasn't there/);
 });

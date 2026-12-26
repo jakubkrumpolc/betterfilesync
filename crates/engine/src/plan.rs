@@ -24,8 +24,8 @@ pub struct Op {
     pub key: Key,
     pub kind: OpKind,
     /// What the comparison saw of the file that the op removes or replaces.
-    /// Without it, that file is always kept in the restore folder. A move's
-    /// old file has none: the user was told that it moves, not that it goes.
+    /// If it is another file by then, it stays. A move's old file has none:
+    /// that one is a copy of `expect`.
     pub old: Option<Meta>,
 }
 

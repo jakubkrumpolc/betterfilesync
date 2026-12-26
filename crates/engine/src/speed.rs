@@ -40,6 +40,8 @@ const PART_OF_FREE: u64 = 10;
 /// Less than this says nothing.
 const LEAST_BYTES: u64 = 8 * CHUNK as u64;
 const SMALL_FILES: u64 = 256;
+const DELETE_TRIES: u32 = 20;
+const DELETE_WAIT: Duration = Duration::from_millis(50);
 const SMALL_BYTES: usize = 16 * 1024;
 const SMALL_WORKERS: usize = LARGE_AT_ONCE * SMALL_AT_ONCE;
 
@@ -177,6 +179,18 @@ fn read_chunk(path: &Path, at: u64) -> io::Result<u64> {
     platform::read_at(&f, buf.as_mut(), at)
 }
 
+/// A virus scanner may still hold a file that was just written.
+fn delete(path: &Path) {
+    for tries_left in (0..DELETE_TRIES).rev() {
+        match std::fs::remove_file(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound && tries_left > 0 => {
+                thread::sleep(DELETE_WAIT);
+            }
+            _ => return,
+        }
+    }
+}
+
 /// How many small files a second can be written, each safely on the drive
 /// before it gets its name.
 fn small_files(dir: &Path, time: Duration, stop: &AtomicBool) -> io::Result<f64> {
@@ -197,7 +211,7 @@ fn small_files(dir: &Path, time: Duration, stop: &AtomicBool) -> io::Result<f64>
     let made = made.into_inner().unwrap_or_else(|e| e.into_inner());
     thread::scope(|s| {
         for part in made.chunks(made.len().div_ceil(SMALL_AT_ONCE).max(1)) {
-            s.spawn(|| part.iter().for_each(|p| drop(std::fs::remove_file(p))));
+            s.spawn(|| part.iter().for_each(|p| delete(p)));
         }
     });
     result.map(|(files, took)| per_second(files, took))

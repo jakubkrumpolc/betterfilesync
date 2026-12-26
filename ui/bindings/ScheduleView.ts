@@ -12,4 +12,8 @@ leftOut: number, when: When, on: boolean,
 /**
  * None while it is off.
  */
-nextMs: number | null, last: ScheduledRun | null, };
+nextMs: number | null, 
+/**
+ * Its time has come, and it hasn't run yet.
+ */
+due: boolean, last: ScheduledRun | null, };

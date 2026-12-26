@@ -53,6 +53,19 @@ impl Launch {
     }
 }
 
+impl Launch {
+    /// The app was started again by an update, which passes on what the first
+    /// start was for. That has run, or was missed; the user is here now.
+    pub fn forget_start(&self, args: &Args) {
+        let Some(id) = &args.scheduled else { return };
+        let mut due = lock(&self.due);
+        if let Some(at) = due.iter().position(|d| d == id) {
+            due.remove(at);
+        }
+        self.unseen.store(false, Ordering::Relaxed);
+    }
+}
+
 /// The system started a second copy for the schedule `id`, which this one
 /// runs instead.
 pub fn due(app: &AppHandle, id: String) {

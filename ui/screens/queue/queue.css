@@ -39,6 +39,14 @@
   grid-column: 2;
   font-size: 12px;
 }
+/* As wide as "Compare again", so that the columns line up. */
+.queue li > .btn {
+  min-width: 124px;
+  justify-content: center;
+}
+.queue-old {
+  color: var(--danger);
+}
 
 /* After it has run */
 .queue-done {

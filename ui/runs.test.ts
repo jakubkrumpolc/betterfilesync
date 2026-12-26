@@ -5,10 +5,15 @@ import type { SyncOutcome } from "./bindings/SyncOutcome";
 import { fixtureCompare, fixtureQueue, fixtureReport, fixtureSchedules } from "./demo/fixtures";
 import {
   addToQueue,
+  cancelCompare,
+  changeSelection,
   isRunning,
   mayStartSchedule,
+  openQueued,
+  runCompare,
   runQueue,
   runSchedule,
+  runSync,
   stopQueue,
   UNTOUCHED_MS,
 } from "./runs";
@@ -239,4 +244,133 @@ test("a schedule waits for whoever is using the app", () => {
   expect(mayStartSchedule(on("compare"), UNTOUCHED_MS, false)).toBe(true);
   expect(mayStartSchedule(on("syncing"), Infinity, false)).toBe(false);
   expect(mayStartSchedule(on("comparing"), Infinity, false)).toBe(false);
+});
+
+test("opening one of the queue twice at once takes only that one", async () => {
+  const { api, left } = withQueue(["a", "b"], []);
+  const s = store();
+  const [a, b] = await api.queueList();
+  await Promise.all([openQueued(api, s.dispatch, a), openQueued(api, s.dispatch, b)]);
+  expect(api.queueTake).toHaveBeenCalledExactlyOnceWith("a", false);
+  expect(left()).toEqual(["b"]);
+});
+
+test("a change to the last compare never reaches one from the queue", async () => {
+  const { api } = withQueue(["a"], []);
+  const s = store({ ...initialState, view: { name: "compare" }, compare: fixtureCompare });
+  let answer!: () => void;
+  const first = vi.fn(() => new Promise<never>((_, no) => (answer = () => no(new Error("late")))));
+  const second = vi.fn();
+  vi.spyOn(console, "error").mockImplementationOnce(() => {});
+  changeSelection(api, s.dispatch, 0, first);
+  changeSelection(api, s.dispatch, 0, second);
+  await vi.waitFor(() => expect(first).toHaveBeenCalled());
+  const opening = openQueued(api, s.dispatch, (await api.queueList())[0]);
+  await Promise.resolve();
+  expect(api.queueTake).not.toHaveBeenCalled();
+  answer();
+  await opening;
+  expect(api.queueTake).toHaveBeenCalled();
+  expect(second).not.toHaveBeenCalled();
+});
+
+test("one that is out of date doesn't run, and the others do", async () => {
+  const { api, ran } = withQueue(["a", "b", "c"], [done(), done()]);
+  (await api.queueList())[1].outdated = true;
+  const s = store();
+  await runQueue(api, s.dispatch);
+  expect(ran).toEqual(["a", "c"]);
+  expect(s.get().view).toMatchObject({
+    name: "queueDone",
+    left: 1,
+    stopped: false,
+    results: [{ kept: false }, { kept: true, problem: true }, { kept: false }],
+  });
+});
+
+test("cancelling a later transfer still tells how the earlier ones went", async () => {
+  const cancelled = { ...fixtureReport, end: { type: "cancelled" as const } };
+  const { api } = withQueue(["a", "b", "c"], [done(), { type: "done", report: cancelled }]);
+  const s = store();
+  await runQueue(api, s.dispatch);
+  expect(s.get().view).toMatchObject({
+    name: "queueDone",
+    left: 1,
+    stopped: true,
+    results: [{ problem: false }, { problem: true }],
+  });
+  expect(api.notify).toHaveBeenCalledExactlyOnceWith("Queue stopped after 2 transfers.");
+});
+
+test("a schedule changed while it was due doesn't run, but Run now does", async () => {
+  const api = scheduled();
+  const s = store();
+  await runSchedule(api, s.dispatch, "s1", undefined, true);
+  expect(api.scheduleStart).not.toHaveBeenCalled();
+  await runSchedule(api, s.dispatch, "s1");
+  expect(api.scheduleStart).toHaveBeenCalledTimes(1);
+});
+
+test("cancelling a schedule's compare frees the app at once", async () => {
+  let answer!: (start: { type: "ended"; end: { type: "stopped" } }) => void;
+  const scheduleStart = vi.fn(() => new Promise<Parameters<typeof answer>[0]>((r) => (answer = r)));
+  const api = scheduled({ scheduleStart });
+  const s = store();
+  const run = runSchedule(api, s.dispatch, "s1");
+  await vi.waitFor(() => expect(scheduleStart).toHaveBeenCalled());
+  expect(isRunning(api)).toBe(true);
+  cancelCompare(api, s.dispatch);
+  expect(isRunning(api)).toBe(false);
+  // Told again, in case the first one came too early.
+  await runCompare(api, s.dispatch, fixtureCompare.sides, "mirror", fixtureCompare.options);
+  expect(api.cancelCompare).toHaveBeenCalledTimes(2);
+  runSync(api, s.dispatch, false);
+  answer({ type: "ended", end: { type: "stopped" } });
+  await run;
+  expect(s.get().view.name).toBe("done");
+  expect(api.notify).not.toHaveBeenCalled();
+});
+
+test("the question about closing stays when the next transfer starts", () => {
+  const s = store({ ...initialState, view: { name: "syncing" }, closeAsk: true });
+  s.dispatch({ type: "opened", run: 1, view: fixtureCompare, toRead: false });
+  s.dispatch({ type: "syncStarted", job: { kind: "queue", at: 2, total: 2 } });
+  expect(s.get().closeAsk).toBe(true);
+});
+
+test("nothing leads away from a sync that runs", () => {
+  const s = store({ ...initialState, view: { name: "syncing" } });
+  s.dispatch({ type: "goTo", view: { name: "schedules" } });
+  expect(s.get().view.name).toBe("syncing");
+});
+
+test("a compare from the queue fills in its folders and what was copied back", () => {
+  const s = store();
+  const view = { ...fixtureCompare, optedInFolders: ["old"] };
+  s.dispatch({ type: "opened", run: 1, view, toRead: true });
+  expect(s.get()).toMatchObject({
+    panels: {
+      left: { path: view.sides.left.path, place: view.sides.left.place },
+      right: { path: view.sides.right.path },
+    },
+    mode: view.mode,
+    options: view.options,
+    optedInFolders: ["old"],
+    fromQueue: true,
+  });
+});
+
+test("a schedule leaves the start screen's folders as they are", async () => {
+  const api = scheduled();
+  const s = store();
+  await runSchedule(api, s.dispatch, "s1");
+  expect(s.get().panels).toEqual(initialState.panels);
+});
+
+test("a schedule doesn't take a summary away, or a transfer from the queue", () => {
+  const summary = { ...initialState, view: { name: "done" as const } };
+  expect(mayStartSchedule(summary, 60_000, false)).toBe(false);
+  expect(mayStartSchedule(summary, UNTOUCHED_MS, false)).toBe(true);
+  const opened = { ...initialState, view: { name: "compare" as const }, fromQueue: true };
+  expect(mayStartSchedule(opened, UNTOUCHED_MS, false)).toBe(false);
 });

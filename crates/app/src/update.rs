@@ -20,12 +20,16 @@ const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 /// A download may take long, but not go quiet for this long.
 const QUIET_TIMEOUT: Duration = Duration::from_secs(30);
+/// An installer that takes longer has been given up.
+const INSTALL_TAKES: Duration = Duration::from_secs(10 * 60);
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 
 /// What the last check found, and when one last found nothing.
 pub struct Updates {
     found: Mutex<Option<Update>>,
     last_check: PathBuf,
+    /// When an installer was started, which opens the app again.
+    installing: PathBuf,
 }
 
 impl Updates {
@@ -33,7 +37,29 @@ impl Updates {
         Updates {
             found: Mutex::new(None),
             last_check: data_dir.join("last-update-check"),
+            installing: data_dir.join("installing-update"),
         }
+    }
+
+    /// The installer starts the app with the arguments it had before. This
+    /// tells such a start from any other; if it can't be saved, a schedule may
+    /// run twice.
+    fn restarts(&self, now: u64) {
+        if let Err(e) = write_atomic(&self.installing, now.to_string().as_bytes()) {
+            eprintln!("FastFileSync: can't save that an update is installed: {e}");
+        }
+    }
+
+    /// Whether this start is the installer's. True once.
+    pub fn has_restarted(&self) -> bool {
+        let at = std::fs::read_to_string(&self.installing);
+        let _ = std::fs::remove_file(&self.installing);
+        let at = at.ok().and_then(|at| at.trim().parse().ok());
+        at.is_some_and(|at| {
+            now_seconds()
+                .checked_sub(at)
+                .is_some_and(|past| past < INSTALL_TAKES.as_secs())
+        })
     }
 
     fn checked_at(&self) -> Option<u64> {
@@ -161,8 +187,11 @@ async fn install(app: &AppHandle) -> Result<(), UpdateFailure> {
             eprintln!("FastFileSync: can't download the update: {e}");
             failure(e)
         })?;
+    let updates = app.state::<Updates>();
+    updates.restarts(now_seconds());
     // On Windows the app ends in here.
     update.install(bytes).map_err(|e| {
+        updates.has_restarted();
         eprintln!("FastFileSync: can't install the update: {e}");
         failure(e)
     })?;
@@ -192,6 +221,18 @@ mod tests {
         assert_eq!(Updates::new(dir.path()).checked_at(), Some(1_234));
         std::fs::write(&updates.last_check, "soon").unwrap();
         assert_eq!(updates.checked_at(), None);
+    }
+
+    #[test]
+    fn the_start_after_an_update_is_told_from_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let updates = Updates::new(dir.path());
+        assert!(!updates.has_restarted());
+        updates.restarts(now_seconds());
+        assert!(updates.has_restarted());
+        assert!(!updates.has_restarted(), "only once");
+        updates.restarts(now_seconds() - 3_600);
+        assert!(!updates.has_restarted(), "that one never came");
     }
 
     #[test]

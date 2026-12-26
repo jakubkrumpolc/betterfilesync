@@ -194,7 +194,7 @@ The design is in `../specs/2026-12-25-v0.3.0-design.md`. What was settled on the
 
 **Overwrite**
 - Whether old versions are kept belongs to the compare, not to the sync: a sync does what the screen before it said. Changing it means comparing again.
-- Only the exact file the comparison saw (size and time) is deleted. Any other goes into the restore folder, and so does the old file of a move, as the user was told that it moves.
+- Only the exact file the comparison saw (size and time) is replaced, removed or deleted. One that changed since is skipped and reported, whether old versions are kept or not: a sync from the queue can come hours after the review. A file that has appeared since goes into the restore folder, and so does the old file of a move, as the user was told that it moves.
 - The new file is renamed over the old one in one step. Read-only files are made writable for that moment, and read-only again if it fails.
 - The room needed is the most in use at any moment: removals come first. Large and small files are copied side by side, so neither counts on the space that the other frees. The check may ask for a little more than needed, never less.
 - The choice is for two folders on two drives, not for two paths. The start screen, "Compare again" and the compare itself each check the drive, and go back to keeping old versions when another one has got the letter.
@@ -221,10 +221,15 @@ The design is in `../specs/2026-12-25-v0.3.0-design.md`. What was settled on the
 - Folders that an earlier transfer in the queue changes can't be in it twice.
 - One that didn't start goes back into the queue; one that started never does. Each is tried once per run.
 - An update closes the app, so it isn't installed while the queue holds something.
+- After any other sync that changed one of its folders, an entry is marked: it doesn't run, and offers to compare again.
+- "Back" on a compare opened from the queue puts it back, so looking at one never loses it.
 
 **Schedules**
 - Windows' Task Scheduler starts the app; nothing of ours runs in between. It is used through its COM interface: `schtasks.exe` answers in the user's language and can't be asked reliably.
 - The tasks have a folder of their own. Uninstalling removes it, an update doesn't. The app puts back a missing one when it opens.
 - A schedule never syncs "confirmed": what would need a yes doesn't run.
 - It waits while someone uses the app: ten seconds without a touch, or ten minutes on a compare or an open dialog.
+- One that was missed, because the app was closed by the user or updated, is said on the start screen. It isn't made up for later.
+- An update starts the app again; a mark on the disk keeps that start from being taken for one of a schedule.
+- A damaged list of schedules or settings is said until the user has seen it. Files are written whole or not at all.
 - A window gets a focus event while it is still being made. Only one that is on screen counts as looked at; else the app would stay open.

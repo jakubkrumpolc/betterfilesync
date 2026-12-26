@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import type { ScheduleResult } from "../../bindings/ScheduleResult";
 import type { ScheduleView } from "../../bindings/ScheduleView";
 import type { When } from "../../bindings/When";
@@ -24,6 +24,13 @@ export default function WhenDialog(p: {
   const [time, setTime] = useState(clock(start));
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
 
   const toggle = (day: number) => {
     setError(null);
@@ -43,6 +50,8 @@ export default function WhenDialog(p: {
     setError(null);
     try {
       const result = await p.save({ days, hour, minute });
+      // Another screen has come meanwhile; it must not be taken away.
+      if (!live.current) return;
       if (result.type === "saved") {
         p.onSaved(result.list);
         return;
@@ -56,7 +65,8 @@ export default function WhenDialog(p: {
   };
 
   return (
-    <Dialog title={p.title} onClose={p.onClose}>
+    // Closing it now would not keep the schedule from being made.
+    <Dialog title={p.title} onClose={saving ? undefined : p.onClose}>
       <form className="when" onSubmit={save}>
         <p>{p.about}</p>
         <div className="when-days" role="group" aria-label="Days">
@@ -94,11 +104,11 @@ export default function WhenDialog(p: {
           </p>
         )}
         <div className="when-actions">
-          <Button variant="secondary" onClick={p.onClose}>
+          <Button variant="secondary" disabled={saving} onClick={p.onClose}>
             Cancel
           </Button>
           <Button variant="primary" type="submit" disabled={saving}>
-            {p.when ? "Save" : "Schedule"}
+            {saving ? "Saving…" : p.when ? "Save" : "Schedule"}
           </Button>
         </div>
       </form>

@@ -198,10 +198,20 @@ export default function SettingsDialog(p: { onClose(): void }) {
             </p>
           )}
           {problem && (
-            <p className="settings-error" role="alert">
-              {problem.strong}
-              {problem.rest}
-            </p>
+            <div className="settings-problem">
+              <p className="settings-error" role="alert">
+                {problem.strong}
+                {problem.rest}
+              </p>
+              {settings.problem === "damaged" && (
+                <Button
+                  variant="secondary"
+                  onClick={() => change(api.settingsAcceptProblem, () => input.current?.focus())}
+                >
+                  I have looked through them
+                </Button>
+              )}
+            </div>
           )}
           {settings && (
             <>

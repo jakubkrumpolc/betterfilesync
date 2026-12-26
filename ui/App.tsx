@@ -30,6 +30,9 @@ type Props = {
 const QUEUE_LOST =
   "An update closes FastFileSync, which empties the queue. Run the queue or remove what is in it, then update.";
 
+const SCHEDULE_LOST =
+  "A scheduled transfer is about to run, and an update closes FastFileSync. Update once it is done.";
+
 export default function App({ api = realApi, initial = initialState, theme }: Props) {
   const [state, dispatch] = useReducer(reducer, initial);
   const shown = useRef(false);
@@ -59,7 +62,7 @@ export default function App({ api = realApi, initial = initialState, theme }: Pr
   }, [api]);
 
   useEffect(() => void loadQueue(api, dispatch), [api]);
-  useSchedules(api, state, dispatch);
+  const scheduleWaits = useSchedules(api, state, dispatch);
 
   // The estimate was for the compare that has been left.
   const comparing = state.view.name === "compare" || state.view.name === "files";
@@ -93,12 +96,15 @@ export default function App({ api = realApi, initial = initialState, theme }: Pr
 
   const latest = useRef(state);
   latest.current = state;
+  const mustWait = useRef(scheduleWaits);
+  mustWait.current = scheduleWaits;
   useEffect(
     () =>
       subscription(
         api.onCloseRequested(() => {
           const { view, closeAfterSync, queue } = latest.current;
-          if (view.name !== "syncing" && (queue.length === 0 || closeAfterSync)) return true;
+          const nothingWaits = queue.length === 0 && !mustWait.current;
+          if (view.name !== "syncing" && (nothingWaits || closeAfterSync)) return true;
           if (!closeAfterSync) dispatch({ type: "askClose" });
           return false;
         }),
@@ -132,7 +138,7 @@ export default function App({ api = realApi, initial = initialState, theme }: Pr
       case "schedules":
         return <SchedulesScreen state={state} dispatch={dispatch} />;
       case "queueDone":
-        return <QueueDone results={state.view.results} dispatch={dispatch} />;
+        return <QueueDone {...state.view} dispatch={dispatch} />;
       case "comparing":
         return <Scanning state={state} dispatch={dispatch} />;
       case "compare":
@@ -159,16 +165,28 @@ export default function App({ api = realApi, initial = initialState, theme }: Pr
 
   return (
     <ApiContext.Provider value={api}>
-      <UpdatesProvider blocked={state.queue.length > 0 ? QUEUE_LOST : null}>
+      <UpdatesProvider
+        blocked={state.queue.length > 0 ? QUEUE_LOST : scheduleWaits ? SCHEDULE_LOST : null}
+      >
         <main data-view={state.view.name}>
           {screen()}
         </main>
         {state.closeAsk && state.view.name !== "syncing" && !closing && (
           <Dialog
-            title="Close and empty the queue?"
+            title={
+              state.queue.length > 0 ? "Close and empty the queue?" : "Close before it has run?"
+            }
             onClose={() => dispatch({ type: "keepSyncing" })}
           >
-            <p>The transfers in the queue haven't run. FastFileSync doesn't remember them.</p>
+            {state.queue.length > 0 && (
+              <p>The transfers in the queue haven't run. FastFileSync doesn't remember them.</p>
+            )}
+            {scheduleWaits && (
+              <p>
+                A scheduled transfer is due. It starts when you have left FastFileSync alone for a
+                while. If you close it now, the transfer doesn't run this time.
+              </p>
+            )}
             <div className="when-actions">
               <Button variant="secondary" onClick={() => dispatch({ type: "stopAndClose" })}>
                 Close anyway

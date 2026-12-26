@@ -124,7 +124,7 @@ Versions are kept for 30 days. Older ones are deleted at the start of the next s
 
 With *Overwrite*, a new version is still written in full before it takes the old one's place, so a transfer that breaks off leaves the old or the new file, not half of one. If the power fails at the very moment a file changes places, a drive without a journal (FAT32, exFAT) can lose that one file; the original is still on the other side.
 
-A file that changed after the comparison is not one you agreed to lose, so it goes into the restore folder all the same. And if another drive gets the letter of the one you chose *Overwrite* for, old versions are kept again.
+A file on the destination that changed after the comparison is left as it is, with either setting: you agreed to replace or remove the old one, not somebody's new work. The transfer reports it as skipped. A file that wasn't there at the comparison goes into the restore folder, even with *Overwrite*. And if another drive gets the letter of the one you chose *Overwrite* for, old versions are kept again.
 
 ## Demo mode
 

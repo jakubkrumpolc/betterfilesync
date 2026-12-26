@@ -207,7 +207,7 @@ pub fn removal_prompt(c: &Compared, side: Side, count: u64) -> String {
 
 fn problem_text(kind: ProblemKind, detail: &str) -> String {
     match kind {
-        ProblemKind::SourceChanged => "changed while it was being copied".to_string(),
+        ProblemKind::SourceChanged => "changed after the comparison".to_string(),
         ProblemKind::InUse => "in use by another program".to_string(),
         ProblemKind::AccessDenied => "access denied".to_string(),
         ProblemKind::VerifyFailed => "the copy didn't match the original".to_string(),

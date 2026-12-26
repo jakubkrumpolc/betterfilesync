@@ -385,7 +385,7 @@ export function settingsProblemText(p: SettingsProblem): { strong: string; rest:
     case "damaged":
       return {
         strong: 'Your "Always leave out" list was damaged',
-        rest: " and is empty now, and the other settings are back to their defaults. Look through them in Settings.",
+        rest: " and is empty now, and the other settings are back to their defaults.",
       };
   }
 }
@@ -575,7 +575,7 @@ export function doneLine(
 export const keptAnywayText = (n: number): string | null =>
   n === 0
     ? null
-    : `${plural(n, "old file was", "old files were")} kept in the restore folder, to be safe: ${n === 1 ? "it" : "they"} changed after the comparison, or had to be copied instead of moved.`;
+    : `${plural(n, "old file was", "old files were")} kept in the restore folder, to be safe: ${n === 1 ? "it wasn't" : "they weren't"} there at the comparison, or had to be copied instead of moved.`;
 
 function problemText(kind: ProblemKind, n: number): string {
   const one = n === 1;
@@ -586,7 +586,7 @@ function problemText(kind: ProblemKind, n: number): string {
     case "accessDenied":
       return `${skipped} access was denied`;
     case "sourceChanged":
-      return `${skipped} ${one ? "it" : "they"} changed during the sync. Compare again to copy ${one ? "it" : "them"}.`;
+      return `${skipped} ${one ? "it" : "they"} changed after the comparison. Compare again to include ${one ? "it" : "them"}.`;
     case "verifyFailed":
       return `${skipped} the copy didn't match the original`;
     case "notEmpty":
@@ -603,7 +603,7 @@ function problemText(kind: ProblemKind, n: number): string {
 const SKIP_REASONS: Record<ProblemKind, string> = {
   inUse: "another program is using it",
   accessDenied: "access was denied",
-  sourceChanged: "it changed during the sync",
+  sourceChanged: "it changed after the comparison",
   verifyFailed: "the copy didn't match the original",
   notEmpty: "it still holds files",
   inTheWay: "something with the same name is in the way",

@@ -1,4 +1,4 @@
-import { type Dispatch, useEffect, useState } from "react";
+import { type Dispatch, useEffect, useRef, useState } from "react";
 import { useApi } from "../../api";
 import type { ScheduleResult } from "../../bindings/ScheduleResult";
 import type { ScheduleView } from "../../bindings/ScheduleView";
@@ -6,8 +6,9 @@ import BackHead from "../../components/BackHead";
 import { Banner, Button, Dialog, Switch } from "../../components/controls";
 import { Icon } from "../../components/Icon";
 import { plural } from "../../lib/format";
-import { dayAndTime, endText, pairText, scheduleErrorText, whenText } from "../../lib/jobs";
+import { dayAndTime, endText, pairText, scheduleErrorText, schedulesProblemText, whenText } from "../../lib/jobs";
 import { modeLabel } from "../../lib/text";
+import { useRemovalFocus } from "../../lib/useRemovalFocus";
 import { loadSchedules, runSchedule } from "../../runs";
 import type { Action, AppState } from "../../state";
 import "../compare/compare.css";
@@ -49,7 +50,13 @@ function Row(p: {
         <div>
           <p className="sched-when">
             <b>{whenText(s.when)}</b>
-            <span>{s.nextMs === null ? "Off" : `Next: ${dayAndTime(s.nextMs, now)}`}</span>
+            <span>
+              {s.due
+                ? "Due, and starts when you leave FastFileSync alone for a while"
+                : s.nextMs === null
+                  ? "Off"
+                  : `Next: ${dayAndTime(s.nextMs, now)}`}
+            </span>
           </p>
           <p className="sched-how">{how.join(", ")}</p>
           {s.last && last && (
@@ -87,6 +94,8 @@ export default function SchedulesScreen(p: { state: AppState; dispatch: Dispatch
   const [changing, setChanging] = useState<ScheduleView | null>(null);
   const [removing, setRemoving] = useState<ScheduleView | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const removed = useRemovalFocus(list, state.schedules.length);
 
   // Whoever is here reads how each ended; the start screen need not say it.
   useEffect(() => {
@@ -117,12 +126,18 @@ export default function SchedulesScreen(p: { state: AppState; dispatch: Dispatch
         onBack={() => dispatch({ type: "goTo", view: { name: "start" } })}
       />
       {error !== null && <Banner text={error} onClose={() => setError(null)} />}
+      {state.schedulesProblem !== null && (
+        <p className="sched-notice" role="alert">
+          <Icon name="warning" />
+          <span>{schedulesProblemText(state.schedulesProblem)}</span>
+        </p>
+      )}
       {state.schedules.length === 0 ? (
         <p className="recent-empty">
           Nothing is scheduled. Choose two folders on the start screen, then press Schedule.
         </p>
       ) : (
-        <ul className="recent" aria-label="Scheduled transfers">
+        <ul ref={list} className="recent" aria-label="Scheduled transfers">
           {state.schedules.map((s) => (
             <Row
               key={s.id}
@@ -162,6 +177,7 @@ export default function SchedulesScreen(p: { state: AppState; dispatch: Dispatch
             <Button
               variant="primary"
               onClick={() => {
+                removed(state.schedules.findIndex((s) => s.id === removing.id));
                 change(api.scheduleRemove(removing.id));
                 setRemoving(null);
               }}

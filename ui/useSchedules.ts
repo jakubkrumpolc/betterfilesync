@@ -21,13 +21,17 @@ function backTo({ view }: AppState): View {
   }
 }
 
-/** Runs the schedules whose time has come, once nobody would mind. */
-export function useSchedules(api: Api, state: AppState, dispatch: Dispatch<Action>) {
+/**
+ * Runs the schedules whose time has come, once nobody would mind. Returns
+ * whether there are any that haven't ended yet.
+ */
+export function useSchedules(api: Api, state: AppState, dispatch: Dispatch<Action>): boolean {
   const latest = useRef(state);
   latest.current = state;
   /** Those that have come, until they run. */
   const due = useRef<string[]>([]);
   const [waiting, setWaiting] = useState(false);
+  const [running, setRunning] = useState(false);
 
   /** Does nothing in an app that someone opened or looked at. */
   const leave = useCallback(() => {
@@ -66,10 +70,17 @@ export function useSchedules(api: Api, state: AppState, dispatch: Dispatch<Actio
       if (!mayStartSchedule(now, touch.current!.idleMs(), dialog)) return;
       const id = due.current.shift();
       if (due.current.length === 0) setWaiting(false);
-      if (id !== undefined) void runSchedule(api, dispatch, id, backTo(now)).then(leave);
+      if (id === undefined) return;
+      setRunning(true);
+      void runSchedule(api, dispatch, id, backTo(now), true).then(() => {
+        setRunning(false);
+        leave();
+      });
     };
     look();
     const timer = setInterval(look, LOOK_MS);
     return () => clearInterval(timer);
   }, [api, dispatch, leave, waiting]);
+
+  return waiting || running;
 }

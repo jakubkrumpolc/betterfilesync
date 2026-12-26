@@ -1,6 +1,7 @@
 import { type Dispatch } from "react";
 import { Button } from "../../components/controls";
 import { Icon } from "../../components/Icon";
+import { plural } from "../../lib/format";
 import { queueDoneText, type QueueResult } from "../../lib/jobs";
 import type { Action } from "../../state";
 import "../compare/compare.css";
@@ -10,17 +11,21 @@ import { endOf } from "./QueueList";
 import "./queue.css";
 
 /** How each transfer of a queue went. */
-export default function QueueDone(p: { results: QueueResult[]; dispatch: Dispatch<Action> }) {
-  const { results, dispatch } = p;
-  const kept = results.some((r) => r.kept);
+export default function QueueDone(p: {
+  results: QueueResult[];
+  /** How many are still in the queue. */
+  left: number;
+  stopped: boolean;
+  dispatch: Dispatch<Action>;
+}) {
+  const { results, left, dispatch } = p;
   return (
     <div className="compare">
       <div className="compare-body queue-done">
-        <h1>{queueDoneText(results)}</h1>
+        <h1>{queueDoneText(results, p.stopped)}</h1>
         <p>
-          {kept
-            ? "Those that didn't run are still in the queue. "
-            : ""}
+          {left > 0 &&
+            `${plural(left, "transfer that hasn't run is", "transfers that haven't run are")} still in the queue. `}
           The files of each one, and its old versions, are in History.
         </p>
         <ol className="recent" aria-label="Transfers">

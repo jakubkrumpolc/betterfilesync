@@ -45,7 +45,9 @@ export default function Warnings(p: {
               <p>
                 <b>{settings.strong}</b>
                 {settings.rest}
-                {settingsProblem === "unreadable" && " Compare again to retry."}
+                {settingsProblem === "unreadable"
+                  ? " Compare again to retry."
+                  : " Look through them in Settings."}
               </p>
             </div>
           )}

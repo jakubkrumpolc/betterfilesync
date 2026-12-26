@@ -292,6 +292,8 @@ pub struct CompareView {
     pub recent_problem: Option<String>,
     // The time can be estimated with a speed test, which Settings allows.
     pub measure: bool,
+    // Keys of the deleted folders that are copied back.
+    pub opted_in_folders: Vec<String>,
 }
 
 /// A reviewed compare that waits for its turn.
@@ -307,6 +309,11 @@ pub struct QueueView {
     /// What it copies, whichever way.
     pub copy: CountView,
     pub remove_files: u64,
+    /// Files and folders that only get another place or name.
+    pub moved: u64,
+    /// Another sync has changed one of its folders since it was reviewed. It
+    /// doesn't run any more.
+    pub outdated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -417,6 +424,8 @@ pub enum NotRun {
     },
     /// The names to leave out can't be read.
     SettingsUnreadable,
+    /// The app was closed, or updated, before it was done.
+    Closed,
     Failed {
         detail: String,
     },
@@ -482,6 +491,8 @@ pub struct ScheduleView {
     pub on: bool,
     /// None while it is off.
     pub next_ms: Option<i64>,
+    /// Its time has come, and it hasn't run yet.
+    pub due: bool,
     pub last: Option<ScheduledRun>,
 }
 

@@ -107,9 +107,9 @@ test("only a transfer that did not start stays in the queue", () => {
 test("the end of a queue counts the ones to look at", () => {
   const good = queueResult(fixtureCompare, { type: "done", report: fixtureReport });
   const bad = queueResult(fixtureCompare, null);
-  expect(queueDoneText([good, good])).toBe("Queue done: 2 transfers.");
-  expect(queueDoneText([good, bad])).toBe("Queue done: 1 of 2 transfers needs a look.");
-  expect(queueDoneText([bad, bad, good])).toBe("Queue done: 2 of 3 transfers need a look.");
+  expect(queueDoneText([good, good], false)).toBe("Queue done: 2 transfers.");
+  expect(queueDoneText([good, bad], false)).toBe("Queue done: 1 of 2 transfers needs a look.");
+  expect(queueDoneText([bad, bad, good], false)).toBe("Queue done: 2 of 3 transfers need a look.");
 });
 
 test.each([

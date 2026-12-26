@@ -5,14 +5,15 @@ use crate::recent::{RecentStore, memo};
 use crate::schedules::Schedule;
 use crate::views::{
     AppError, CompareOutcome, CompareView, GuardView, NotRun, ProgressView, ReviewView, RunEndView,
-    RunStateView, ScheduleError, ScheduleResult, ScheduleStart, ScheduleView, ScheduledEnd, Sides,
-    SyncOutcome, TransferOptions, When,
+    RunStateView, ScheduleError, ScheduleResult, ScheduleStart, ScheduleView, ScheduledEnd,
+    SettingsProblem, Sides, SyncOutcome, TransferOptions, When,
 };
 use chrono::Local;
 use filesync_engine::platform::overlaps;
 use filesync_engine::summary::summarize;
 use filesync_engine::{BlockReason, Mode, ScanProgress, Side};
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
@@ -117,7 +118,22 @@ impl AppCore {
                 return Err(ScheduleError::Overlap);
             }
             let pair = RecentStore::pair_id(&left.location, &right.location);
-            let known = lock(&self.recent).find(&pair).map(|e| e.left_out.clone());
+            let known = {
+                let recent = lock(&self.recent);
+                match recent.find(&pair) {
+                    Some(entry) => Some(entry.left_out.clone()),
+                    // Then what was left out can't be known.
+                    None => recent
+                        .can_save()
+                        .map(|()| None)
+                        .map_err(|e| could_not_save(&e))?,
+                }
+            };
+            // Recent may have forgotten a pair that has a schedule already.
+            let known = known.or_else(|| {
+                let schedules = lock(&self.schedules);
+                schedules.left_out(&pair).map(<[_]>::to_vec)
+            });
             let schedule = Schedule {
                 id: format!("{:016x}", rand_id()),
                 left: memo(&left),
@@ -127,6 +143,7 @@ impl AppCore {
                 left_out: known.unwrap_or_default(),
                 when,
                 on: true,
+                due_ms: None,
                 last: None,
             };
             self.hand_over(&schedule)?;
@@ -161,7 +178,11 @@ impl AppCore {
 
     pub fn schedule_set_when(&self, id: &str, when: When) -> ScheduleResult {
         match when.checked() {
-            Some(when) => self.change_schedule(id, |s| s.when = when.clone()),
+            // One that waits for its old time doesn't run then either.
+            Some(when) => self.change_schedule(id, |s| {
+                s.when = when.clone();
+                s.due_ms = None;
+            }),
             None => ScheduleResult::Rejected {
                 error: ScheduleError::NoDays,
             },
@@ -169,7 +190,10 @@ impl AppCore {
     }
 
     pub fn schedule_set_on(&self, id: &str, on: bool) -> ScheduleResult {
-        self.change_schedule(id, |s| s.on = on)
+        self.change_schedule(id, |s| {
+            s.on = on;
+            s.due_ms = None;
+        })
     }
 
     pub fn schedule_remove(&self, id: &str) -> ScheduleResult {
@@ -189,9 +213,15 @@ impl AppCore {
         self.schedules_saved(saved)
     }
 
-    /// The user has read how each ended.
+    /// Why schedules are missing, if their file was damaged or can't be read.
+    pub fn schedules_problem(&self) -> Option<SettingsProblem> {
+        lock(&self.schedules).problem()
+    }
+
+    /// The user has read how each ended, and that some are missing.
     pub fn schedules_seen(&self) {
-        if let Err(e) = lock(&self.schedules).seen() {
+        let mut schedules = lock(&self.schedules);
+        if let Err(e) = schedules.seen().and_then(|()| schedules.accept_problem()) {
             eprintln!("FastFileSync: can't save the schedules: {e}");
         }
     }
@@ -215,13 +245,31 @@ impl AppCore {
         }
     }
 
-    /// Whether the system started the app for a schedule that is there and
-    /// on. It is told to forget any other.
+    /// Those that were due when the app was closed, or were running, say so.
+    /// For the start of the app: nothing is due yet.
+    pub fn say_what_was_missed(&self) {
+        let missed: Vec<(String, i64)> = lock(&self.schedules)
+            .all()
+            .iter()
+            .filter_map(|s| Some((s.id.clone(), s.due_ms?)))
+            .collect();
+        for (id, at_ms) in missed {
+            let why = NotRun::Closed;
+            self.keep_end(&id, at_ms, ScheduledEnd::NotRun { why });
+        }
+    }
+
+    /// The system has started the app for `id`. Whether there is such a
+    /// schedule and it is on; it is due then. The system is told to forget
+    /// any other.
     pub fn is_due(&self, id: &str) -> bool {
         let (on, complete) = {
-            let schedules = lock(&self.schedules);
+            let mut schedules = lock(&self.schedules);
             let on = schedules.find(id).is_some_and(|s| s.on);
-            (on, schedules.is_complete())
+            if on && let Err(e) = schedules.due(id, now_ms()) {
+                eprintln!("FastFileSync: can't save that a schedule is due: {e}");
+            }
+            (on, schedules.problem().is_none())
         };
         if !on && complete {
             let _ = self.tasks.remove(id);
@@ -333,7 +381,11 @@ impl AppCore {
     }
 
     fn schedule_ended(&self, id: &str, end: ScheduledEnd) {
-        if let Err(e) = lock(&self.schedules).ended(id, now_ms(), end) {
+        self.keep_end(id, now_ms(), end);
+    }
+
+    fn keep_end(&self, id: &str, at_ms: i64, end: ScheduledEnd) {
+        if let Err(e) = lock(&self.schedules).ended(id, at_ms, end) {
             eprintln!("FastFileSync: can't save how a schedule ended: {e}");
         }
     }
@@ -358,9 +410,14 @@ impl AppCore {
             let result = sync(progress);
             (result, watcher.join().unwrap_or_default())
         });
-        // One that is busy with something else says nothing about this one.
-        if !matches!(result, Err(AppError::Busy | AppError::NoSession)) {
-            self.schedule_ended(id, self.end_of(&result, lost));
+        match result {
+            Err(AppError::Busy) if self.updating.load(Ordering::Relaxed) => {
+                let why = NotRun::Closed;
+                self.schedule_ended(id, ScheduledEnd::NotRun { why });
+            }
+            // One that is busy with something else says nothing about this one.
+            Err(AppError::Busy | AppError::NoSession) => {}
+            _ => self.schedule_ended(id, self.end_of(&result, lost)),
         }
         result
     }
@@ -411,7 +468,7 @@ fn could_not_save(e: &std::io::Error) -> ScheduleError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
 
     const LOST: RunStateView = RunStateView::Waiting { side: Side::Right };
 

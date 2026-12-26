@@ -6,7 +6,7 @@ use crate::views::{SettingsError, SettingsProblem, SettingsView, ThemeChoice};
 use filesync_engine::excludes::DEFAULT_EXCLUDES;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -18,11 +18,25 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let result = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    // Without the sync, a power cut can leave the new name with nothing in it.
+    let write = || {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    };
+    let result = write().and_then(|()| std::fs::rename(&tmp, path));
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+/// Whether the file at `path` is missing since a start that found it damaged.
+/// The start after that one must not take it for a new app.
+pub(crate) fn was_damaged(path: &Path) -> Option<SettingsProblem> {
+    let mut bad = path.as_os_str().to_owned();
+    bad.push(".bad");
+    (!path.exists() && Path::new(&bad).exists()).then_some(SettingsProblem::Damaged)
 }
 
 /// How often a file is read before giving up on it, and the wait between
@@ -132,6 +146,10 @@ pub fn check_name(name: &str, existing: &[String]) -> Result<String, SettingsErr
 struct File {
     version: u32,
     always_leave_out: Vec<String>,
+    /// Names were lost with a damaged file, and nobody has gone on without
+    /// them or added others.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    names_lost: bool,
     #[serde(flatten)]
     choices: Choices,
 }
@@ -189,16 +207,17 @@ impl SettingsStore {
 
     fn read(path: PathBuf) -> SettingsStore {
         let loaded = load::<File>(&path);
-        let (names, choices) = loaded
+        let (names, choices, lost) = loaded
             .data
-            .map(|f| (f.always_leave_out, f.choices))
+            .map(|f| (f.always_leave_out, f.choices, f.names_lost))
             .unwrap_or_default();
+        let lost = lost.then_some(SettingsProblem::Damaged);
         SettingsStore {
+            problem: loaded.problem.or(lost).or(was_damaged(&path)),
             path,
             names,
             choices,
             no_save: loaded.no_save,
-            problem: loaded.problem,
             left_behind: None,
         }
     }
@@ -256,8 +275,18 @@ impl SettingsStore {
         self.refresh();
         let mut choices = self.choices;
         change(&mut choices);
-        self.save(&self.names, choices)?;
+        self.save(&self.names, choices, self.problem.is_some())?;
         self.choices = choices;
+        Ok(())
+    }
+
+    /// Goes on without the names that were lost.
+    pub fn accept_problem(&mut self) -> Result<(), SettingsError> {
+        self.refresh();
+        if self.problem.is_some() {
+            self.save(&self.names, self.choices, false)?;
+            self.problem = None;
+        }
         Ok(())
     }
 
@@ -266,7 +295,7 @@ impl SettingsStore {
         let name = check_name(name, &self.names)?;
         let mut names = self.names.clone();
         names.push(name);
-        self.save(&names, self.choices)?;
+        self.save(&names, self.choices, false)?;
         self.names = names;
         self.problem = None;
         Ok(())
@@ -284,13 +313,18 @@ impl SettingsStore {
         if names.len() == self.names.len() {
             return Ok(());
         }
-        self.save(&names, self.choices)?;
+        self.save(&names, self.choices, false)?;
         self.names = names;
         self.problem = None;
         Ok(())
     }
 
-    fn save(&self, names: &[String], choices: Choices) -> Result<(), SettingsError> {
+    fn save(
+        &self,
+        names: &[String],
+        choices: Choices,
+        names_lost: bool,
+    ) -> Result<(), SettingsError> {
         if let Some(why) = &self.no_save {
             return Err(SettingsError::CouldNotSave {
                 detail: why.clone(),
@@ -299,6 +333,7 @@ impl SettingsStore {
         let file = File {
             version: 1,
             always_leave_out: names.to_vec(),
+            names_lost,
             choices,
         };
         let bytes = serde_json::to_vec_pretty(&file).expect("settings serialize");

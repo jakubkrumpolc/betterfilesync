@@ -176,11 +176,17 @@ impl RecentStore {
         out
     }
 
+    /// An error when the file couldn't be read, and so must not be replaced.
+    pub fn can_save(&self) -> io::Result<()> {
+        match &self.no_save {
+            Some(why) => Err(io::Error::other(why.clone())),
+            None => Ok(()),
+        }
+    }
+
     /// Saves `entries`, and only then replaces the in-memory list.
     fn commit(&mut self, entries: Vec<RecentEntry>) -> io::Result<()> {
-        if let Some(why) = &self.no_save {
-            return Err(io::Error::other(why.clone()));
-        }
+        self.can_save()?;
         let file = File {
             version: 1,
             entries,

@@ -11,4 +11,13 @@ export type QueueView = { id: string, left: SideView, right: SideView, mode: Mod
 /**
  * What it copies, whichever way.
  */
-copy: CountView, removeFiles: number, };
+copy: CountView, removeFiles: number, 
+/**
+ * Files and folders that only get another place or name.
+ */
+moved: number, 
+/**
+ * Another sync has changed one of its folders since it was reviewed. It
+ * doesn't run any more.
+ */
+outdated: boolean, };

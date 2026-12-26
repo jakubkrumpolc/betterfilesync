@@ -12,6 +12,7 @@ import type { RecentView } from "./bindings/RecentView";
 import type { ReportView } from "./bindings/ReportView";
 import type { ReviewView } from "./bindings/ReviewView";
 import type { ScheduleView } from "./bindings/ScheduleView";
+import type { SettingsProblem } from "./bindings/SettingsProblem";
 import type { SelectionResult } from "./bindings/SelectionResult";
 import type { Side } from "./bindings/Side";
 import type { Sides } from "./bindings/Sides";
@@ -25,7 +26,8 @@ export type View =
   | { name: "history" }
   | { name: "drives" }
   | { name: "schedules" }
-  | { name: "queueDone"; results: QueueResult[] }
+  /** `left` is how many are still in the queue, `stopped` that it was told to end. */
+  | { name: "queueDone"; results: QueueResult[]; left: number; stopped: boolean }
   | { name: "comparing" }
   | { name: "compare" }
   | { name: "files"; categories: Category[]; title: string }
@@ -98,6 +100,10 @@ export interface AppState {
   recent: RecentView[];
   queue: QueueView[];
   schedules: ScheduleView[];
+  /** Why schedules are missing. */
+  schedulesProblem: SettingsProblem | null;
+  /** The compare was opened from the queue, where "Back" puts it again. */
+  fromQueue: boolean;
   /** How often each side was given a folder or swapped; a pending drop watches it. */
   picks: Sides<number>;
 }
@@ -122,7 +128,8 @@ export type Action =
   /** Fills in a Recent entry's folders and how it was synced last time. */
   | { type: "openRecent"; entry: RecentView; compare: boolean }
   | { type: "loadRecent"; recent: RecentView[] }
-  | { type: "compareStarted"; run: number; sides: Sides<SideView> }
+  /** Without a `pair` it is a schedule's, and the start screen stays as it is. */
+  | { type: "compareStarted"; run: number; sides: Sides<SideView>; pair?: Choices }
   | { type: "scanProgress"; side: Side; entries: number }
   | { type: "compared"; run: number; outcome: CompareOutcome }
   | { type: "compareFailed"; run: number }
@@ -139,13 +146,13 @@ export type Action =
   | { type: "measuring"; run: number }
   | { type: "measured"; run: number; review: ReviewView | null }
   | { type: "loadQueue"; queue: QueueView[] }
-  | { type: "loadSchedules"; schedules: ScheduleView[] }
+  | { type: "loadSchedules"; schedules: ScheduleView[]; problem?: SettingsProblem | null }
   /** The compare on screen is in the queue now. */
   | { type: "queued"; queue: QueueView[] }
   /** Not in the queue, for these `guards`, or for a reason of its own. */
   | { type: "notQueued"; guards: GuardView[] | null; ask: boolean; banner: string | null }
-  /** A compare that was made before, from the queue or for a schedule. */
-  | { type: "opened"; run: number; view: CompareView }
+  /** A compare that was made before: to run it, or `toRead` it again. */
+  | { type: "opened"; run: number; view: CompareView; toRead: boolean }
   /** The runner has left a compare or a sync behind. */
   | { type: "jobLeft"; view: View; banner: string | null }
   | { type: "askConfirmation"; for: "sync" | "queue" }
@@ -162,6 +169,9 @@ export type Action =
   | { type: "syncOutcome"; outcome: SyncOutcome }
   | { type: "syncFailed" };
 // Later tasks add their own variants to this union.
+
+/** How two folders are compared and synced. */
+type Choices = { mode: Mode; options: TransferOptions };
 
 const emptyPanel: PanelState = {
   path: null,
@@ -201,6 +211,8 @@ export const initialState: AppState = {
   recent: [],
   queue: [],
   schedules: [],
+  schedulesProblem: null,
+  fromQueue: false,
   picks: { left: 0, right: 0 },
 };
 
@@ -229,6 +241,8 @@ export function reducer(s: AppState, a: Action): AppState {
 function step(s: AppState, a: Action): AppState {
   switch (a.type) {
     case "goTo":
+      // Whatever asked for this did so before the sync began.
+      if (s.view.name === "syncing") return s;
       return { ...s, view: a.view, confirming: false };
     case "setBanner":
       return { ...s, banner: a.text };
@@ -280,7 +294,7 @@ function step(s: AppState, a: Action): AppState {
       return { ...s, recent: a.recent };
     case "compareStarted":
       return {
-        ...s,
+        ...(a.pair ? withPair(s, a.sides, a.pair) : s),
         view: { name: "comparing" },
         comparing: { run: a.run, sides: a.sides },
         outOfDate: false,
@@ -293,6 +307,7 @@ function step(s: AppState, a: Action): AppState {
         expanded: [""],
         alwaysLeftOut: [],
         optedInFolders: [],
+        fromQueue: false,
       };
     case "scanProgress":
       if (s.view.name !== "comparing") return s;
@@ -347,7 +362,11 @@ function step(s: AppState, a: Action): AppState {
     case "loadQueue":
       return { ...s, queue: a.queue };
     case "loadSchedules":
-      return { ...s, schedules: a.schedules };
+      return {
+        ...s,
+        schedules: a.schedules,
+        schedulesProblem: a.problem === undefined ? s.schedulesProblem : a.problem,
+      };
     case "queued":
       return {
         ...s,
@@ -355,6 +374,7 @@ function step(s: AppState, a: Action): AppState {
         compare: null,
         confirming: false,
         measuring: false,
+        fromQueue: false,
         banner: null,
         queue: a.queue,
         // Free for the next pair. These folders are taken until it has run.
@@ -374,14 +394,15 @@ function step(s: AppState, a: Action): AppState {
     }
     case "opened":
       return {
-        ...s,
+        ...(a.toRead ? withPair(s, a.view.sides, a.view) : s),
         view: { name: "compare" },
         comparing: { run: a.run, sides: a.view.sides },
         compare: a.view,
         rowsByParent: { "": a.view.rows },
         expanded: [""],
         alwaysLeftOut: [],
-        optedInFolders: [],
+        optedInFolders: a.view.optedInFolders,
+        fromQueue: a.toRead,
         outOfDate: false,
         confirming: false,
         measuring: false,
@@ -412,8 +433,9 @@ function step(s: AppState, a: Action): AppState {
         banner: null,
         progress: null,
         stopping: false,
-        closeAsk: false,
-        closeAfterSync: false,
+        // The question may have been asked during the one before in the queue.
+        closeAsk: a.job !== undefined && s.closeAsk,
+        closeAfterSync: a.job !== undefined && s.closeAfterSync,
         report: null,
       };
     case "syncProgress":
@@ -465,6 +487,29 @@ function forNewPair(s: AppState): AppState {
     ({ path, recentId }) => path !== null || recentId !== null,
   );
   return chosen ? { ...s, options: { ...s.options, keepOld: true } } : s;
+}
+
+/**
+ * The start screen holds the folders that are compared, however they came
+ * there. So "Back" is about the same pair, and one that can't be reached is
+ * never joined with a folder of another.
+ */
+function withPair(s: AppState, sides: Sides<SideView>, { mode, options }: Choices): AppState {
+  if (s.panels.left.path === sides.left.path && s.panels.right.path === sides.right.path) return s;
+  const panel = ({ path, place, device }: SideView): PanelState => ({
+    ...emptyPanel,
+    path,
+    place,
+    status: { type: "checking" },
+    memo: device,
+  });
+  return {
+    ...s,
+    panels: { left: panel(sides.left), right: panel(sides.right) },
+    picks: { left: s.picks.left + 1, right: s.picks.right + 1 },
+    mode,
+    options,
+  };
 }
 
 function applyRecent(s: AppState, entry: RecentView, compare: boolean): AppState {
@@ -643,7 +688,7 @@ function applySyncOutcome(s: AppState, outcome: SyncOutcome): AppState {
   const names = sideNames(compare);
   switch (outcome.type) {
     case "done":
-      return { ...s, view: { name: "done" }, report: outcome.report };
+      return { ...s, view: { name: "done" }, report: outcome.report, fromQueue: false };
     case "blocked":
     case "needsConfirmation": {
       const review = { ...compare.review, guards: outcome.guards };

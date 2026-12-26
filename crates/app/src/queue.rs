@@ -9,6 +9,8 @@ use filesync_engine::{PerSide, Side, Summary, written_sides};
 pub struct Queued {
     pub id: String,
     pub session: Session,
+    /// See [`QueueView::outdated`].
+    pub outdated: bool,
 }
 
 impl Queued {
@@ -30,6 +32,8 @@ impl Queued {
                 bytes: sum.write_bytes.left + sum.write_bytes.right,
             },
             remove_files: sum.remove_files.left + sum.remove_files.right,
+            moved: sum.totals.moved.files + sum.rename_files + sum.rename_folders,
+            outdated: self.outdated,
         }
     }
 }

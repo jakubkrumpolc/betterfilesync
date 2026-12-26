@@ -87,12 +87,19 @@ export const demoApi: Api = {
     }),
   stopSpeedTest: async () => {},
   measureSpeed: async () => null,
-  queueList: async () => (startsWith("queue") ? fixtureQueue : []),
+  queueList: async () =>
+    startsWith("queueOld")
+      ? fixtureQueue.map((q) => ({ ...q, outdated: q.id === "q2" }))
+      : startsWith("queue")
+        ? fixtureQueue
+        : [],
   queueAdd: async () => ({ type: "added", queue: fixtureQueue }),
   queueRemove: async (id) => fixtureQueue.filter((q) => q.id !== id),
   queueTake: async () => fixtureCompare,
   queuePutBack: async () => fixtureQueue,
-  scheduleList: async () => (startsWith("queue", "schedules") ? fixtureSchedules : []),
+  scheduleList: async () =>
+    startsWith("queue", "schedules") && !startsWith("schedulesDamaged") ? fixtureSchedules : [],
+  schedulesProblem: async () => (startsWith("schedulesDamaged") ? "damaged" : null),
   scheduleAdd: async () => ({ type: "saved", list: fixtureSchedules }),
   scheduleSetWhen: async () => ({ type: "saved", list: fixtureSchedules }),
   scheduleSetOn: async (id, on) => ({
@@ -118,9 +125,13 @@ export const demoApi: Api = {
   openHistoryRestoreFolder: async () => {},
   recentList: async () => fixtureRecent,
   recentRemove: async (id) => ({ list: fixtureRecent.filter((r) => r.id !== id), problem: null }),
-  settingsGet: async () => fixtureSettings,
+  settingsGet: async () =>
+    startsWith("settingsDamaged")
+      ? { ...fixtureSettings, alwaysLeaveOut: [], problem: "damaged" }
+      : fixtureSettings,
   settingsAdd: async () => ({ type: "saved", settings: fixtureSettings }),
   settingsRemove: async () => ({ type: "saved", settings: fixtureSettings }),
+  settingsAcceptProblem: async () => ({ type: "saved", settings: fixtureSettings }),
   settingsSetTheme: async (theme) => ({
     type: "saved",
     settings: { ...fixtureSettings, theme },
@@ -193,19 +204,25 @@ export function demoState(screen: string): AppState {
     case "chooser":
       return { ...demoState("start"), chooser: "left" };
     case "settings":
+    case "settingsDamaged":
       return { ...demoState("start"), settingsOpen: true };
     case "history":
       return { ...demoState("start"), view: { name: "history" } };
     case "drives":
     case "schedules":
       return { ...demoState("start"), view: { name: screen } };
+    case "schedulesDamaged":
+      return demoState("schedules");
     case "queue":
+    case "queueOld":
       return demoState("start");
     case "queueDone":
       return {
         ...demoState("start"),
         view: {
           name: "queueDone",
+          left: 1,
+          stopped: false,
           results: [
             {
               sides: fixtureCompare.sides,

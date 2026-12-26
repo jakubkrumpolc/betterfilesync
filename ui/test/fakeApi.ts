@@ -118,6 +118,7 @@ export function makeFakeApi(overrides: Partial<Api> = {}): Api & { emit: Emitter
     queueTake: vi.fn(async () => fixtureCompare),
     queuePutBack: vi.fn(async () => fixtureQueue),
     scheduleList: vi.fn(async () => []),
+    schedulesProblem: vi.fn(async () => null),
     scheduleAdd: vi.fn(async () => saved),
     scheduleSetWhen: vi.fn(async () => saved),
     scheduleSetOn: vi.fn(async () => saved),
@@ -140,6 +141,10 @@ export function makeFakeApi(overrides: Partial<Api> = {}): Api & { emit: Emitter
     settingsGet: vi.fn(async () => fixtureSettings),
     settingsAdd: vi.fn(async () => ({ type: "saved" as const, settings: fixtureSettings })),
     settingsRemove: vi.fn(async () => ({ type: "saved" as const, settings: fixtureSettings })),
+    settingsAcceptProblem: vi.fn(async () => ({
+      type: "saved" as const,
+      settings: fixtureSettings,
+    })),
     settingsSetTheme: vi.fn(async (theme) => ({
       type: "saved" as const,
       settings: { ...fixtureSettings, theme },

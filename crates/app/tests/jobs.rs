@@ -7,8 +7,8 @@ use filesync_app::core::AppCore;
 use filesync_app::tasks::Tasks;
 use filesync_app::views::{
     AppError, CompareOutcome, CompareView, GuardView, HealthView, NotRun, QueueOutcome, QueueView,
-    ScheduleError, ScheduleResult, ScheduleStart, ScheduleView, ScheduledEnd, SpeedTestOutcome,
-    SyncOutcome, TransferOptions, When,
+    ScheduleError, ScheduleResult, ScheduleStart, ScheduleView, ScheduledEnd, SettingsProblem,
+    SpeedTestOutcome, SyncOutcome, TransferOptions, When,
 };
 use filesync_engine::fs::RealFs;
 use filesync_engine::platform::{self, AwakeGuard, Device, Space};
@@ -753,4 +753,172 @@ fn what_is_left_out_later_is_left_out_by_the_schedule_too() {
     assert!(matches!(env.start(&id), ScheduleStart::Ready { .. }));
     assert!(is_done(&env.sync()));
     assert!(!env.has("right/secret"));
+}
+
+/// Someone else's sync, or a schedule's, comes between the review and the
+/// queue's turn.
+#[test]
+fn a_sync_of_the_same_folders_outdates_what_is_in_the_queue() {
+    let env = Env::new();
+    env.write("left/a.txt", b"a");
+    env.write("other/a.txt", b"a");
+    env.compare("other", "elsewhere", Mode::Mirror);
+    env.add();
+    env.compare("left", "right", Mode::TwoWay);
+    let queue = env.add();
+    let schedule = env.schedule("left", "right", Mode::TwoWay);
+    assert!(matches!(
+        env.start(&schedule.id),
+        ScheduleStart::Ready { .. }
+    ));
+    assert!(env.core.queue().iter().all(|q| !q.outdated));
+    assert!(is_done(&env.sync()));
+    let outdated: Vec<bool> = env.core.queue().iter().map(|q| q.outdated).collect();
+    assert_eq!(outdated, [false, true]);
+    for run in [true, false] {
+        let taken = env.core.queue_take(&queue[1].id, run);
+        assert_eq!(taken, Err(AppError::NotApplicable));
+    }
+    assert_eq!(env.core.queue().len(), 2);
+    assert!(env.core.queue_take(&queue[0].id, true).is_ok());
+}
+
+#[test]
+fn a_transfer_opened_again_knows_the_folders_that_are_copied_back() {
+    let env = Env::new();
+    env.write("left/keep.txt", b"k");
+    env.write("left/gone/a.txt", b"a");
+    env.compare("left", "right", Mode::Update);
+    assert!(is_done(&env.sync()));
+    std::fs::remove_dir_all(env.dir("right/gone")).unwrap();
+    assert!(
+        env.compare("left", "right", Mode::Update)
+            .opted_in_folders
+            .is_empty()
+    );
+    env.core.set_opted_in("gone", true, &[]).unwrap();
+    let queue = env.add();
+    let view = env.core.queue_take(&queue[0].id, false).unwrap();
+    assert_eq!(view.opted_in_folders, ["gone"]);
+}
+
+#[test]
+fn a_schedule_the_app_was_closed_over_says_so() {
+    let mut env = Env::new();
+    let id = env.schedule("left", "right", Mode::Mirror).id;
+    env.core.say_what_was_missed();
+    assert!(env.core.schedules()[0].last.is_none());
+    assert!(env.core.is_due(&id));
+    assert!(env.core.schedules()[0].due);
+    env.restart();
+    env.core.say_what_was_missed();
+    let missed = ScheduledEnd::NotRun {
+        why: NotRun::Closed,
+    };
+    assert_eq!(env.last(&id), (missed.clone(), false));
+    assert!(!env.core.schedules()[0].due);
+
+    // One that ran isn't missed.
+    assert!(env.core.is_due(&id));
+    let done = env.ended(&id);
+    env.restart();
+    env.core.say_what_was_missed();
+    assert_eq!(env.last(&id).0, done);
+
+    // Nor is one that was switched off, or got another time, while it waited.
+    assert!(env.core.is_due(&id));
+    let list = saved(env.core.schedule_set_when(&id, daily()));
+    assert!(!list[0].due);
+    assert!(env.core.is_due(&id));
+    assert!(!saved(env.core.schedule_set_on(&id, false))[0].due);
+}
+
+#[test]
+fn an_update_that_starts_first_is_told() {
+    let env = Env::new();
+    env.write("left/a.txt", b"a");
+    let id = env.schedule("left", "right", Mode::Mirror).id;
+    assert!(matches!(env.start(&id), ScheduleStart::Ready { .. }));
+    let held = env.core.hold_syncs().unwrap();
+    let refused = env.core.sync(false, Box::new(|_| {}));
+    assert_eq!(refused, Err(AppError::Busy));
+    drop(held);
+    let why = NotRun::Closed;
+    assert_eq!(env.last(&id).0, ScheduledEnd::NotRun { why });
+}
+
+/// Damaged once, a file is missing from the next start on. That must not look
+/// like an app without schedules or names.
+#[test]
+fn damaged_files_are_told_of_until_the_user_goes_on() {
+    let mut env = Env::new();
+    env.write("left/a.txt", b"a");
+    let id = env.schedule("left", "right", Mode::Mirror).id;
+    env.write("data/schedules.json", b"");
+    for _ in 0..2 {
+        env.restart();
+        let problem = env.core.schedules_problem();
+        assert_eq!(problem, Some(SettingsProblem::Damaged));
+        assert!(!env.core.is_due(&id));
+        assert_eq!(env.tasks.all().len(), 1, "it may come back");
+    }
+    env.core.schedules_seen();
+    env.restart();
+    assert_eq!(env.core.schedules_problem(), None);
+    assert!(!env.core.is_due(&id));
+    assert!(env.tasks.all().is_empty());
+
+    let id = env.schedule("left", "right", Mode::Mirror).id;
+    env.write("data/settings.json", b"{");
+    let why = NotRun::SettingsUnreadable;
+    let not = ScheduledEnd::NotRun { why };
+    for _ in 0..2 {
+        env.restart();
+        assert_eq!(env.ended(&id), not);
+        // The names are still missing.
+        let mut settings = env.core.settings.lock().unwrap();
+        settings.choose(|c| c.keep_screen_on = true).unwrap();
+    }
+    let mut settings = env.core.settings.lock().unwrap();
+    settings.accept_problem().unwrap();
+    drop(settings);
+    env.restart();
+    assert!(matches!(env.start(&id), ScheduleStart::Ready { .. }));
+}
+
+#[test]
+fn a_new_schedule_leaves_out_what_another_for_the_pair_does() {
+    let mut env = Env::new();
+    env.write("left/secret/b.txt", b"b");
+    env.compare("left", "right", Mode::Mirror);
+    env.core.set_left_out("secret", true, &[]).unwrap();
+    env.schedule("left", "right", Mode::Mirror);
+    let pair = env.core.recent.lock().unwrap().entries()[0].id.clone();
+    env.core.recent.lock().unwrap().remove(&pair).unwrap();
+    env.schedule("left", "right", Mode::Update);
+    assert!(env.core.schedules().iter().all(|s| s.left_out == 1));
+
+    // What was left out can't be known, and it would be copied.
+    let recent = env.tmp.path().join("data/recent.json");
+    std::fs::remove_file(&recent).unwrap();
+    std::fs::create_dir(&recent).unwrap();
+    env.restart();
+    let (a, b) = (env.dir("a"), env.dir("b"));
+    let add = env
+        .core
+        .schedule_add(s(&a), s(&b), Mode::Mirror, false, daily());
+    assert!(matches!(rejected(add), ScheduleError::CouldNotSave { .. }));
+}
+
+#[test]
+fn a_schedule_hears_what_is_left_out_even_if_recent_cannot_save() {
+    let env = Env::new();
+    env.write("left/secret/b.txt", b"b");
+    env.schedule("left", "right", Mode::Mirror);
+    let recent = env.tmp.path().join("data/recent.json");
+    std::fs::create_dir(&recent).unwrap();
+    env.compare("left", "right", Mode::Mirror);
+    let result = env.core.set_left_out("secret", true, &[]).unwrap();
+    assert!(result.recent_problem.is_some());
+    assert_eq!(env.core.schedules()[0].left_out, 1);
 }

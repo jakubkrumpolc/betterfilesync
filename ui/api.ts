@@ -31,6 +31,7 @@ import type { ScheduleResult } from "./bindings/ScheduleResult";
 import type { ScheduleStart } from "./bindings/ScheduleStart";
 import type { ScheduleView } from "./bindings/ScheduleView";
 import type { SelectionResult } from "./bindings/SelectionResult";
+import type { SettingsProblem } from "./bindings/SettingsProblem";
 import type { SettingsResult } from "./bindings/SettingsResult";
 import type { SettingsView } from "./bindings/SettingsView";
 import type { Side } from "./bindings/Side";
@@ -116,6 +117,8 @@ export interface Api {
   /** Back to the front of the queue, for one that didn't start. */
   queuePutBack(): Promise<QueueView[]>;
   scheduleList(): Promise<ScheduleView[]>;
+  /** Why schedules are missing; null when none are. */
+  schedulesProblem(): Promise<SettingsProblem | null>;
   scheduleAdd(
     left: string,
     right: string,
@@ -149,6 +152,8 @@ export interface Api {
   settingsGet(): Promise<SettingsView>;
   settingsAdd(name: string): Promise<SettingsResult>;
   settingsRemove(name: string): Promise<SettingsResult>;
+  /** Goes on without the names that a damaged file lost. */
+  settingsAcceptProblem(): Promise<SettingsResult>;
   /** Also makes the window light or dark; the page follows through `prefers-color-scheme`. */
   settingsSetTheme(theme: ThemeChoice): Promise<SettingsResult>;
   /** For the next new pair of folders. */
@@ -229,6 +234,7 @@ export const realApi: Api = {
   queueTake: (id, run) => invoke("queue_take", { id, run }),
   queuePutBack: () => invoke("queue_put_back"),
   scheduleList: () => invoke("schedule_list"),
+  schedulesProblem: () => invoke("schedules_problem"),
   scheduleAdd: (left, right, mode, checkCopies, when) =>
     invoke("schedule_add", { left, right, mode, checkCopies, when }),
   scheduleSetWhen: (id, when) => invoke("schedule_set_when", { id, when }),
@@ -249,6 +255,7 @@ export const realApi: Api = {
   settingsGet: () => invoke("settings_get"),
   settingsAdd: (name) => invoke("settings_add", { name }),
   settingsRemove: (name) => invoke("settings_remove", { name }),
+  settingsAcceptProblem: () => invoke("settings_accept_problem"),
   settingsSetTheme: (theme) => invoke("settings_set_theme", { theme }),
   settingsSetCheckCopies: (on) => invoke("settings_set_check_copies", { on }),
   settingsSetKeepScreenOn: (on) => invoke("settings_set_keep_screen_on", { on }),

@@ -1295,30 +1295,69 @@ fn overwriting_loses_nothing_when_the_new_capitals_fail() {
     assert_eq!(rep.problems.len(), 1);
     assert_eq!(read(r.path(), "photo.jpg"), b"old");
 }
-/// The user agreed to lose the file that the comparison showed, not one that
-/// was changed since.
+/// The user agreed to replace or remove the file that the comparison showed,
+/// not one that someone has worked on since. A sync from the queue can come
+/// hours later.
 #[test]
-fn overwriting_keeps_a_file_that_changed_after_the_comparison() {
-    let (l, r) = dirs();
-    write_file(l.path(), "chg.txt", b"new", T0 + 100);
-    for name in ["chg.txt", "gone.txt"] {
-        write_file(r.path(), name, b"old", T0);
+fn a_file_that_changed_after_the_comparison_is_left_alone() {
+    for keep_old in [true, false] {
+        let (l, r) = dirs();
+        write_file(l.path(), "chg.txt", b"new", T0 + 100);
+        for name in ["chg.txt", "gone.txt", "same.txt"] {
+            write_file(r.path(), name, b"old", T0);
+        }
+        write_file(l.path(), "same.txt", b"new", T0 + 100);
+        let plan = mirror_plan(&l, &r);
+        for name in ["chg.txt", "gone.txt"] {
+            write_file(r.path(), name, b"edited", T0 + 500);
+        }
+        let rep = match keep_old {
+            true => run(&l, &r, &plan, &RealFs),
+            false => overwrite(&l, &r, &plan, &RealFs),
+        };
+        let mut problems: Vec<_> = rep
+            .problems
+            .iter()
+            .map(|p| (p.path.as_str(), p.kind))
+            .collect();
+        problems.sort_by_key(|p| p.0);
+        assert_eq!(
+            problems,
+            ["chg.txt", "gone.txt"].map(|name| (name, ProblemKind::SourceChanged))
+        );
+        for name in ["chg.txt", "gone.txt"] {
+            assert_eq!(read(r.path(), name), b"edited");
+        }
+        assert_eq!(read(r.path(), "same.txt"), b"new");
+        assert_eq!(rep.kept_anyway, 0);
+        assert!(tmp_files(r.path()).is_empty());
     }
+}
+/// The comparison hadn't seen it, so nobody agreed to lose it.
+#[test]
+fn overwriting_keeps_a_file_that_appeared_after_the_comparison() {
+    let (l, r) = dirs();
     write_file(l.path(), "new.txt", b"new", T0);
     let plan = mirror_plan(&l, &r);
-    for name in ["chg.txt", "gone.txt", "new.txt"] {
-        write_file(r.path(), name, b"edited", T0 + 500);
-    }
+    write_file(r.path(), "new.txt", b"someone's", T0 + 500);
     let rep = overwrite(&l, &r, &plan, &RealFs);
-    assert_eq!(rep.kept_anyway, 3);
-    assert_eq!(read(r.path(), "chg.txt"), b"new");
+    assert_eq!(rep.kept_anyway, 1);
     assert_eq!(read(r.path(), "new.txt"), b"new");
-    assert!(!r.path().join("gone.txt").exists());
-    assert_eq!(restore_files(r.path()), ["chg.txt", "gone.txt", "new.txt"]);
-    assert_eq!(
-        std::fs::read(restored(r.path(), "chg.txt")).unwrap(),
-        b"edited"
-    );
+    assert_eq!(restore_files(r.path()), ["new.txt"]);
+}
+#[test]
+fn the_old_file_of_a_move_stays_if_it_changed_after_the_comparison() {
+    let (l, r) = dirs();
+    write_file(l.path(), "b.txt", b"moved", T0);
+    write_file(r.path(), "a.txt", b"moved", T0);
+    let plan = moving_plan(&l, &r);
+    write_file(r.path(), "a.txt", b"edited since", T0 + 50);
+    let rep = run(&l, &r, &plan, &RealFs);
+    assert_eq!(read(r.path(), "b.txt"), b"moved");
+    assert_eq!(read(r.path(), "a.txt"), b"edited since");
+    let problems: Vec<_> = rep.problems.iter().map(|p| p.path.as_str()).collect();
+    assert_eq!(problems, ["a.txt"]);
+    assert!(!has_restore_folder(&r));
 }
 #[cfg(windows)]
 #[test]

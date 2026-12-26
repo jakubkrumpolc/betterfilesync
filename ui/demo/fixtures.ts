@@ -144,6 +144,7 @@ export const fixtureCompare: CompareView = {
   rows: fixtureRows,
   settingsProblem: null,
   recentProblem: null,
+  optedInFolders: [],
 };
 
 export const fixtureRecent: RecentView[] = [
@@ -314,6 +315,8 @@ export const fixtureQueue: QueueView[] = [
     options: { keepOld: true, checkCopies: false },
     copy: { files: 1185, bytes: 18.3 * GB },
     removeFiles: 6,
+    moved: 0,
+    outdated: false,
   },
   {
     id: "q2",
@@ -323,6 +326,8 @@ export const fixtureQueue: QueueView[] = [
     options: { keepOld: false, checkCopies: true },
     copy: { files: 412, bytes: 6.4 * GB },
     removeFiles: 0,
+    moved: 0,
+    outdated: false,
   },
 ];
 
@@ -337,6 +342,7 @@ export const fixtureSchedules: ScheduleView[] = [
     when: { days: [0, 1, 2, 3, 4, 5, 6], hour: 18, minute: 0 },
     on: true,
     nextMs: Date.now() + 0.2 * DAY_MS,
+    due: false,
     last: {
       atMs: Date.now() - 0.8 * DAY_MS,
       end: { type: "done", copied: 48, moved: 0, removed: 2, problems: 0, conflicts: 0, unread: 0 },
@@ -353,6 +359,7 @@ export const fixtureSchedules: ScheduleView[] = [
     when: { days: [4], hour: 21, minute: 30 },
     on: true,
     nextMs: Date.now() + 3 * DAY_MS,
+    due: false,
     last: {
       atMs: Date.now() - 4 * DAY_MS,
       end: { type: "notRun", why: { type: "folderGone", side: "left" } },

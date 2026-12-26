@@ -3,6 +3,7 @@
 
 use super::{AppCore, lock};
 use crate::queue::{Queued, clash, taken};
+use crate::session::Session;
 use crate::views::{AppError, CompareView, GuardView, QueueOutcome, QueueView, guard_view};
 use filesync_engine::guards::{Guard, check_guards};
 use filesync_engine::summary::summarize;
@@ -61,6 +62,7 @@ impl AppCore {
         queue.push(Queued {
             id: format!("{:016x}", rand_id()),
             session,
+            outdated: false,
         });
         Ok(QueueOutcome::Added {
             queue: queue.iter().map(Queued::view).collect(),
@@ -78,18 +80,19 @@ impl AppCore {
     }
 
     /// Takes one out of the queue and makes it the session: to `run` it, or
-    /// to look at it again. Then what was confirmed is asked again.
+    /// to look at it again. Then what was confirmed is asked again. An
+    /// outdated one is only good for comparing anew.
     pub fn queue_take(&self, id: &str, run: bool) -> Result<CompareView, AppError> {
         self.stop_speed_test();
         let mut slot = lock(&self.session);
         if slot.as_ref().is_some_and(|s| s.syncing) {
             return Err(AppError::Busy);
         }
+        let mut queue = lock(&self.queue);
+        let at = queue.iter().position(|q| q.id == id && !q.outdated);
+        let mut session = queue.remove(at.ok_or(AppError::NotApplicable)?).session;
         // A compare that is still going on must not replace it.
         self.cancel_compare();
-        let mut queue = lock(&self.queue);
-        let at = queue.iter().position(|q| q.id == id);
-        let mut session = queue.remove(at.ok_or(AppError::NotApplicable)?).session;
         session.confirmed &= run;
         session.measure = false;
         let view = session.view();
@@ -112,8 +115,24 @@ impl AppCore {
         let mut queue = lock(&self.queue);
         let session = slot.take().expect("looked at above");
         let id = format!("{:016x}", rand_id());
-        queue.insert(0, Queued { id, session });
+        let outdated = false;
+        queue.insert(
+            0,
+            Queued {
+                id,
+                session,
+                outdated,
+            },
+        );
         Ok(queue.iter().map(Queued::view).collect())
+    }
+
+    /// After a sync of `synced`, what was reviewed for those in the queue
+    /// that share a folder with it may no longer hold.
+    pub(super) fn outdate_queue(&self, synced: &Session) {
+        for queued in lock(&self.queue).iter_mut() {
+            queued.outdated |= clash(synced, &queued.session).is_some();
+        }
     }
 }
 

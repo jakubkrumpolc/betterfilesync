@@ -319,7 +319,7 @@ pub struct RunReport {
     /// in full ([`ExecOptions::check_copies`]).
     pub checked: u64,
     /// How many files went into the restore folder although old versions
-    /// aren't kept, as they weren't the ones the comparison saw, or were the
+    /// aren't kept, as the comparison hadn't seen them, or as they were the
     /// old files of moves.
     pub kept_anyway: u64,
     pub started: DateTime<Local>,
@@ -1143,7 +1143,7 @@ fn run_op(
             .fs
             .rename(&from.to_os(root), &to.to_os(root))
             .map_err(Skip::from),
-        OpKind::Remove { path, .. } => remove(ctx, side, path, op.old.as_ref()),
+        OpKind::Remove { path, .. } => remove(ctx, side, path, op.old.as_ref(), true),
         OpKind::CreateDir { path, .. } => {
             ctx.fs.create_dir_all(&path.to_os(root)).map_err(Skip::from)
         }
@@ -1245,7 +1245,7 @@ fn move_file(
         &mut |_| on_bytes(0),
     )?;
     match remove_old {
-        true => remove_moved(ctx, op.id, *on, from),
+        true => remove_moved(ctx, op.id, *on, from, expect),
         false => Ok(()),
     }
 }
@@ -1268,9 +1268,16 @@ fn in_folder<T>(
     }
 }
 
-/// Removes the old file of a move, once its source was copied.
-fn remove_moved(ctx: &Ctx, op: usize, side: Side, from: &RelPath) -> Result<(), Skip> {
-    remove(ctx, side, from, None).map_err(|mut skip| {
+/// Removes the old file of a move, once its source was copied. The user was
+/// told that it moves, not that it goes, so it is always kept.
+fn remove_moved(
+    ctx: &Ctx,
+    op: usize,
+    side: Side,
+    from: &RelPath,
+    expect: &Meta,
+) -> Result<(), Skip> {
+    remove(ctx, side, from, Some(expect), false).map_err(|mut skip| {
         ctx.old_stays
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1285,17 +1292,33 @@ fn remove_moved(ctx: &Ctx, op: usize, side: Side, from: &RelPath) -> Result<(), 
 
 const CHANGED_SINCE: &str = "it changed after the comparison";
 const CHANGED_DURING: &str = "it changed while it was being copied";
+const OLD_CHANGED: &str = "the file it would replace changed after the comparison";
+
+/// Whether the file that is there `now` isn't the one the comparison saw.
+fn other_since(seen: Option<&Meta>, now: &Meta) -> bool {
+    seen.is_some_and(|seen| !seen.same_content(now))
+}
 
 /// Moves the file or empty folder at `path` into the restore folder, or
-/// deletes it when old versions aren't kept. A folder that still holds
-/// something gives `NotEmpty`. Already gone is done, as long as the side's
-/// folder is reachable (ruling R13).
-fn remove(ctx: &Ctx, side: Side, path: &RelPath, old: Option<&Meta>) -> Result<(), Skip> {
+/// deletes it when old versions aren't kept and it `may_go`. A file that
+/// isn't the `seen` one any more stays: someone has worked on it since. A
+/// folder that still holds something gives `NotEmpty`. Already gone is done,
+/// as long as the side's folder is reachable (ruling R13).
+fn remove(
+    ctx: &Ctx,
+    side: Side,
+    path: &RelPath,
+    seen: Option<&Meta>,
+    may_go: bool,
+) -> Result<(), Skip> {
     let (fs, bin) = (ctx.fs, ctx.bins.get(side));
     let there = path.to_os(ctx.roots.get(side));
     match stat_expected(ctx, side, &there)? {
         None => Ok(()),
-        Some((Kind::File, now)) if ctx.may_go(old, &now) => {
+        Some((Kind::File, now)) if other_since(seen, &now) => {
+            Err(Skip::new(ProblemKind::SourceChanged, CHANGED_SINCE))
+        }
+        Some((Kind::File, now)) if may_go && ctx.may_go(seen, &now) => {
             Ok(writable(fs, &there, &now, || fs.remove_file(&there))?)
         }
         Some((Kind::File, _)) => Ok(set_aside(ctx, side, path)?),
@@ -1444,7 +1467,7 @@ fn finish_placed(ctx: &Ctx, op: &Op) -> Option<Result<(), Skip>> {
                     from,
                     remove_old: true,
                     ..
-                } => remove_moved(ctx, op.id, *on, from),
+                } => remove_moved(ctx, op.id, *on, from, expect),
                 _ => Ok(()),
             }),
         ),
@@ -1519,8 +1542,8 @@ fn verify_copy(fs: &dyn Fs, tmp: &Path, expect: &Meta) -> Result<Meta, Skip> {
 /// Each move into the restore folder sets `moved_aside` (ruling R14).
 ///
 /// When old versions aren't kept, `tmp` takes the place of the file at
-/// `replace` in one go. Only of the one the comparison saw, though: any other
-/// is one the user doesn't know of, and goes into the restore folder.
+/// `replace` in one go. If that isn't the file the comparison saw any more,
+/// it stays as it is: someone has worked on it since.
 fn put_in_place(
     ctx: &Ctx,
     side: Side,
@@ -1545,6 +1568,9 @@ fn put_in_place(
                 ProblemKind::InTheWay,
                 "a folder with this name is in the way",
             ));
+        }
+        Some((Kind::File, now)) if other_since(seen, &now) => {
+            return Err(Skip::new(ProblemKind::SourceChanged, OLD_CHANGED));
         }
         Some((Kind::File, now)) if ctx.may_go(seen, &now) => {
             // The new name may be written in other capitals. They come first:

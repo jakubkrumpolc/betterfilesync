@@ -81,7 +81,7 @@ export default function StartScreen(p: { state: AppState; dispatch: Dispatch<Act
       left: { path: left.status.path, place: left.status.place, device: left.status.device },
       right: { path: right.status.path, place: right.status.place, device: right.status.device },
     };
-    runCompare(api, dispatch, sides, state.mode, options);
+    void runCompare(api, dispatch, sides, state.mode, options);
   };
   const go = state.compareWhenReady && ready;
   const compareNow = useRef(compare);
@@ -147,7 +147,11 @@ export default function StartScreen(p: { state: AppState; dispatch: Dispatch<Act
       </header>
 
       <UpdateNotice />
-      <ScheduleNotice schedules={state.schedules} onShow={() => goTo({ name: "schedules" })} />
+      <ScheduleNotice
+        schedules={state.schedules}
+        problem={state.schedulesProblem}
+        onShow={() => goTo({ name: "schedules" })}
+      />
       {state.banner !== null && (
         <Banner text={state.banner} onClose={() => dispatch({ type: "setBanner", text: null })} />
       )}
@@ -209,7 +213,7 @@ export default function StartScreen(p: { state: AppState; dispatch: Dispatch<Act
       <QueueList
         queue={state.queue}
         onStart={() => void runQueue(api, dispatch)}
-        onOpen={(id) => void openQueued(api, dispatch, id)}
+        onOpen={(queued) => void openQueued(api, dispatch, queued)}
         onRemove={removeQueued}
       />
 

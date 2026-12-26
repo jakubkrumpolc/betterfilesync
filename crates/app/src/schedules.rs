@@ -2,9 +2,10 @@
 //! When they run is with the system; see [`crate::tasks`].
 
 use crate::recent::{RecentStore, SideMemo, short_path};
-use crate::settings::{load, write_atomic};
+use crate::settings::{load, was_damaged, write_atomic};
 use crate::views::{
-    RecentSideView, ScheduleView, ScheduledEnd, ScheduledRun, When, device_view, display_path,
+    RecentSideView, ScheduleView, ScheduledEnd, ScheduledRun, SettingsProblem, When, device_view,
+    display_path,
 };
 use chrono::{DateTime, Datelike, Days, Local, NaiveDateTime, NaiveTime, TimeDelta, TimeZone};
 use filesync_engine::{Mode, Platform};
@@ -24,6 +25,10 @@ pub struct Schedule {
     pub left_out: Vec<String>,
     pub when: When,
     pub on: bool,
+    /// Since when it should have run. Kept in the file, so that one the app
+    /// was closed over isn't lost without a word.
+    #[serde(default)]
+    pub due_ms: Option<i64>,
     pub last: Option<ScheduledRun>,
 }
 
@@ -54,6 +59,7 @@ impl Schedule {
             when: self.when.clone(),
             on: self.on,
             next_ms: next.and_then(local_ms),
+            due: self.due_ms.is_some(),
             last: self.last.clone(),
         }
     }
@@ -102,6 +108,7 @@ pub struct ScheduleStore {
     path: PathBuf,
     schedules: Vec<Schedule>,
     no_save: Option<String>,
+    problem: Option<SettingsProblem>,
 }
 
 impl ScheduleStore {
@@ -110,15 +117,16 @@ impl ScheduleStore {
         let path = data_dir.join("schedules.json");
         let loaded = load::<File>(&path);
         ScheduleStore {
+            problem: loaded.problem.or(was_damaged(&path)),
             path,
             schedules: loaded.data.map(|f| f.schedules).unwrap_or_default(),
             no_save: loaded.no_save,
         }
     }
 
-    /// Whether these are all there are. Not when the file couldn't be read.
-    pub fn is_complete(&self) -> bool {
-        self.no_save.is_none()
+    /// Why schedules are missing, until the user has heard of it.
+    pub fn problem(&self) -> Option<SettingsProblem> {
+        self.problem
     }
 
     pub fn all(&self) -> &[Schedule] {
@@ -164,8 +172,12 @@ impl ScheduleStore {
         self.commit(schedules)
     }
 
-    /// Keeps how it ended. One that can't be saved is there until the app
-    /// closes.
+    /// Its time has come. See [`Schedule::due_ms`].
+    pub fn due(&mut self, id: &str, now_ms: i64) -> io::Result<()> {
+        self.change_anyway(id, |s| s.due_ms = s.due_ms.or(Some(now_ms)))
+    }
+
+    /// Keeps how it ended.
     pub fn ended(&mut self, id: &str, at_ms: i64, end: ScheduledEnd) -> io::Result<()> {
         let last = ScheduledRun {
             at_ms,
@@ -176,11 +188,19 @@ impl ScheduleStore {
             ),
             end,
         };
-        let result = self.change(id, |s| s.last = Some(last.clone()));
+        self.change_anyway(id, |s| {
+            s.last = Some(last.clone());
+            s.due_ms = None;
+        })
+    }
+
+    /// A change that can't be saved is there until the app closes.
+    fn change_anyway(&mut self, id: &str, edit: impl Fn(&mut Schedule)) -> io::Result<()> {
+        let result = self.change(id, &edit);
         if result.is_err()
             && let Some(schedule) = self.schedules.iter_mut().find(|s| s.id == id)
         {
-            schedule.last = Some(last);
+            edit(schedule);
         }
         result
     }
@@ -191,6 +211,14 @@ impl ScheduleStore {
             last.seen = true;
         }
         self.commit(schedules)
+    }
+
+    /// The user knows that some are missing, and goes on without them.
+    pub fn accept_problem(&mut self) -> io::Result<()> {
+        match self.problem {
+            Some(_) => self.write(self.schedules.clone()),
+            None => Ok(()),
+        }
     }
 
     pub fn views(&self, platform: &dyn Platform, now: DateTime<Local>) -> Vec<ScheduleView> {
@@ -205,6 +233,10 @@ impl ScheduleStore {
         if schedules == self.schedules {
             return Ok(());
         }
+        self.write(schedules)
+    }
+
+    fn write(&mut self, schedules: Vec<Schedule>) -> io::Result<()> {
         if let Some(why) = &self.no_save {
             return Err(io::Error::other(why.clone()));
         }
@@ -215,6 +247,7 @@ impl ScheduleStore {
         let bytes = serde_json::to_vec_pretty(&file).map_err(io::Error::other)?;
         write_atomic(&self.path, &bytes)?;
         self.schedules = file.schedules;
+        self.problem = None;
         Ok(())
     }
 }

@@ -7,6 +7,7 @@ import BackHead from "../../components/BackHead";
 import { Bar, Button } from "../../components/controls";
 import { Icon } from "../../components/Icon";
 import { fmtBytes } from "../../lib/format";
+import { SWAP_GUARD_MS } from "../../lib/idle";
 import { healthText, speedProblem, speedText } from "../../lib/jobs";
 import { subscription } from "../../lib/subscribe";
 import type { Action } from "../../state";
@@ -140,6 +141,7 @@ export default function DrivesScreen(p: { dispatch: Dispatch<Action> }) {
   }, [api, load]);
 
   const running = useRef(false);
+  const startedAt = useRef(-Infinity);
   const stop = useCallback(() => {
     if (!running.current) return;
     api.stopSpeedTest().catch((error) => {
@@ -149,9 +151,15 @@ export default function DrivesScreen(p: { dispatch: Dispatch<Action> }) {
   // Nobody would see the answer.
   useEffect(() => stop, [stop]);
 
+  /** "Stop" takes the place of "Test speed": the second press of two isn't for it. */
+  const pressStop = () => {
+    if (performance.now() - startedAt.current >= SWAP_GUARD_MS) stop();
+  };
+
   const test = (root: string) => {
     if (running.current) return;
     running.current = true;
+    startedAt.current = performance.now();
     setTesting(root);
     setSpeeds(({ [root]: _, ...rest }) => rest);
     api
@@ -194,7 +202,7 @@ export default function DrivesScreen(p: { dispatch: Dispatch<Action> }) {
                 testing={testing === tile.root}
                 busy={testing !== null}
                 onTest={() => test(tile.root)}
-                onStop={stop}
+                onStop={pressStop}
               />
             ))}
           </ul>

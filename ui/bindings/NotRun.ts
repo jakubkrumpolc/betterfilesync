@@ -4,4 +4,4 @@ import type { Side } from "./Side";
 /**
  * Why a scheduled transfer didn't start.
  */
-export type NotRun = { "type": "folderGone", side: Side, } | { "type": "otherDrive", side: Side, } | { "type": "manyRemovals", side: Side, count: number, of: number, } | { "type": "emptySource" } | { "type": "noRoom", side: Side, need: number, free: number, } | { "type": "settingsUnreadable" } | { "type": "failed", detail: string, };
+export type NotRun = { "type": "folderGone", side: Side, } | { "type": "otherDrive", side: Side, } | { "type": "manyRemovals", side: Side, count: number, of: number, } | { "type": "emptySource" } | { "type": "noRoom", side: Side, need: number, free: number, } | { "type": "settingsUnreadable" } | { "type": "closed" } | { "type": "failed", detail: string, };

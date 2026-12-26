@@ -1,3 +1,6 @@
+/** How long a button that just took another's place ignores presses. */
+export const SWAP_GUARD_MS = 400;
+
 /** Tells how long ago the user last did something in this window. */
 export function watchTouch(target: Window): { idleMs(): number; stop(): void } {
   // Nobody has touched an app that a schedule started.

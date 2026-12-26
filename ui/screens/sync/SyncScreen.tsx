@@ -5,6 +5,7 @@ import type { ProgressView } from "../../bindings/ProgressView";
 import type { SpeedView } from "../../bindings/SpeedView";
 import { Bar, Button, Dialog } from "../../components/controls";
 import { fmtBytes, fmtCount, fmtSpan, fmtTimeLeft, plural } from "../../lib/format";
+import { SWAP_GUARD_MS } from "../../lib/idle";
 import { workFraction } from "../../lib/rate";
 import { CLOSE_WHILE_SYNCING, lostConnectionText, syncHeading } from "../../lib/text";
 import { stopQueue } from "../../runs";
@@ -13,9 +14,6 @@ import CopyingNow from "./CopyingNow";
 import SpeedGraph from "./SpeedGraph";
 import Stats, { type Stat } from "./Stats";
 import { useSpeed } from "./useSpeed";
-
-/** How long a button that just took another's place ignores presses. */
-const SWAP_GUARD_MS = 400;
 
 /** By the same work as the time left, so that the two agree. */
 function fractionDone(p: ProgressView | null): number {
@@ -71,6 +69,8 @@ export default function SyncScreen(p: {
   const { state, view, dispatch } = p;
   const { progress, stopping, closeAsk, job } = state;
   const inQueue = job?.kind === "queue" && job.total > 1;
+  // The list itself is only loaded again when a transfer has ended.
+  const queueWaits = job?.kind === "queue" ? job.at < job.total : state.queue.length > 0;
   const api = useApi();
   const names = sideNames(view);
   const run = progress?.state ?? { type: "connecting" as const };
@@ -224,7 +224,7 @@ export default function SyncScreen(p: {
         >
           <p>
             {CLOSE_WHILE_SYNCING.body}
-            {state.queue.length > 0 && " What is still in the queue won't run."}
+            {queueWaits && " What is still in the queue won't run."}
           </p>
           <div className="sync-actions">
             <Button

@@ -546,6 +546,14 @@ pub async fn schedule_list(core: Core<'_>) -> Result<Vec<ScheduleView>, AppError
         .map_err(io)
 }
 
+/// Why schedules are missing, if they are.
+#[tauri::command]
+pub async fn schedules_problem(core: Core<'_>) -> Result<Option<SettingsProblem>, AppError> {
+    blocking(Arc::clone(&core), AppCore::schedules_problem)
+        .await
+        .map_err(io)
+}
+
 async fn edit_schedules(
     core: Arc<AppCore>,
     edit: impl FnOnce(&AppCore) -> ScheduleResult + Send + 'static,
@@ -617,6 +625,12 @@ pub async fn settings_add(app: AppHandle, name: String) -> SettingsResult {
 #[tauri::command]
 pub async fn settings_remove(app: AppHandle, name: String) -> SettingsResult {
     edit_settings(app, "settings_remove", move |s| s.remove(&name)).await
+}
+
+/// Goes on without names that were lost with a damaged file.
+#[tauri::command]
+pub async fn settings_accept_problem(app: AppHandle) -> SettingsResult {
+    edit_settings(app, "settings_accept_problem", |s| s.accept_problem()).await
 }
 
 /// Saves the theme, then makes the window light or dark.

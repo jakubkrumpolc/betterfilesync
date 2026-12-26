@@ -8,6 +8,7 @@ import type { NotRun } from "../bindings/NotRun";
 import type { QueueOutcome } from "../bindings/QueueOutcome";
 import type { QueueView } from "../bindings/QueueView";
 import type { ScheduledEnd } from "../bindings/ScheduledEnd";
+import type { SettingsProblem } from "../bindings/SettingsProblem";
 import type { ScheduleError } from "../bindings/ScheduleError";
 import type { Sides } from "../bindings/Sides";
 import type { SpeedTestOutcome } from "../bindings/SpeedTestOutcome";
@@ -123,12 +124,13 @@ export const estimateHint = ({ tested }: EstimateView): string =>
 // The queue.
 
 /** What a transfer in the queue will do. */
-export function queuedWork({ copy, removeFiles }: QueueView): string {
+export function queuedWork({ copy, removeFiles, moved }: QueueView): string {
   const work = [
     ...(copy.files > 0 ? [`${fmtBytes(copy.bytes)}, ${files(copy.files)}`] : []),
     ...(removeFiles > 0
       ? [`${copy.files > 0 ? fmtCount(removeFiles) : files(removeFiles)} removed`]
       : []),
+    ...(moved > 0 ? [`${fmtCount(moved)} moved or renamed`] : []),
   ];
   return work.length > 0 ? work.join(", ") : "Only small changes";
 }
@@ -201,7 +203,17 @@ export function queueResult(view: CompareView, outcome: SyncOutcome | null): Que
   }
 }
 
-export function queueDoneText(results: QueueResult[]): string {
+/** One that another sync has made out of date, so that it isn't run. */
+export const outdatedResult = ({ left, right, mode }: QueueView): QueueResult => ({
+  sides: { left, right },
+  mode,
+  text: "Didn't run. Another transfer has changed these folders since. Compare them again.",
+  problem: true,
+  kept: true,
+});
+
+export function queueDoneText(results: QueueResult[], stopped: boolean): string {
+  if (stopped) return `Queue stopped after ${plural(results.length, "transfer", "transfers")}.`;
   const bad = results.filter((r) => r.problem).length;
   if (bad === 0) return `Queue done: ${plural(results.length, "transfer", "transfers")}.`;
   const of = plural(results.length, "transfer", "transfers");
@@ -259,7 +271,9 @@ function notRunReason(why: NotRun, names: Sides<string>): string {
     case "noRoom":
       return `It needs ${fmtBytes(why.need)} on ${names[why.side]}, which had ${fmtBytes(why.free)} free.`;
     case "settingsUnreadable":
-      return "The names you always leave out couldn't be read.";
+      return "The names you always leave out couldn't be read. Look through them in Settings.";
+    case "closed":
+      return "FastFileSync was closed or updated before it was done.";
     case "failed":
       return why.detail;
   }
@@ -321,6 +335,12 @@ export function scheduleErrorText(error: ScheduleError): string {
       return `Couldn't save it: ${error.detail}`;
   }
 }
+
+/** Why schedules are missing. */
+export const schedulesProblemText = (problem: SettingsProblem): string =>
+  problem === "damaged"
+    ? "The list of your scheduled transfers was damaged, so they are gone. Please make them again."
+    : "Your scheduled transfers couldn't be read, so none of them runs. Close FastFileSync and open it again.";
 
 export const SCHEDULE_RULES =
   "It runs without asking you anything, while you are signed in to Windows. Old versions are always kept for 30 days. If many files would be removed, it doesn't run and tells you instead.";

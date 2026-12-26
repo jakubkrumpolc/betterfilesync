@@ -7,6 +7,7 @@ import type { ScheduleView } from "./bindings/ScheduleView";
 import type { SpeedTestOutcome } from "./bindings/SpeedTestOutcome";
 import { demoState } from "./demo/demoApi";
 import { fixtureCompare, fixtureQueue, fixtureSchedules } from "./demo/fixtures";
+import { SWAP_GUARD_MS } from "./lib/idle";
 import { makeFakeApi } from "./test/fakeApi";
 
 beforeEach(() => {
@@ -16,6 +17,7 @@ beforeEach(() => {
     removeEventListener: () => {},
   }));
 });
+const dueSchedules = fixtureSchedules.map((s) => ({ ...s, due: true }));
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
 const view = () => screen.getByRole("main").getAttribute("data-view");
 
@@ -36,6 +38,10 @@ test("Drives shows each drive's health and tests one at a time", async () => {
   for (const other of screen.getAllByRole("button", { name: "Test speed" })) {
     expect(other).toBeDisabled();
   }
+  // The second press of a double-click isn't meant for the button that came.
+  await userEvent.click(within(ssd).getByRole("button", { name: "Stop" }));
+  expect(api.stopSpeedTest).not.toHaveBeenCalled();
+  await new Promise((r) => setTimeout(r, SWAP_GUARD_MS));
   await userEvent.click(within(ssd).getByRole("button", { name: "Stop" }));
   expect(api.stopSpeedTest).toHaveBeenCalledTimes(1);
   await act(async () => answer({ type: "done", write: 480e6, read: 520e6, smallFiles: 1240 }));
@@ -199,7 +205,7 @@ test("a schedule is switched off, changed and removed", async () => {
 
 test("an app that a schedule started runs it at once, and closes if nobody looked", async () => {
   const api = makeFakeApi({
-    scheduleList: vi.fn(async () => fixtureSchedules),
+    scheduleList: vi.fn(async () => dueSchedules),
     takeDue: vi.fn().mockResolvedValueOnce(["s1", "s2"]).mockResolvedValue([]),
   });
   render(<App api={api} />);
@@ -218,4 +224,106 @@ test("a schedule that comes while a compare is read waits", async () => {
   await act(async () => api.emit.scheduleDue());
   expect(api.scheduleStart).not.toHaveBeenCalled();
   expect(view()).toBe("compare");
+});
+
+test("a transfer opened from the queue goes back into it", async () => {
+  const api = makeFakeApi({ queueList: vi.fn(async () => fixtureQueue) });
+  render(<App api={api} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Open Samsung T7 to HOMENAS" }));
+  await waitFor(() => expect(view()).toBe("compare"));
+  await userEvent.click(button("Back"));
+  await waitFor(() => expect(view()).toBe("start"));
+  expect(api.queueAdd).toHaveBeenCalledExactlyOnceWith(false);
+});
+
+test("one that can't go back into the queue says so, and its folders are filled in", async () => {
+  const guards = [{ type: "largeRemoval" as const, side: "right" as const, count: 9, of: 9 }];
+  const api = makeFakeApi({
+    queueList: vi.fn(async () => fixtureQueue),
+    queueAdd: vi.fn(async () => ({ type: "needsConfirmation" as const, guards })),
+  });
+  render(<App api={api} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Open Samsung T7 to HOMENAS" }));
+  await waitFor(() => expect(view()).toBe("compare"));
+  await userEvent.click(button("Back"));
+  expect(await screen.findByText(/Samsung T7 to HOMENAS is no longer in the queue/)).toBeVisible();
+  for (const { path } of [fixtureCompare.sides.left, fixtureCompare.sides.right]) {
+    expect(api.inspectFolder).toHaveBeenCalledWith(path);
+  }
+});
+
+test("a transfer whose folders have changed is compared again, and then leaves the queue", async () => {
+  const old = { ...fixtureQueue[0], outdated: true };
+  const api = makeFakeApi({ queueList: vi.fn(async () => [old]) });
+  render(<App api={api} />);
+  expect(await screen.findByText("Its folders have changed")).toBeVisible();
+  expect(button("Start queue")).toBeDisabled();
+  await userEvent.click(button("Compare Samsung T7 to HOMENAS again"));
+  await waitFor(() => expect(api.queueRemove).toHaveBeenCalledWith("q1"));
+  expect(api.queueTake).not.toHaveBeenCalled();
+  expect(vi.mocked(api.startCompare).mock.calls[0].slice(0, 2)).toEqual([
+    old.left.path,
+    old.right.path,
+  ]);
+  expect(view()).toBe("compare");
+});
+
+test("removing one from the queue moves the focus to the next one", async () => {
+  const api = makeFakeApi({ queueList: vi.fn(async () => fixtureQueue) });
+  render(<App api={api} />);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Remove Samsung T7 to HOMENAS from the queue" }),
+  );
+  await waitFor(() =>
+    expect(button("Remove This PC to Samsung T7 from the queue")).toHaveFocus(),
+  );
+});
+
+test("a schedule that is being saved can't be cancelled any more", async () => {
+  const api = makeFakeApi({ scheduleAdd: vi.fn(() => new Promise<never>(() => {})) });
+  render(<App api={api} initial={demoState("start")} />);
+  await userEvent.click(button("Schedule"));
+  const dialog = screen.getByRole("dialog");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Schedule" }));
+  expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeDisabled();
+  await userEvent.keyboard("{Escape}");
+  expect(dialog).toBeInTheDocument();
+});
+
+test("a due schedule isn't closed away or updated over without a word", async () => {
+  const api = makeFakeApi({
+    scheduleList: vi.fn(async () => dueSchedules),
+    takeDue: vi.fn().mockResolvedValue([]),
+    updateCheck: vi.fn(async () => ({
+      type: "available" as const,
+      update: { version: "9.0.0", notes: [] },
+    })),
+  });
+  render(<App api={api} initial={demoState("start")} />);
+  await userEvent.click(screen.getByText("New transfer"));
+  vi.mocked(api.takeDue).mockResolvedValueOnce(["s1"]);
+  await act(async () => api.emit.scheduleDue());
+  let allowed = true;
+  act(() => void (allowed = api.emit.closeRequested()));
+  expect(allowed).toBe(false);
+  expect(screen.getByRole("dialog")).toHaveTextContent("A scheduled transfer is due");
+  await userEvent.click(button("Keep open"));
+  await userEvent.click(await screen.findByRole("button", { name: "Update and restart" }));
+  expect(screen.getByRole("dialog")).toHaveTextContent("A scheduled transfer is about to run");
+  expect(api.updateInstall).not.toHaveBeenCalled();
+});
+
+test("missing schedules are told of on the start screen and with the schedules", async () => {
+  let problem: "damaged" | null = "damaged";
+  const api = makeFakeApi({
+    schedulesProblem: vi.fn(async () => problem),
+    schedulesSeen: vi.fn(async () => void (problem = null)),
+  });
+  render(<App api={api} />);
+  expect(await screen.findByText(/scheduled transfers was damaged/)).toBeVisible();
+  await userEvent.click(button("Show schedules"));
+  await waitFor(() => expect(api.schedulesSeen).toHaveBeenCalled());
+  expect(screen.getByRole("alert")).toHaveTextContent(/was damaged/);
+  await userEvent.click(button("Back"));
+  await waitFor(() => expect(screen.queryByText(/was damaged/)).toBeNull());
 });

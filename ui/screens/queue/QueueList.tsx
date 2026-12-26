@@ -1,9 +1,11 @@
+import { useRef } from "react";
 import type { QueueView } from "../../bindings/QueueView";
 import type { SideView } from "../../bindings/SideView";
 import { Button } from "../../components/controls";
 import { Icon } from "../../components/Icon";
 import { pairText, queuedWork } from "../../lib/jobs";
 import { modeLabel, optionsNote } from "../../lib/text";
+import { useRemovalFocus } from "../../lib/useRemovalFocus";
 import { End } from "../start/RecentList";
 import "./queue.css";
 
@@ -13,10 +15,12 @@ export const endOf = ({ device, path }: SideView) => ({ device, shortPath: path 
 export default function QueueList(p: {
   queue: QueueView[];
   onStart(): void;
-  /** Takes it out of the queue, onto the compare screen. */
-  onOpen(id: string): void;
+  /** Onto the compare screen. */
+  onOpen(queued: QueueView): void;
   onRemove(id: string): void;
 }) {
+  const list = useRef<HTMLOListElement>(null);
+  const removed = useRemovalFocus(list, p.queue.length);
   if (p.queue.length === 0) return null;
   return (
     <section className="queue">
@@ -25,12 +29,16 @@ export default function QueueList(p: {
           <h2 className="recent-heading">Queue</h2>
           <p>They run one after another. Closing FastFileSync empties the queue.</p>
         </div>
-        <Button variant="primary" onClick={p.onStart}>
+        <Button
+          variant="primary"
+          disabled={p.queue.every((q) => q.outdated)}
+          onClick={p.onStart}
+        >
           Start queue
         </Button>
       </header>
-      <ol className="recent" aria-label="Queue">
-        {p.queue.map((q) => {
+      <ol ref={list} className="recent" aria-label="Queue">
+        {p.queue.map((q, i) => {
           const note = optionsNote(q.options);
           const about = pairText(q);
           return (
@@ -42,7 +50,9 @@ export default function QueueList(p: {
                 </span>
                 <End side={endOf(q.right)} />
                 <span className="recent-how">
-                  <span>{queuedWork(q)}</span>
+                  <span className={q.outdated ? "queue-old" : undefined}>
+                    {q.outdated ? "Its folders have changed" : queuedWork(q)}
+                  </span>
                   <span className="recent-mode">
                     {modeLabel(q.mode)}
                     {note !== null && `, ${note}`}
@@ -51,17 +61,24 @@ export default function QueueList(p: {
               </div>
               <Button
                 variant="secondary"
-                aria-label={`Open ${about}`}
-                title="Takes it out of the queue, to look at it or change it"
-                onClick={() => p.onOpen(q.id)}
+                aria-label={`${q.outdated ? "Compare" : "Open"} ${about}${q.outdated ? " again" : ""}`}
+                title={
+                  q.outdated
+                    ? "Another transfer has changed its folders since it was compared, so it won't run as it is"
+                    : "Look at it or change it"
+                }
+                onClick={() => p.onOpen(q)}
               >
-                Open
+                {q.outdated ? "Compare again" : "Open"}
               </Button>
               <button
                 type="button"
                 className="recent-remove"
                 aria-label={`Remove ${about} from the queue`}
-                onClick={() => p.onRemove(q.id)}
+                onClick={() => {
+                  removed(i);
+                  p.onRemove(q.id);
+                }}
               >
                 <Icon name="close" />
               </button>

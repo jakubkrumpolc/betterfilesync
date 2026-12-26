@@ -5,7 +5,7 @@ import type { Side } from "../../bindings/Side";
 import { Banner } from "../../components/controls";
 import { Icon } from "../../components/Icon";
 import { modeLabel, type LargeRemoval } from "../../lib/text";
-import { addToQueue, runCompare, runSync } from "../../runs";
+import { addToQueue, backToQueue, runCompare, runSync } from "../../runs";
 import { type Action, type AppState, sideNames } from "../../state";
 import BottomBar from "./BottomBar";
 import FolderTree from "./FolderTree";
@@ -28,6 +28,10 @@ export default function CompareScreen(p: {
   );
 
   const back = () => {
+    if (state.fromQueue && !state.outOfDate) {
+      void backToQueue(api, dispatch, view);
+      return;
+    }
     dispatch({ type: "setBanner", text: null });
     dispatch({ type: "goTo", view: { name: "start" } });
   };
@@ -86,7 +90,7 @@ export default function CompareScreen(p: {
         view={view}
         busy={state.changing > 0}
         outOfDate={state.outOfDate}
-        onCompare={() => runCompare(api, dispatch, view.sides, view.mode, view.options)}
+        onCompare={() => void runCompare(api, dispatch, view.sides, view.mode, view.options)}
         onQueue={queue}
         onSync={sync}
       />

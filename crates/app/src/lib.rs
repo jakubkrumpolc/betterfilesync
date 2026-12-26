@@ -76,7 +76,11 @@ fn setup(app: &mut App, args: &Args) -> Result<(), Box<dyn std::error::Error>> {
             dir.display()
         );
     }
-    app.manage(update::Updates::new(&dir));
+    let updates = update::Updates::new(&dir);
+    if updates.has_restarted() {
+        app.state::<Launch>().forget_start(args);
+    }
+    app.manage(updates);
     let mut core = AppCore::for_os(dir);
     if let Some(tasks) = system_tasks(&app.config().identifier, chosen.map(PathBuf::from)) {
         core = core.with_tasks(tasks);
@@ -85,12 +89,12 @@ fn setup(app: &mut App, args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     if let Some((old, e)) = left_behind {
         core::lock(&core.settings).left_behind(old, &e);
     }
+    core.say_what_was_missed();
     let theme = core::lock(&core.settings).choices().theme;
     // Reading many logs takes a moment, so it doesn't wait for History.
     let first = Arc::clone(&core);
     std::thread::spawn(move || first.take_over_logs());
     app.manage(Arc::clone(&core));
-    app.manage(Launch::new(args.scheduled.clone()));
 
     let window = app.get_webview_window("main");
     let mica = window.as_ref().is_some_and(|w| look::apply(w).mica);
@@ -171,7 +175,8 @@ pub fn run() {
         remove_schedules(&context.config().identifier);
         return;
     }
-    let builder = tauri::Builder::default();
+    // From the first moment: a second start can come before `setup` is done.
+    let builder = tauri::Builder::default().manage(Launch::new(args.scheduled.clone()));
     // Must be the first plugin: a second start ends here, before it does
     // anything else. Two copies would sync and save settings over each other.
     #[cfg(desktop)]
@@ -225,6 +230,7 @@ pub fn run() {
             commands::settings_get,
             commands::settings_add,
             commands::settings_remove,
+            commands::settings_accept_problem,
             commands::settings_set_theme,
             commands::settings_set_check_copies,
             commands::settings_set_keep_screen_on,
@@ -241,6 +247,7 @@ pub fn run() {
             commands::queue_take,
             commands::queue_put_back,
             commands::schedule_list,
+            commands::schedules_problem,
             commands::schedule_add,
             commands::schedule_set_when,
             commands::schedule_set_on,

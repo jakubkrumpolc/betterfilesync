@@ -77,7 +77,6 @@ impl AppCore {
         confirmed: bool,
         progress: Box<dyn Fn(ProgressView) + Send + Sync>,
     ) -> Result<SyncOutcome, AppError> {
-        self.stop_speed_test();
         let running = Running::default();
         let (compared, selection, check_copies, confirmed, scheduled) = {
             let mut slot = lock(&self.session);
@@ -86,6 +85,8 @@ impl AppCore {
                 return Err(AppError::Busy);
             }
             session.syncing = true;
+            // Here, as no new test starts once it is marked.
+            self.stop_speed_test();
             *lock(&self.running) = Some(running.clone());
             (
                 Arc::clone(&session.compared),
@@ -148,6 +149,7 @@ impl AppCore {
                 if let Some(session) = lock(&self.session).as_mut() {
                     session.last_report = Some(report);
                     session.confirmed = false;
+                    self.outdate_queue(session);
                 }
                 SyncOutcome::Done { report: view }
             }
