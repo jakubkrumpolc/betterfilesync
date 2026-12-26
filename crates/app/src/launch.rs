@@ -78,7 +78,11 @@ pub fn show(window: &WebviewWindow) {
 }
 
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
-    if let WindowEvent::Focused(true) = event {
+    // A window gets the focus while it is made, and when it is only on the
+    // taskbar; neither means that someone sees it.
+    let on_screen =
+        || window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false);
+    if matches!(event, WindowEvent::Focused(true)) && on_screen() {
         window
             .state::<Launch>()
             .unseen

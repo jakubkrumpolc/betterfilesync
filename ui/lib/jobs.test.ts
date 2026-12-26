@@ -94,7 +94,7 @@ test("only a transfer that did not start stays in the queue", () => {
   });
   expect(result(null)).toMatchObject({ problem: true, kept: false });
   expect(result({ type: "folderGone", side: "left" })).toMatchObject({
-    text: "Didn't run. Samsung T7 can't be found.",
+    text: "Didn't run. The folder on Samsung T7 can't be reached.",
     problem: true,
     kept: true,
   });
@@ -142,7 +142,7 @@ test.each<[ScheduledEnd, string, boolean]>([
   [{ type: "diskFull", side: "right" }, "Stopped: HOMENAS is full.", true],
   [
     { type: "notRun", why: { type: "folderGone", side: "left" } },
-    "Didn't run. Samsung T7 wasn't connected.",
+    "Didn't run. The folder on Samsung T7 couldn't be reached.",
     true,
   ],
   [

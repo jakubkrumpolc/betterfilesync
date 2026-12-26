@@ -210,3 +210,21 @@ The design is in `../specs/2026-12-25-v0.3.0-design.md`. What was settled on the
 
 **Screen**
 - The PC was always kept awake during a sync. The new switch keeps the screen on too. It is off by default.
+
+**Drives and the estimate**
+- Health without administrator rights: NVMe drives answer themselves, others only through what Windows says. A drive that says nothing is never called healthy.
+- An estimate comes from the last transfer between the same drives in the same direction, if it was large enough and its files were of a similar size; else from a test, if that is switched on; else there is none.
+- An answer of the test counts only while what will be copied is still the same.
+
+**Queue**
+- It holds whole compares, so it lives in memory. Nothing is compared again: the engine refuses files that changed since.
+- Folders that an earlier transfer in the queue changes can't be in it twice.
+- One that didn't start goes back into the queue; one that started never does. Each is tried once per run.
+- An update closes the app, so it isn't installed while the queue holds something.
+
+**Schedules**
+- Windows' Task Scheduler starts the app; nothing of ours runs in between. It is used through its COM interface: `schtasks.exe` answers in the user's language and can't be asked reliably.
+- The tasks have a folder of their own. Uninstalling removes it, an update doesn't. The app puts back a missing one when it opens.
+- A schedule never syncs "confirmed": what would need a yes doesn't run.
+- It waits while someone uses the app: ten seconds without a touch, or ten minutes on a compare or an open dialog.
+- A window gets a focus event while it is still being made. Only one that is on screen counts as looked at; else the app would stay open.

@@ -11,11 +11,15 @@ export type Release = {
 export const RELEASES: Release[] = [
   {
     version: "0.5.0",
-    date: "2026-12-25",
+    date: "2026-12-26",
     added: [
       "Choose what happens to old versions: keep them for 30 days as before, or overwrite, which needs less space and deletes replaced and removed files for good. A new pair of folders always starts with keeping them.",
       "Checking copies is now chosen for each transfer, on the start screen instead of in Settings.",
       "Compare again: each pair in Recent has a button that compares its folders at once, with the same choices as last time.",
+      "Queue: add several transfers after comparing them, then run them one after another.",
+      "Schedules: have two folders synced on chosen days at a set time. Old versions are always kept, and nothing runs if many files would be removed.",
+      "Drives: see how full and how healthy each drive is, and test its speed.",
+      "How long a transfer will take, before you start it, once you have used the same drives before. For new ones, switch on a speed test in Settings.",
       "Keep the screen on during a transfer. Switch it on in Settings.",
     ],
     fixed: [

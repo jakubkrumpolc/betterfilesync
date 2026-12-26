@@ -84,3 +84,8 @@ Run these in the app, with test folders only, as in Setup above.
 | A25 | The first real update (to the version after 0.4.0): the notice shows, the app closes, installs and opens again as the new version. | pending (owner) | |
 | A26 | "Overwrite" on the exFAT SSD and on the NAS: changed files are replaced, removed ones are gone, and there is no new restore folder. | pending (owner) | |
 | A27 | "Keep the screen on" on: the screen stays on during a transfer longer than the PC's screen timeout, and turns off as usual afterwards. | pending (owner) | |
+| A28 | Drives shows the health of the PC's own drives and says something sensible for a USB SSD, a hard disk and the NAS. | PC and one USB SSD pass (2026-12-26); others pending (owner) | |
+| A29 | "Test speed" on the external SSD and on the NAS gives believable numbers and leaves no files behind. | pending (owner) | |
+| A30 | A schedule to the NAS runs at its time with the app closed: only on the taskbar, a notification at the end, and the app is gone. | local folders pass (2026-12-26); NAS pending (owner) | |
+| A31 | A time missed because the PC was off or asleep is made up for when it is on again. | pending (owner) | |
+| A32 | Uninstalling takes the schedules out of the Task Scheduler; an update leaves them. | pending (owner) | |

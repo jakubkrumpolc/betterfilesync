@@ -209,7 +209,7 @@ test("a schedule that must not run says why", async () => {
   await runSchedule(api, s.dispatch, "s1");
   expect(s.get().view.name).toBe("start");
   expect(api.notify).toHaveBeenCalledWith(
-    "Scheduled transfer, This PC to HOMENAS: Didn't run. HOMENAS wasn't connected.",
+    "Scheduled transfer, This PC to HOMENAS: Didn't run. The folder on HOMENAS couldn't be reached.",
   );
 });
 

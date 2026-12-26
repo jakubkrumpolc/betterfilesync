@@ -193,7 +193,7 @@ export function queueResult(view: CompareView, outcome: SyncOutcome | null): Que
     case "needsConfirmation":
       return not(guardReason(outcome.guards, names));
     case "folderGone":
-      return not(`${names[outcome.side]} can't be found.`);
+      return not(`The folder on ${names[outcome.side]} can't be reached.`);
     case "folderChanged":
       return not(`The folder on ${names[outcome.side]} is on a different drive now.`);
     case "cancelledBeforeStart":
@@ -249,7 +249,7 @@ export function dayAndTime(ms: number, nowMs: number, locale?: string): string {
 function notRunReason(why: NotRun, names: Sides<string>): string {
   switch (why.type) {
     case "folderGone":
-      return `${names[why.side]} wasn't connected.`;
+      return `The folder on ${names[why.side]} couldn't be reached.`;
     case "otherDrive":
       return `The folder on ${names[why.side]} is on a different drive now.`;
     case "manyRemovals":

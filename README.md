@@ -17,6 +17,14 @@ Two choices sit on the start screen, for each pair of folders:
 
 **Compare again** in Recent compares a pair at once, with the choices you made last time.
 
+More than one transfer, or none by hand:
+
+- **Queue**: *Add to queue* on the compare screen, then *Start queue* on the start screen. The transfers run one after another, each doing exactly what its compare screen said. The queue is empty after the app is closed.
+- **Schedules**: *Schedule* on the start screen has the two folders synced on chosen days at a set time, while you are signed in. Windows' Task Scheduler starts FastFileSync on the taskbar for it, and the app closes itself afterwards. Old versions are always kept, conflicts wait for you, and nothing runs if many files would be removed or a folder is on another drive. The start screen tells you when one didn't run.
+- **Drives**: how full and how healthy each drive is, and a speed test when you ask for one. The test writes up to 1 GB and deletes it again. Many USB drives say little about their health.
+
+The compare screen says how long a transfer will take if the last one between the same drives was similar. *Test the speed when comparing* in Settings gives an estimate for new ones too, by writing test files to the destination and deleting them.
+
 Windows 11 is the main target. Windows 10 22H2 is also targeted, with a plain window background.
 
 ## Install it

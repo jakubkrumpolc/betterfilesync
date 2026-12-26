@@ -217,7 +217,7 @@ export function demoState(screen: string): AppState {
             {
               sides: { left: fixtureQueue[1].left, right: fixtureQueue[1].right },
               mode: "update",
-              text: "Didn't run. Samsung T7 can't be found.",
+              text: "Didn't run. The folder on Samsung T7 can't be reached.",
               problem: true,
               kept: true,
             },
