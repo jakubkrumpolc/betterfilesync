@@ -23,6 +23,7 @@ export const RELEASES: Release[] = [
       "Keep the screen on during a transfer. Switch it on in Settings.",
     ],
     fixed: [
+      "A file that changed on the destination after you compared is left alone, and you are told. Before, it was replaced or removed.",
       "Old versions that are about to be deleted, because they are more than 30 days old, no longer count against the free space.",
       "What a transfer left behind when it broke off, such as in a power cut, no longer makes the next one say that there isn't enough space.",
     ],
