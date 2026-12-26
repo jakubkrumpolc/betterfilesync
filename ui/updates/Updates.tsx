@@ -37,7 +37,12 @@ export function useUpdates(): Updates {
 }
 
 /** Looks for a new version when the app opens, and installs one when asked. */
-export function UpdatesProvider({ children }: { children: ReactNode }) {
+export function UpdatesProvider(p: {
+  /** Why it can't be installed now. */
+  blocked?: string | null;
+  children: ReactNode;
+}) {
+  const { blocked = null, children } = p;
   const api = useApi();
   const [found, setFound] = useState<UpdateView | null>(null);
   const [hidden, setHidden] = useState(false);
@@ -98,9 +103,10 @@ export function UpdatesProvider({ children }: { children: ReactNode }) {
 
   const install = async () => {
     if (busy.current) return;
-    busy.current = true;
-    setFailure(null);
+    setFailure(blocked);
     setProgress({ done: 0, total: null });
+    if (blocked !== null) return;
+    busy.current = true;
     try {
       // The app closes before this comes back, unless something went wrong.
       const failed = await api.updateInstall();

@@ -7,6 +7,7 @@ import { Bar, Button, Dialog } from "../../components/controls";
 import { fmtBytes, fmtCount, fmtSpan, fmtTimeLeft, plural } from "../../lib/format";
 import { workFraction } from "../../lib/rate";
 import { CLOSE_WHILE_SYNCING, lostConnectionText, syncHeading } from "../../lib/text";
+import { stopQueue } from "../../runs";
 import { type Action, type AppState, sideNames } from "../../state";
 import CopyingNow from "./CopyingNow";
 import SpeedGraph from "./SpeedGraph";
@@ -68,7 +69,8 @@ export default function SyncScreen(p: {
   dispatch: Dispatch<Action>;
 }) {
   const { state, view, dispatch } = p;
-  const { progress, stopping, closeAsk } = state;
+  const { progress, stopping, closeAsk, job } = state;
+  const inQueue = job?.kind === "queue" && job.total > 1;
   const api = useApi();
   const names = sideNames(view);
   const run = progress?.state ?? { type: "connecting" as const };
@@ -137,6 +139,7 @@ export default function SyncScreen(p: {
   const cancel = () => {
     setError(null);
     early.current = progress === null;
+    stopQueue(api);
     dispatch({ type: "stopSync" });
     void sendCancel();
   };
@@ -154,6 +157,12 @@ export default function SyncScreen(p: {
 
   return (
     <div className="sync">
+      {job?.kind === "schedule" && <p className="sync-part">Scheduled transfer</p>}
+      {job?.kind === "queue" && inQueue && (
+        <p className="sync-part">
+          Transfer {job.at} of {job.total}
+        </p>
+      )}
       <header className="sync-head">
         <h1>{syncHeading(view.mode, run, names, progress === null || progress.bytesTotal > 0)}</h1>
         <div className="sync-actions" ref={actions}>
@@ -181,7 +190,7 @@ export default function SyncScreen(p: {
             </Button>
           )}
           <Button variant="secondary" disabled={stopping || run.type === "finished"} onClick={cancel}>
-            {stopping ? "Stopping…" : "Cancel"}
+            {stopping ? "Stopping…" : inQueue ? "Cancel queue" : "Cancel"}
           </Button>
         </div>
       </header>
@@ -213,7 +222,10 @@ export default function SyncScreen(p: {
           title={CLOSE_WHILE_SYNCING.title}
           onClose={() => dispatch({ type: "keepSyncing" })}
         >
-          <p>{CLOSE_WHILE_SYNCING.body}</p>
+          <p>
+            {CLOSE_WHILE_SYNCING.body}
+            {state.queue.length > 0 && " What is still in the queue won't run."}
+          </p>
           <div className="sync-actions">
             <Button
               variant="secondary"

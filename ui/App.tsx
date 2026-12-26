@@ -1,5 +1,6 @@
 import { useEffect, useReducer, useRef } from "react";
 import { type Api, ApiContext, realApi } from "./api";
+import { Button, Dialog } from "./components/controls";
 import { installNativeBehavior } from "./lib/native";
 import { subscription } from "./lib/subscribe";
 import { watchTheme } from "./lib/theme";
@@ -8,10 +9,15 @@ import Scanning from "./screens/compare/Scanning";
 import FileList from "./screens/files/FileList";
 import HistoryScreen from "./screens/history/HistoryScreen";
 import SettingsDialog from "./screens/settings/SettingsDialog";
+import DrivesScreen from "./screens/drives/DrivesScreen";
+import QueueDone from "./screens/queue/QueueDone";
+import SchedulesScreen from "./screens/schedules/SchedulesScreen";
 import StartScreen from "./screens/start/StartScreen";
 import TransferScreen from "./screens/sync/TransferScreen";
+import { loadQueue } from "./runs";
 import { type AppState, initialState, reducer } from "./state";
 import { UpdatesProvider } from "./updates/Updates";
+import { useSchedules } from "./useSchedules";
 
 type Props = {
   api?: Api;
@@ -20,6 +26,9 @@ type Props = {
   /** Forces the theme; demo mode only. */
   theme?: "light" | "dark";
 };
+
+const QUEUE_LOST =
+  "An update closes FastFileSync, which empties the queue. Run the queue or remove what is in it, then update.";
 
 export default function App({ api = realApi, initial = initialState, theme }: Props) {
   const [state, dispatch] = useReducer(reducer, initial);
@@ -49,6 +58,19 @@ export default function App({ api = realApi, initial = initialState, theme }: Pr
     );
   }, [api]);
 
+  useEffect(() => void loadQueue(api, dispatch), [api]);
+  useSchedules(api, state, dispatch);
+
+  // The estimate was for the compare that has been left.
+  const comparing = state.view.name === "compare" || state.view.name === "files";
+  const unwanted = state.measuring && !comparing;
+  useEffect(() => {
+    if (!unwanted) return;
+    api.stopSpeedTest().catch((error) => {
+      console.error("FastFileSync: could not stop the speed test", error);
+    });
+  }, [api, unwanted]);
+
   // Here rather than on the Comparing screen, so no early event is missed.
   useEffect(
     () =>
@@ -75,8 +97,8 @@ export default function App({ api = realApi, initial = initialState, theme }: Pr
     () =>
       subscription(
         api.onCloseRequested(() => {
-          const { view, closeAfterSync } = latest.current;
-          if (view.name !== "syncing") return true;
+          const { view, closeAfterSync, queue } = latest.current;
+          if (view.name !== "syncing" && (queue.length === 0 || closeAfterSync)) return true;
           if (!closeAfterSync) dispatch({ type: "askClose" });
           return false;
         }),
@@ -105,6 +127,12 @@ export default function App({ api = realApi, initial = initialState, theme }: Pr
         return <StartScreen state={state} dispatch={dispatch} />;
       case "history":
         return <HistoryScreen dispatch={dispatch} />;
+      case "drives":
+        return <DrivesScreen dispatch={dispatch} />;
+      case "schedules":
+        return <SchedulesScreen state={state} dispatch={dispatch} />;
+      case "queueDone":
+        return <QueueDone results={state.view.results} dispatch={dispatch} />;
       case "comparing":
         return <Scanning state={state} dispatch={dispatch} />;
       case "compare":
@@ -131,10 +159,26 @@ export default function App({ api = realApi, initial = initialState, theme }: Pr
 
   return (
     <ApiContext.Provider value={api}>
-      <UpdatesProvider>
+      <UpdatesProvider blocked={state.queue.length > 0 ? QUEUE_LOST : null}>
         <main data-view={state.view.name}>
           {screen()}
         </main>
+        {state.closeAsk && state.view.name !== "syncing" && !closing && (
+          <Dialog
+            title="Close and empty the queue?"
+            onClose={() => dispatch({ type: "keepSyncing" })}
+          >
+            <p>The transfers in the queue haven't run. FastFileSync doesn't remember them.</p>
+            <div className="when-actions">
+              <Button variant="secondary" onClick={() => dispatch({ type: "stopAndClose" })}>
+                Close anyway
+              </Button>
+              <Button variant="primary" onClick={() => dispatch({ type: "keepSyncing" })}>
+                Keep open
+              </Button>
+            </div>
+          </Dialog>
+        )}
         {state.settingsOpen && (
           <SettingsDialog onClose={() => dispatch({ type: "closeSettings" })} />
         )}

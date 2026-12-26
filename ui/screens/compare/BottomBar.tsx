@@ -9,6 +9,7 @@ export default function BottomBar(p: {
   /** Only a new compare can tell what is left to sync. */
   outOfDate?: boolean;
   onCompare(): void;
+  onQueue(): void;
   onSync(): void;
 }) {
   const { text, canSync } = bottomBarText(p.view, p.outOfDate);
@@ -17,6 +18,14 @@ export default function BottomBar(p: {
       <p>{text}</p>
       <Button variant="secondary" onClick={p.onCompare}>
         Compare again
+      </Button>
+      <Button
+        variant="secondary"
+        disabled={!canSync || p.busy}
+        title="To run it later, together with others"
+        onClick={p.onQueue}
+      >
+        Add to queue
       </Button>
       <Button variant="primary" disabled={!canSync || p.busy} onClick={p.onSync}>
         Sync

@@ -1,0 +1,91 @@
+/* A drive to a row: what it is, how full, how healthy, how fast. */
+.recent .drive {
+  align-items: flex-start;
+  gap: 16px;
+  padding: 16px;
+}
+.drive-main {
+  display: grid;
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+}
+.drive h2 {
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.drive h2 .path {
+  margin-left: 4px;
+  font: 13px/20px var(--font-text);
+  color: var(--text-3);
+}
+.drive p {
+  margin: 0;
+}
+.drive-space {
+  display: grid;
+  gap: 4px;
+  max-width: 360px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-3);
+}
+.drive-health {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--text-3);
+}
+.drive-health svg {
+  width: 16px;
+  height: 20px;
+}
+.drive-health b {
+  margin-right: 8px;
+  font-weight: 400;
+  color: var(--text);
+}
+.drive-health.good svg {
+  color: var(--new);
+}
+.drive-health.warn svg {
+  color: var(--warn-icon);
+}
+.drive-health.bad svg,
+.drive-health.bad b,
+.drive-problem {
+  color: var(--danger);
+}
+.drive-health.warn b,
+.drive-health.bad b {
+  font-weight: 600;
+}
+.drive-main > div:empty {
+  display: none;
+}
+.drive-speed {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 28px;
+  margin: 0;
+  color: var(--text-2);
+}
+.drive-speed dt {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-3);
+}
+.drive-speed dd {
+  margin: 0;
+  font: 600 16px/22px var(--font-display);
+  color: var(--text);
+}
+.drives-note {
+  max-width: 70ch;
+  margin: 12px 0 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-3);
+}

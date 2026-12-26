@@ -20,6 +20,7 @@ export type IconName =
   | "equals"
   | "gear"
   | "history"
+  | "calendar"
   | "close"
   | "search"
   | "file"
@@ -88,6 +89,12 @@ const SHAPES: Record<IconName, ReactNode> = {
     </>
   ),
   history: <path d="M4 12a8 8 0 1 0 2.6-5.9L4 8.5M4 4v4.5h4.5M12 7.5V12l3 2" />,
+  calendar: (
+    <>
+      <rect x="3.5" y="5" width="17" height="15.5" rx="2" />
+      <path d="M3.5 10h17M8 3v4M16 3v4" />
+    </>
+  ),
   close: <path d="M6 6l12 12M18 6L6 18" />,
   search: (
     <>

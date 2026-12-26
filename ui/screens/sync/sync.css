@@ -24,6 +24,12 @@
   flex-shrink: 0;
 }
 
+.sync-part {
+  margin: 0 0 2px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-3);
+}
 .sync-head {
   display: flex;
   align-items: center;

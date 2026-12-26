@@ -1,6 +1,7 @@
 // DEV only: main.tsx loads this by dynamic import behind import.meta.env.DEV,
 // so none of it (nor the fixtures) reaches the production bundle.
 import type { Api } from "../api";
+import type { HealthView } from "../bindings/HealthView";
 import type { AppState } from "../state";
 import { RELEASES } from "../lib/releases";
 import { initialState } from "../state";
@@ -10,16 +11,19 @@ import {
   fixtureAssetRows,
   fixtureCompare,
   fixtureDevices,
+  fixtureHealth,
   fixtureHistory,
   fixtureLeftStatus,
   fixtureLook,
   fixtureMixedAssetRows,
   fixtureMixedRows,
   fixtureProgress,
+  fixtureQueue,
   fixtureRecent,
   fixtureReport,
   fixtureRightStatus,
   fixtureRows,
+  fixtureSchedules,
   fixtureSettings,
   homenas,
   samsung,
@@ -29,6 +33,19 @@ const none = async () => () => {};
 const selection = { review: fixtureCompare.review, rows: [], recentProblem: null };
 /** So that ticks in the demo's file list are seen to work. */
 const leftOut = new Set<string>();
+
+const unknownHealth: HealthView = {
+  level: "unknown",
+  model: null,
+  celsius: null,
+  usedPercent: null,
+  sparePercent: null,
+  bytesWritten: null,
+  hoursOn: null,
+  mediaErrors: null,
+};
+const startsWith = (...names: string[]) =>
+  names.some((n) => new URLSearchParams(window.location.search).get("demo")?.startsWith(n));
 
 /** A fake Api that answers from the fixtures. Events never fire. */
 export const demoApi: Api = {
@@ -60,6 +77,37 @@ export const demoApi: Api = {
   openLog: async () => {},
   openRestoreFolder: async () => {},
   ejectDrive: async () => ({ type: "removed" }),
+  // Only the PC's own drive tells much, as with real ones.
+  driveHealth: async (root) =>
+    root === "C:\\" ? fixtureHealth : { ...unknownHealth, level: "healthy" },
+  testSpeed: (root) =>
+    new Promise((resolve) => {
+      const [write, read] = root === "C:\\" ? [3.1e9, 4.8e9] : [480e6, 520e6];
+      setTimeout(() => resolve({ type: "done", write, read, smallFiles: 1240 }), 1500);
+    }),
+  stopSpeedTest: async () => {},
+  measureSpeed: async () => null,
+  queueList: async () => (startsWith("queue") ? fixtureQueue : []),
+  queueAdd: async () => ({ type: "added", queue: fixtureQueue }),
+  queueRemove: async (id) => fixtureQueue.filter((q) => q.id !== id),
+  queueTake: async () => fixtureCompare,
+  queuePutBack: async () => fixtureQueue,
+  scheduleList: async () => (startsWith("queue", "schedules") ? fixtureSchedules : []),
+  scheduleAdd: async () => ({ type: "saved", list: fixtureSchedules }),
+  scheduleSetWhen: async () => ({ type: "saved", list: fixtureSchedules }),
+  scheduleSetOn: async (id, on) => ({
+    type: "saved",
+    list: fixtureSchedules.map((s) => (s.id === id ? { ...s, on, nextMs: on ? s.nextMs : null } : s)),
+  }),
+  scheduleRemove: async (id) => ({
+    type: "saved",
+    list: fixtureSchedules.filter((s) => s.id !== id),
+  }),
+  schedulesSeen: async () => {},
+  scheduleStart: async () => ({ type: "ended", end: { type: "nothingToDo", conflicts: 0, unread: 0 } }),
+  takeDue: async () => [],
+  onScheduleDue: none,
+  closeIfUnseen: async () => false,
   historyList: async () => fixtureHistory,
   historyFolders: async () => ({ left: "E:\\Projects\\Website", right: null }),
   historyLog: async (_, query) => {
@@ -84,6 +132,10 @@ export const demoApi: Api = {
   settingsSetKeepScreenOn: async (keepScreenOn) => ({
     type: "saved",
     settings: { ...fixtureSettings, keepScreenOn },
+  }),
+  settingsSetMeasureSpeed: async (measureSpeed) => ({
+    type: "saved",
+    settings: { ...fixtureSettings, measureSpeed },
   }),
   settingsSetFindMoves: async (findMoves) => ({
     type: "saved",
@@ -144,6 +196,42 @@ export function demoState(screen: string): AppState {
       return { ...demoState("start"), settingsOpen: true };
     case "history":
       return { ...demoState("start"), view: { name: "history" } };
+    case "drives":
+    case "schedules":
+      return { ...demoState("start"), view: { name: screen } };
+    case "queue":
+      return demoState("start");
+    case "queueDone":
+      return {
+        ...demoState("start"),
+        view: {
+          name: "queueDone",
+          results: [
+            {
+              sides: fixtureCompare.sides,
+              mode: "mirror",
+              text: "Done. 1,185 files copied, 6 removed (restorable for 30 days).",
+              problem: false,
+              kept: false,
+            },
+            {
+              sides: { left: fixtureQueue[1].left, right: fixtureQueue[1].right },
+              mode: "update",
+              text: "Didn't run. Samsung T7 can't be found.",
+              problem: true,
+              kept: true,
+            },
+          ],
+        },
+      };
+    case "measuring": {
+      const { review } = fixtureCompare;
+      return {
+        ...demoState("compare"),
+        measuring: true,
+        compare: { ...fixtureCompare, review: { ...review, estimate: null } },
+      };
+    }
     case "comparing":
       return {
         ...initialState,
@@ -196,6 +284,8 @@ export function demoState(screen: string): AppState {
         ...demoState("compare"),
         view: { name: "files", categories: ["new"], title: "New files" },
       };
+    case "syncingQueue":
+      return { ...demoState("syncing"), job: { kind: "queue", at: 2, total: 3 } };
     case "syncing":
       return { ...demoState("compare"), view: { name: "syncing" } };
     case "done":

@@ -107,7 +107,10 @@ export default function HistoryScreen(p: { dispatch: Dispatch<Action> }) {
                     {did}
                     {problem !== null && <span className="bad">{problem}</span>}
                   </span>
-                  <span className="recent-mode">{modeLabel(h.mode)}</span>
+                  <span className="recent-mode">
+                    {modeLabel(h.mode)}
+                    {h.scheduled && <span className="history-by">Scheduled</span>}
+                  </span>
                   <span className="recent-when" title={fmtTime(h.startedMs)}>
                     {relativeTime(h.startedMs, now)}
                   </span>

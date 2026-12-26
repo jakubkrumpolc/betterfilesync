@@ -9,6 +9,7 @@ import type { SpeedView } from "../../bindings/SpeedView";
 import { Button } from "../../components/controls";
 import { Icon } from "../../components/Icon";
 import { fmtBytes, fmtCount, fmtSpan } from "../../lib/format";
+import { wasNotified } from "../../lib/notified";
 import { doneLine, ejectProblem, keptAnywayText, problemLines, STATE_ERROR } from "../../lib/text";
 import { subscription } from "../../lib/subscribe";
 import { type Action, sideNames } from "../../state";
@@ -21,9 +22,6 @@ const FIRST = 5;
 const MOST = 500;
 /** How many points a graph of the whole transfer needs to say anything. */
 const GRAPH_FROM = 3;
-
-/** The reports already notified about, so each sync notifies once. */
-const notified = new WeakSet<ReportView>();
 
 function ProblemGroup(p: {
   line: ReturnType<typeof problemLines>[number];
@@ -115,8 +113,7 @@ export function DoneSummary(p: {
   const problems = useMemo(() => problemLines(report.problems), [report]);
 
   useEffect(() => {
-    if (notified.has(report)) return;
-    notified.add(report);
+    if (wasNotified(report)) return;
     if (document.hasFocus()) return;
     api.notify(line).catch((reason) => console.error("FastFileSync: could not notify", reason));
   }, [api, report, line]);

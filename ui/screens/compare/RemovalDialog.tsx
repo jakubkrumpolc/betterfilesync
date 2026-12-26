@@ -9,6 +9,8 @@ export default function RemovalDialog(p: {
   /** Without it, what is removed is gone for good. */
   keepOld: boolean;
   busy: boolean;
+  /** It is for later, not for now. */
+  queue: boolean;
   onConfirm(): void;
   onClose(): void;
 }) {
@@ -29,7 +31,7 @@ export default function RemovalDialog(p: {
         ))}
         <div className="confirm-actions">
           <Button variant="primary" disabled={p.busy} onClick={p.onConfirm}>
-            {p.keepOld ? "Remove and sync" : "Delete and sync"}
+            {p.queue ? "Add to queue" : p.keepOld ? "Remove and sync" : "Delete and sync"}
           </Button>
           <Button variant="secondary" onClick={p.onClose}>
             Cancel

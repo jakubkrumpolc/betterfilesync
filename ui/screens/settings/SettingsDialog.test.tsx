@@ -20,7 +20,7 @@ const view = (...alwaysLeaveOut: string[]): SettingsView => ({
   checkCopies: false,
   checkUpdates: true,
   keepScreenOn: false,
-  findMoves: true,
+  findMoves: true, measureSpeed: false,
 });
 const savedTheme = (theme: ThemeChoice) => ({
   type: "saved" as const,

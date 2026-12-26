@@ -1,0 +1,76 @@
+.queue {
+  margin-bottom: 30px;
+}
+.queue header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 8px;
+}
+.queue header .recent-heading {
+  margin: 0;
+}
+.queue header p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-3);
+}
+.queue header .btn {
+  flex-shrink: 0;
+}
+.queue-row {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr) 20px minmax(0, 1fr) 176px;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 10px 8px 10px 16px;
+}
+/* Two lines each, like Recent below it. */
+.queue-row .recent-end {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  gap: 0 10px;
+}
+.queue-row .recent-path {
+  grid-column: 2;
+  font-size: 12px;
+}
+
+/* After it has run */
+.queue-done {
+  padding-top: 20px;
+}
+.queue-done h1 {
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+}
+.queue-done > p {
+  margin: 4px 0 16px;
+  color: var(--text-2);
+}
+.queue-done .queue-row {
+  grid-template-columns: minmax(0, 1fr) 20px minmax(0, 1fr);
+}
+.queue-how {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding-left: 24px;
+  overflow-wrap: anywhere;
+}
+.queue-how svg {
+  width: 16px;
+  height: 20px;
+  color: var(--new);
+}
+.queue-how.bad,
+.queue-how.bad svg {
+  color: var(--danger);
+}

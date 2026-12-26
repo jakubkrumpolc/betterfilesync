@@ -5,7 +5,7 @@ import type { Side } from "../../bindings/Side";
 import { Banner } from "../../components/controls";
 import { Icon } from "../../components/Icon";
 import { modeLabel, type LargeRemoval } from "../../lib/text";
-import { runCompare, runSync } from "../../runs";
+import { addToQueue, runCompare, runSync } from "../../runs";
 import { type Action, type AppState, sideNames } from "../../state";
 import BottomBar from "./BottomBar";
 import FolderTree from "./FolderTree";
@@ -32,8 +32,12 @@ export default function CompareScreen(p: {
     dispatch({ type: "goTo", view: { name: "start" } });
   };
   const sync = () => {
-    if (removals.length > 0) dispatch({ type: "askConfirmation" });
+    if (removals.length > 0) dispatch({ type: "askConfirmation", for: "sync" });
     else runSync(api, dispatch, false);
+  };
+  const queue = () => {
+    if (removals.length > 0) dispatch({ type: "askConfirmation", for: "queue" });
+    else addToQueue(api, dispatch, view, false);
   };
   const end = (side: Side) => (
     <div className="end">
@@ -66,7 +70,7 @@ export default function CompareScreen(p: {
         )}
         <section className="overview" aria-label="What will be transferred">
           {/* After a sync that broke off, the size left is not known. */}
-          {!state.outOfDate && <TransferSize view={view} />}
+          {!state.outOfDate && <TransferSize view={view} measuring={state.measuring} />}
           <Totals mode={view.mode} totals={view.review.totals} />
         </section>
         <Warnings
@@ -83,6 +87,7 @@ export default function CompareScreen(p: {
         busy={state.changing > 0}
         outOfDate={state.outOfDate}
         onCompare={() => runCompare(api, dispatch, view.sides, view.mode, view.options)}
+        onQueue={queue}
         onSync={sync}
       />
 
@@ -92,7 +97,12 @@ export default function CompareScreen(p: {
           names={names}
           keepOld={view.options.keepOld}
           busy={state.changing > 0}
-          onConfirm={() => runSync(api, dispatch, true)}
+          queue={state.confirmingFor === "queue"}
+          onConfirm={() =>
+            state.confirmingFor === "queue"
+              ? addToQueue(api, dispatch, view, true)
+              : runSync(api, dispatch, true)
+          }
           onClose={() => dispatch({ type: "closeConfirmation" })}
         />
       )}

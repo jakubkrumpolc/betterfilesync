@@ -8,7 +8,20 @@ import type { SelectionResult } from "./bindings/SelectionResult";
 import type { Sides } from "./bindings/Sides";
 import type { SideView } from "./bindings/SideView";
 import type { TransferOptions } from "./bindings/TransferOptions";
-import type { Action } from "./state";
+import type { CompareView } from "./bindings/CompareView";
+import type { QueueView } from "./bindings/QueueView";
+import type { RecentSideView } from "./bindings/RecentSideView";
+import type { SyncOutcome } from "./bindings/SyncOutcome";
+import { endText, queueDoneText, queueProblem, queueResult, type QueueResult } from "./lib/jobs";
+import { wasNotified } from "./lib/notified";
+import { doneLine } from "./lib/text";
+import { type Action, type AppState, type Job, sideNames, type View } from "./state";
+
+const START: View = { name: "start" };
+/** How long nobody must have touched a compare for a schedule to replace it. */
+export const UNTOUCHED_MS = 10 * 60_000;
+/** On the other screens, just not under the user's hands. */
+export const HANDS_OFF_MS = 10_000;
 
 let lastRun = 0;
 /** The run each Api is waiting for; a cancel moves it on. */
@@ -16,6 +29,8 @@ const wanted = new WeakMap<Api, number>();
 /** How many compares have not answered yet. */
 const unanswered = new WeakMap<Api, number>();
 const syncing = new WeakSet<Api>();
+/** The queue was told to end, also between two of its transfers. */
+const ending = new WeakSet<Api>();
 /** Selection changes not yet answered. */
 const changing = new WeakMap<Api, number>();
 /** The end of each Api's queue of selection changes and row loads. */
@@ -47,13 +62,30 @@ export function runCompare(
 
   outcome
     .then(
-      (result) => dispatch({ type: "compared", run, outcome: result }),
+      (result) => {
+        dispatch({ type: "compared", run, outcome: result });
+        if (result.type === "compared" && result.view.measure && wanted.get(api) === run) {
+          measure(api, dispatch, run);
+        }
+      },
       (error) => {
         console.error("FastFileSync: could not compare", error);
         dispatch({ type: "compareFailed", run });
       },
     )
     .finally(() => unanswered.set(api, (unanswered.get(api) ?? 1) - 1));
+}
+
+/** Tests the speed for an estimate, while the compare is looked at. */
+function measure(api: Api, dispatch: Dispatch<Action>, run: number) {
+  dispatch({ type: "measuring", run });
+  api.measureSpeed().then(
+    (review) => dispatch({ type: "measured", run, review }),
+    (error) => {
+      console.error("FastFileSync: could not test the speed", error);
+      dispatch({ type: "measured", run, review: null });
+    },
+  );
 }
 
 /** Back to Start at once; the compare's answer no longer counts. */
@@ -131,4 +163,238 @@ export function runSync(api: Api, dispatch: Dispatch<Action>, confirmed: boolean
       dispatch({ type: "syncFailed" });
     },
   );
+}
+
+/** Whether a sync, or a queue or schedule with its next one, is running. */
+export const isRunning = (api: Api): boolean => syncing.has(api);
+
+/** Puts the compare on screen in the queue. `confirmed` as for `runSync`. */
+export function addToQueue(
+  api: Api,
+  dispatch: Dispatch<Action>,
+  view: CompareView,
+  confirmed: boolean,
+) {
+  if (syncing.has(api) || changing.get(api)) return;
+  // Nothing else may use the compare until it is in the queue.
+  syncing.add(api);
+  const not = (banner: string) =>
+    dispatch({ type: "notQueued", guards: null, ask: false, banner });
+  api
+    .queueAdd(confirmed)
+    .then(
+      (outcome) => {
+        if (outcome.type === "added") {
+          wanted.set(api, ++lastRun);
+          dispatch({ type: "queued", queue: outcome.queue });
+        } else if (outcome.type === "blocked" || outcome.type === "needsConfirmation") {
+          const ask = outcome.type === "needsConfirmation";
+          dispatch({ type: "notQueued", guards: outcome.guards, ask, banner: null });
+        } else {
+          not(queueProblem(outcome, sideNames(view))!);
+        }
+      },
+      (error) => {
+        console.error("FastFileSync: could not add to the queue", error);
+        not("Couldn't add this to the queue. Compare again, then try once more.");
+      },
+    )
+    .finally(() => syncing.delete(api));
+}
+
+/** Opens a transfer of the queue on the compare screen, out of the queue. */
+export async function openQueued(api: Api, dispatch: Dispatch<Action>, id: string) {
+  if (syncing.has(api)) return;
+  try {
+    const view = await api.queueTake(id, false);
+    const run = ++lastRun;
+    wanted.set(api, run);
+    dispatch({ type: "opened", run, view });
+  } catch (error) {
+    console.error("FastFileSync: could not open a transfer of the queue", error);
+    dispatch({ type: "setBanner", text: "Couldn't open that transfer." });
+  }
+  await loadQueue(api, dispatch);
+}
+
+export async function loadQueue(api: Api, dispatch: Dispatch<Action>) {
+  try {
+    dispatch({ type: "loadQueue", queue: await api.queueList() });
+  } catch (error) {
+    console.error("FastFileSync: could not read the queue", error);
+  }
+}
+
+export async function loadSchedules(api: Api, dispatch: Dispatch<Action>) {
+  try {
+    dispatch({ type: "loadSchedules", schedules: await api.scheduleList() });
+  } catch (error) {
+    console.error("FastFileSync: could not read the schedules", error);
+  }
+}
+
+function notify(api: Api, text: string) {
+  if (document.hasFocus()) return Promise.resolve();
+  return api
+    .notify(text)
+    .catch((error) => console.error("FastFileSync: could not notify", error));
+}
+
+/** Shows a compare made before, and syncs it. Null for one that broke off. */
+async function syncNow(
+  api: Api,
+  dispatch: Dispatch<Action>,
+  view: CompareView,
+  job: Job,
+): Promise<SyncOutcome | null> {
+  const run = ++lastRun;
+  wanted.set(api, run);
+  dispatch({ type: "opened", run, view });
+  dispatch({ type: "syncStarted", job });
+  try {
+    return await api.startSync(false);
+  } catch (error) {
+    console.error("FastFileSync: could not sync", error);
+    return null;
+  }
+}
+
+/** No other transfer of the queue starts. The running one is cancelled apart. */
+export const stopQueue = (api: Api): unknown => ending.add(api);
+
+/**
+ * Runs the queue from its front. One that doesn't start goes back into it,
+ * and the next one runs. "Cancel" ends the whole queue; what hasn't run stays.
+ */
+export async function runQueue(api: Api, dispatch: Dispatch<Action>) {
+  if (syncing.has(api)) return;
+  syncing.add(api);
+  ending.delete(api);
+  const results: QueueResult[] = [];
+  /** Those that went back. */
+  const tried = new Set<string>();
+  let left: View | null = null;
+  let banner: string | null = null;
+  try {
+    let queue: QueueView[] = await api.queueList();
+    const total = queue.length;
+    for (;;) {
+      const next = queue.find((q) => !tried.has(q.id));
+      if (next === undefined) break;
+      const view = ending.has(api) ? null : await api.queueTake(next.id, true);
+      if (view === null) break;
+      if (ending.has(api)) {
+        await api.queuePutBack();
+        break;
+      }
+      const job: Job = { kind: "queue", at: results.length + 1, total };
+      const outcome = await syncNow(api, dispatch, view, job);
+      const result = queueResult(view, outcome);
+      if (result.kept) {
+        queue = await api.queuePutBack();
+        tried.add(queue[0].id);
+      } else {
+        queue = await api.queueList();
+      }
+      results.push(result);
+      const cancelled = outcome?.type === "done" && outcome.report.end.type === "cancelled";
+      const last = queue.every((q) => tried.has(q.id));
+      if (outcome?.type === "cancelledBeforeStart") {
+        if (results.length === 1) left = START;
+        break;
+      }
+      if (outcome?.type === "done" && (cancelled || (last && results.length === 1))) {
+        // Its own summary says it all.
+        dispatch({ type: "loadQueue", queue });
+        dispatch({ type: "syncOutcome", outcome });
+        return;
+      }
+      dispatch({ type: "loadQueue", queue });
+    }
+  } catch (error) {
+    console.error("FastFileSync: could not run the queue", error);
+    banner = "The queue stopped because of a problem.";
+    left = START;
+  } finally {
+    syncing.delete(api);
+  }
+  const done = left === null && results.length > 0;
+  if (done) void notify(api, queueDoneText(results));
+  dispatch({ type: "jobLeft", view: done ? { name: "queueDone", results } : START, banner });
+  await loadQueue(api, dispatch);
+}
+
+/**
+ * Compares and syncs for a schedule, without a question. Shows `back` when
+ * there was nothing to sync, or it must not run.
+ */
+export async function runSchedule(
+  api: Api,
+  dispatch: Dispatch<Action>,
+  id: string,
+  back: View = START,
+) {
+  if (syncing.has(api)) return;
+  syncing.add(api);
+  try {
+    const schedule = (await api.scheduleList()).find((s) => s.id === id);
+    if (schedule === undefined) return;
+    const names = { left: schedule.left.device.name, right: schedule.right.device.name };
+    const about = `${names.left} to ${names.right}`;
+    const side = ({ device, path, place, shortPath }: RecentSideView) => ({
+      device,
+      place,
+      path: path ?? shortPath,
+    });
+    const run = ++lastRun;
+    wanted.set(api, run);
+    const sides = { left: side(schedule.left), right: side(schedule.right) };
+    dispatch({ type: "compareStarted", run, sides });
+    const start = await api.scheduleStart(id);
+    const report = (text: string) => notify(api, `Scheduled transfer, ${about}: ${text}`);
+    // "Cancel" went back to the start screen by itself.
+    const cancelled = wanted.get(api) !== run;
+    if (start.type === "ended" || cancelled) {
+      if (!cancelled) dispatch({ type: "jobLeft", view: back, banner: null });
+      // Nobody has to hear that there was nothing to do.
+      if (start.type === "ended" && start.end.type !== "nothingToDo" && !cancelled) {
+        await report(endText(start.end, names).text);
+      }
+      return;
+    }
+    const outcome = await syncNow(api, dispatch, start.view, { kind: "schedule" });
+    if (outcome?.type === "done") {
+      wasNotified(outcome.report);
+      dispatch({ type: "syncOutcome", outcome });
+      await report(doneLine(outcome.report, names, { keepOld: true }));
+    } else {
+      dispatch({ type: "jobLeft", view: back, banner: null });
+      if (outcome?.type !== "cancelledBeforeStart") {
+        await report(queueResult(start.view, outcome).text);
+      }
+    }
+  } catch (error) {
+    console.error("FastFileSync: could not run a schedule", error);
+    dispatch({ type: "jobLeft", view: back, banner: "The scheduled transfer couldn't start." });
+  } finally {
+    syncing.delete(api);
+    await loadSchedules(api, dispatch);
+  }
+}
+
+/**
+ * Whether a schedule may start now: not over a sync, a question or a compare
+ * someone may still be reading. `idleMs` is how long nobody touched the app.
+ */
+export function mayStartSchedule(s: AppState, idleMs: number, dialogOpen: boolean): boolean {
+  switch (s.view.name) {
+    case "syncing":
+    case "comparing":
+      return false;
+    case "compare":
+    case "files":
+      return idleMs >= UNTOUCHED_MS;
+    default:
+      return idleMs >= (dialogOpen || s.compareWhenReady ? UNTOUCHED_MS : HANDS_OFF_MS);
+  }
 }

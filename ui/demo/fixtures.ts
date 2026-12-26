@@ -5,9 +5,12 @@ import type { DeviceView } from "../bindings/DeviceView";
 import type { FolderRowView } from "../bindings/FolderRowView";
 import type { FolderStatus } from "../bindings/FolderStatus";
 import type { HistoryView } from "../bindings/HistoryView";
+import type { HealthView } from "../bindings/HealthView";
 import type { ProgressView } from "../bindings/ProgressView";
+import type { QueueView } from "../bindings/QueueView";
 import type { RecentView } from "../bindings/RecentView";
 import type { ReportView } from "../bindings/ReportView";
+import type { ScheduleView } from "../bindings/ScheduleView";
 import type { SettingsView } from "../bindings/SettingsView";
 import type { WindowLook } from "../bindings/WindowLook";
 
@@ -135,7 +138,9 @@ export const fixtureCompare: CompareView = {
     deletedOnRight: 0,
     skipped: [],
     guards: [],
+    estimate: { seconds: 171, tested: false },
   },
+  measure: false,
   rows: fixtureRows,
   settingsProblem: null,
   recentProblem: null,
@@ -194,6 +199,7 @@ export const fixtureSettings: SettingsView = {
   checkUpdates: true,
   keepScreenOn: false,
   findMoves: true,
+  measureSpeed: false,
 };
 
 /** The mockup's sync, under way. */
@@ -255,6 +261,7 @@ const past = (id: string, days: number, more: Partial<HistoryView>): HistoryView
   counts: fixtureReport.counts,
   bytesCopied: 18.3 * GB,
   checked: 0,
+  scheduled: false,
   hasLog: true,
   restoreSides: ["right"],
   ...more,
@@ -263,7 +270,7 @@ const nothing = { ...fixtureReport.counts, copied: 0, removed: 0 };
 
 /** Newest first; the last is from before 0.3.0. */
 export const fixtureHistory: HistoryView[] = [
-  past("h1", 0.01, { checked: 1185 }),
+  past("h1", 0.01, { checked: 1185, scheduled: true }),
   past("h2", 1, {
     left: { device: thisPc, shortPath: "Photos\\2026" },
     right: { device: samsung, shortPath: "Photos" },
@@ -285,4 +292,71 @@ export const fixtureHistory: HistoryView[] = [
     counts: { ...nothing, copied: 12, skipped: 1 },
     restoreSides: [],
   }),
+];
+
+/** An SSD that tells everything about itself. */
+export const fixtureHealth: HealthView = {
+  level: "healthy",
+  model: "Samsung SSD 980 PRO",
+  celsius: 41,
+  usedPercent: 3,
+  sparePercent: 100,
+  bytesWritten: 28.4 * TB,
+  hoursOn: 5210,
+  mediaErrors: 0,
+};
+
+export const fixtureQueue: QueueView[] = [
+  {
+    id: "q1",
+    ...fixtureCompare.sides,
+    mode: "mirror",
+    options: { keepOld: true, checkCopies: false },
+    copy: { files: 1185, bytes: 18.3 * GB },
+    removeFiles: 6,
+  },
+  {
+    id: "q2",
+    left: { path: "D:\\Photos\\2026", place: "thisPc/2026", device: thisPc },
+    right: { path: "E:\\Photos", place: "samsung/Photos", device: samsung },
+    mode: "update",
+    options: { keepOld: false, checkCopies: true },
+    copy: { files: 412, bytes: 6.4 * GB },
+    removeFiles: 0,
+  },
+];
+
+export const fixtureSchedules: ScheduleView[] = [
+  {
+    id: "s1",
+    left: fixtureRecent[0].left,
+    right: fixtureRecent[0].right,
+    mode: "mirror",
+    checkCopies: true,
+    leftOut: 0,
+    when: { days: [0, 1, 2, 3, 4, 5, 6], hour: 18, minute: 0 },
+    on: true,
+    nextMs: Date.now() + 0.2 * DAY_MS,
+    last: {
+      atMs: Date.now() - 0.8 * DAY_MS,
+      end: { type: "done", copied: 48, moved: 0, removed: 2, problems: 0, conflicts: 0, unread: 0 },
+      seen: true,
+    },
+  },
+  {
+    id: "s2",
+    left: fixtureRecent[1].left,
+    right: fixtureRecent[1].right,
+    mode: "twoWay",
+    checkCopies: false,
+    leftOut: 2,
+    when: { days: [4], hour: 21, minute: 30 },
+    on: true,
+    nextMs: Date.now() + 3 * DAY_MS,
+    last: {
+      atMs: Date.now() - 4 * DAY_MS,
+      end: { type: "notRun", why: { type: "folderGone", side: "left" } },
+      seen: false,
+    },
+  },
 ];

@@ -6,11 +6,14 @@ import type { UpdateProgress } from "../bindings/UpdateProgress";
 import {
   fixtureCompare,
   fixtureDevices,
+  fixtureHealth,
   fixtureHistory,
   fixtureLeftStatus,
   fixtureLook,
+  fixtureQueue,
   fixtureRecent,
   fixtureRows,
+  fixtureSchedules,
   fixtureSettings,
 } from "../demo/fixtures";
 
@@ -19,6 +22,7 @@ type Emitters = {
   syncProgress(p: ProgressView): void;
   updateProgress(p: UpdateProgress): void;
   drivesChanged(): void;
+  scheduleDue(): void;
   focus(): void;
   dragDrop(e: DropEvent): void;
   /** Runs the close handlers; true when the window may close. */
@@ -69,9 +73,11 @@ export function makeFakeApi(overrides: Partial<Api> = {}): Api & { emit: Emitter
   const updateProgress = channel<UpdateProgress>();
   const drivesChanged = channel<void>();
   const focus = channel<void>();
+  const scheduleDue = channel<void>();
   const dragDrop = channel<DropEvent>();
   const closeHandlers = new Set<() => boolean>();
   const done = () => Promise.resolve();
+  const saved = { type: "saved" as const, list: fixtureSchedules };
 
   const api: Api = {
     appVersion: vi.fn(async () => "0.5.0"),
@@ -97,6 +103,30 @@ export function makeFakeApi(overrides: Partial<Api> = {}): Api & { emit: Emitter
     openLog: vi.fn(done),
     openRestoreFolder: vi.fn(done),
     ejectDrive: vi.fn(async () => ({ type: "removed" as const })),
+    driveHealth: vi.fn(async () => fixtureHealth),
+    testSpeed: vi.fn(async () => ({
+      type: "done" as const,
+      write: 480e6,
+      read: 520e6,
+      smallFiles: 1240,
+    })),
+    stopSpeedTest: vi.fn(done),
+    measureSpeed: vi.fn(async () => null),
+    queueList: vi.fn(async () => []),
+    queueAdd: vi.fn(async () => ({ type: "added" as const, queue: fixtureQueue })),
+    queueRemove: vi.fn(async (id: string) => fixtureQueue.filter((q) => q.id !== id)),
+    queueTake: vi.fn(async () => fixtureCompare),
+    queuePutBack: vi.fn(async () => fixtureQueue),
+    scheduleList: vi.fn(async () => []),
+    scheduleAdd: vi.fn(async () => saved),
+    scheduleSetWhen: vi.fn(async () => saved),
+    scheduleSetOn: vi.fn(async () => saved),
+    scheduleRemove: vi.fn(async () => saved),
+    schedulesSeen: vi.fn(done),
+    scheduleStart: vi.fn(async () => ({ type: "ready" as const, view: fixtureCompare })),
+    takeDue: vi.fn(async () => []),
+    closeIfUnseen: vi.fn(async () => false),
+    onScheduleDue: vi.fn((cb) => scheduleDue.on(() => cb())),
     historyList: vi.fn(async () => fixtureHistory),
     historyFolders: vi.fn(async () => ({ left: "E:\\Left", right: "F:\\Right" })),
     historyLog: vi.fn(async () => ({ offset: 0, rows: [], total: 0, problems: 0, notDone: 0 })),
@@ -121,6 +151,10 @@ export function makeFakeApi(overrides: Partial<Api> = {}): Api & { emit: Emitter
     settingsSetKeepScreenOn: vi.fn(async (keepScreenOn) => ({
       type: "saved" as const,
       settings: { ...fixtureSettings, keepScreenOn },
+    })),
+    settingsSetMeasureSpeed: vi.fn(async (measureSpeed) => ({
+      type: "saved" as const,
+      settings: { ...fixtureSettings, measureSpeed },
     })),
     settingsSetFindMoves: vi.fn(async (findMoves) => ({
       type: "saved" as const,
@@ -152,6 +186,7 @@ export function makeFakeApi(overrides: Partial<Api> = {}): Api & { emit: Emitter
     syncProgress: syncProgress.send,
     updateProgress: updateProgress.send,
     drivesChanged: () => drivesChanged.send(undefined),
+    scheduleDue: () => scheduleDue.send(undefined),
     focus: () => focus.send(undefined),
     dragDrop: dragDrop.send,
     closeRequested: () => {

@@ -56,6 +56,7 @@ export default function SettingsDialog(p: { onClose(): void }) {
   const theme = useSaved(api.settingsSetTheme, (view) => view.theme);
   const findMoves = useSaved(api.settingsSetFindMoves, (view) => view.findMoves);
   const keepScreenOn = useSaved(api.settingsSetKeepScreenOn, (view) => view.keepScreenOn);
+  const measureSpeed = useSaved(api.settingsSetMeasureSpeed, (view) => view.measureSpeed);
   const checkUpdates = useSaved(api.settingsSetCheckUpdates, (view) => view.checkUpdates);
   const updates = useUpdates();
   const [version, setVersion] = useState<string | null>(null);
@@ -79,7 +80,9 @@ export default function SettingsDialog(p: { onClose(): void }) {
       (view) => {
         if (!live) return;
         setSettings(view);
-        for (const choice of [theme, findMoves, keepScreenOn, checkUpdates]) choice.loaded(view);
+        for (const choice of [theme, findMoves, measureSpeed, keepScreenOn, checkUpdates]) {
+          choice.loaded(view);
+        }
       },
       (e) => {
         console.error("FastFileSync: could not read the settings", e);
@@ -169,6 +172,11 @@ export default function SettingsDialog(p: { onClose(): void }) {
             findMoves,
             "Recognise moved and renamed files",
             "Moves them on the other side too, instead of copying them again.",
+          )}
+          {onOff(
+            measureSpeed,
+            "Test the speed when comparing",
+            "Says how long a transfer will take, also between drives you haven't used yet. Writes test files to the destination before you press Sync, and deletes them.",
           )}
           {onOff(
             keepScreenOn,

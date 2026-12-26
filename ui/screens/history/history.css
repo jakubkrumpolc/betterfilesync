@@ -32,6 +32,10 @@
   line-height: 16px;
   color: var(--danger);
 }
+.history-by {
+  display: block;
+  color: var(--text-3);
+}
 .route .end h2 {
   font-size: 20px;
   line-height: 28px;

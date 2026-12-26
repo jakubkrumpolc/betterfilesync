@@ -1,12 +1,15 @@
-import { type Dispatch, useEffect, useRef } from "react";
+import { type Dispatch, useEffect, useRef, useState } from "react";
 import { useApi } from "../../api";
 import type { Side } from "../../bindings/Side";
 import { Banner, Button, Segmented } from "../../components/controls";
-import { Icon } from "../../components/Icon";
+import { Icon, type IconName } from "../../components/Icon";
 import { checkSentence, modeLabel, modeSentence, oldVersionsSentence } from "../../lib/text";
-import { runCompare } from "../../runs";
-import type { Action, AppState, PanelState } from "../../state";
+import { openQueued, runCompare, runQueue } from "../../runs";
+import type { Action, AppState, PanelState, View } from "../../state";
 import UpdateNotice from "../../updates/UpdateNotice";
+import QueueList from "../queue/QueueList";
+import ScheduleNotice from "../schedules/ScheduleNotice";
+import WhenDialog from "../schedules/WhenDialog";
 import FolderChooser from "./FolderChooser";
 import FolderPanel from "./FolderPanel";
 import RecentList from "./RecentList";
@@ -28,11 +31,18 @@ const CHECKS: { value: "quick" | "full"; label: string }[] = [
   { value: "full", label: "Check every file" },
 ];
 
+const PLACES: { name: "drives" | "schedules" | "history"; label: string; icon: IconName }[] = [
+  { name: "drives", label: "Drives", icon: "drive" },
+  { name: "schedules", label: "Schedules", icon: "calendar" },
+  { name: "history", label: "History", icon: "history" },
+];
+
 export default function StartScreen(p: { state: AppState; dispatch: Dispatch<Action> }) {
   const { state, dispatch } = p;
   const { options } = state;
   const api = useApi();
   const picking = useRef(false);
+  const [scheduling, setScheduling] = useState(false);
   const { refreshRecent } = useFolderChecks(state, dispatch);
   const { dropSide, fileNote, pendingPath } = useFolderDrop(state, dispatch);
 
@@ -80,6 +90,14 @@ export default function StartScreen(p: { state: AppState; dispatch: Dispatch<Act
     if (go) compareNow.current();
   }, [go]);
 
+  const removeQueued = (id: string) => {
+    api.queueRemove(id).then(
+      (queue) => dispatch({ type: "loadQueue", queue }),
+      (error) => console.error("FastFileSync: could not remove from the queue", error),
+    );
+  };
+  const goTo = (view: View) => dispatch({ type: "goTo", view });
+
   const setCheckCopies = (checkCopies: boolean) => {
     dispatch({ type: "setOptions", options: { checkCopies } });
     api.settingsSetCheckCopies(checkCopies).catch((error) => {
@@ -104,15 +122,18 @@ export default function StartScreen(p: { state: AppState; dispatch: Dispatch<Act
       <header className="start-head">
         <h1>New transfer</h1>
         <div className="start-tools">
-          <button
-            type="button"
-            className="start-tool"
-            aria-label="History"
-            title="History"
-            onClick={() => dispatch({ type: "goTo", view: { name: "history" } })}
-          >
-            <Icon name="history" />
-          </button>
+          {PLACES.map(({ name, label, icon }) => (
+            <button
+              key={name}
+              type="button"
+              className="start-tool"
+              aria-label={label}
+              title={label}
+              onClick={() => goTo({ name })}
+            >
+              <Icon name={icon} />
+            </button>
+          ))}
           <button
             type="button"
             className="start-tool"
@@ -126,6 +147,7 @@ export default function StartScreen(p: { state: AppState; dispatch: Dispatch<Act
       </header>
 
       <UpdateNotice />
+      <ScheduleNotice schedules={state.schedules} onShow={() => goTo({ name: "schedules" })} />
       {state.banner !== null && (
         <Banner text={state.banner} onClose={() => dispatch({ type: "setBanner", text: null })} />
       )}
@@ -151,6 +173,9 @@ export default function StartScreen(p: { state: AppState; dispatch: Dispatch<Act
           onChange={(mode) => dispatch({ type: "setMode", mode })}
         />
         <p>{modeSentence(state.mode)}</p>
+        <Button variant="secondary" disabled={!ready} onClick={() => setScheduling(true)}>
+          Schedule
+        </Button>
         <Button variant="primary" disabled={!ready} onClick={compare}>
           Compare
         </Button>
@@ -181,6 +206,13 @@ export default function StartScreen(p: { state: AppState; dispatch: Dispatch<Act
         </div>
       </div>
 
+      <QueueList
+        queue={state.queue}
+        onStart={() => void runQueue(api, dispatch)}
+        onOpen={(id) => void openQueued(api, dispatch, id)}
+        onRemove={removeQueued}
+      />
+
       <RecentList
         recent={state.recent}
         onOpen={(entry) => dispatch({ type: "openRecent", entry, compare: false })}
@@ -188,6 +220,20 @@ export default function StartScreen(p: { state: AppState; dispatch: Dispatch<Act
         onRemove={removeRecent}
       />
 
+      {scheduling && left.status.type === "ready" && right.status.type === "ready" && (
+        <WhenDialog
+          title="Schedule this transfer"
+          about={`${modeLabel(state.mode)}, from ${left.status.device.name} to ${right.status.device.name}. ${modeSentence(state.mode)}`}
+          save={(when) =>
+            api.scheduleAdd(left.path!, right.path!, state.mode, options.checkCopies, when)
+          }
+          onSaved={(schedules) => {
+            dispatch({ type: "loadSchedules", schedules });
+            goTo({ name: "schedules" });
+          }}
+          onClose={() => setScheduling(false)}
+        />
+      )}
       {state.chooser !== null && (
         <FolderChooser
           key={state.chooser}

@@ -4,20 +4,28 @@ import type { CompareView } from "./bindings/CompareView";
 import type { DeviceView } from "./bindings/DeviceView";
 import type { FolderRowView } from "./bindings/FolderRowView";
 import type { FolderStatus } from "./bindings/FolderStatus";
+import type { GuardView } from "./bindings/GuardView";
 import type { Mode } from "./bindings/Mode";
 import type { ProgressView } from "./bindings/ProgressView";
+import type { QueueView } from "./bindings/QueueView";
 import type { RecentView } from "./bindings/RecentView";
 import type { ReportView } from "./bindings/ReportView";
+import type { ReviewView } from "./bindings/ReviewView";
+import type { ScheduleView } from "./bindings/ScheduleView";
 import type { SelectionResult } from "./bindings/SelectionResult";
 import type { Side } from "./bindings/Side";
 import type { Sides } from "./bindings/Sides";
 import type { SideView } from "./bindings/SideView";
 import type { SyncOutcome } from "./bindings/SyncOutcome";
 import type { TransferOptions } from "./bindings/TransferOptions";
+import type { QueueResult } from "./lib/jobs";
 
 export type View =
   | { name: "start" }
   | { name: "history" }
+  | { name: "drives" }
+  | { name: "schedules" }
+  | { name: "queueDone"; results: QueueResult[] }
   | { name: "comparing" }
   | { name: "compare" }
   | { name: "files"; categories: Category[]; title: string }
@@ -34,6 +42,9 @@ export type PanelState = {
   /** Which side of the Recent entry this panel came from; a swap takes it along. */
   recentSide: Side | null;
 };
+
+/** What the user didn't press Sync for just now. */
+export type Job = { kind: "queue"; at: number; total: number } | { kind: "schedule" };
 
 export interface AppState {
   view: View;
@@ -53,6 +64,10 @@ export interface AppState {
   outOfDate: boolean;
   /** The removal dialog is open, for the guards in `compare.review`. */
   confirming: boolean;
+  /** What is asked there: to sync, or to put it in the queue. */
+  confirmingFor: "sync" | "queue";
+  /** A speed test for the estimate is running. */
+  measuring: boolean;
   rowsByParent: Record<string, FolderRowView[]>;
   /** Display paths of the open folders; "" is the top. */
   expanded: string[];
@@ -65,6 +80,8 @@ export interface AppState {
    * Whatever is under one is copied with it.
    */
   optedInFolders: string[];
+  /** What the running sync, or the one just done, is part of. */
+  job: Job | null;
   /** The running sync's latest progress. */
   progress: ProgressView | null;
   /** A cancel is on its way; the sync hasn't ended yet. */
@@ -79,6 +96,8 @@ export interface AppState {
   chooser: Side | null;
   scan: Partial<Record<Side, number>>;
   recent: RecentView[];
+  queue: QueueView[];
+  schedules: ScheduleView[];
   /** How often each side was given a folder or swapped; a pending drop watches it. */
   picks: Sides<number>;
 }
@@ -117,9 +136,21 @@ export type Action =
   | { type: "selectionSettled"; run: number; failed: boolean }
   | { type: "expandFolder"; path: string }
   | { type: "collapseFolder"; path: string }
-  | { type: "askConfirmation" }
+  | { type: "measuring"; run: number }
+  | { type: "measured"; run: number; review: ReviewView | null }
+  | { type: "loadQueue"; queue: QueueView[] }
+  | { type: "loadSchedules"; schedules: ScheduleView[] }
+  /** The compare on screen is in the queue now. */
+  | { type: "queued"; queue: QueueView[] }
+  /** Not in the queue, for these `guards`, or for a reason of its own. */
+  | { type: "notQueued"; guards: GuardView[] | null; ask: boolean; banner: string | null }
+  /** A compare that was made before, from the queue or for a schedule. */
+  | { type: "opened"; run: number; view: CompareView }
+  /** The runner has left a compare or a sync behind. */
+  | { type: "jobLeft"; view: View; banner: string | null }
+  | { type: "askConfirmation"; for: "sync" | "queue" }
   | { type: "closeConfirmation" }
-  | { type: "syncStarted" }
+  | { type: "syncStarted"; job?: Job }
   | { type: "syncProgress"; progress: ProgressView }
   | { type: "stopSync" }
   | { type: "stopFailed" }
@@ -150,11 +181,14 @@ export const initialState: AppState = {
   comparing: null,
   outOfDate: false,
   confirming: false,
+  confirmingFor: "sync",
+  measuring: false,
   rowsByParent: {},
   expanded: [""],
   changing: 0,
   alwaysLeftOut: [],
   optedInFolders: [],
+  job: null,
   progress: null,
   stopping: false,
   closeAsk: false,
@@ -165,6 +199,8 @@ export const initialState: AppState = {
   chooser: null,
   scan: {},
   recent: [],
+  queue: [],
+  schedules: [],
   picks: { left: 0, right: 0 },
 };
 
@@ -176,6 +212,8 @@ const WAITS_THROUGH: Action["type"][] = [
   "folderChecked",
   "settingsLoaded",
   "setBanner",
+  "loadQueue",
+  "loadSchedules",
 ];
 
 export function reducer(s: AppState, a: Action): AppState {
@@ -247,6 +285,7 @@ function step(s: AppState, a: Action): AppState {
         comparing: { run: a.run, sides: a.sides },
         outOfDate: false,
         confirming: false,
+        measuring: false,
         banner: null,
         compare: null,
         scan: {},
@@ -292,15 +331,84 @@ function step(s: AppState, a: Action): AppState {
       return { ...s, expanded: [...s.expanded, a.path] };
     case "collapseFolder":
       return collapse(s, a.path);
+    case "measuring":
+      return a.run === compareRun(s) ? { ...s, measuring: true } : s;
+    case "measured": {
+      if (a.run !== compareRun(s) || !s.measuring) return s;
+      const next = { ...s, measuring: false };
+      if (a.review === null || s.compare === null) return next;
+      // It was for another selection; the answer to that change has its own.
+      const { writeBytes, estimate } = a.review;
+      const now = s.compare.review;
+      const same =
+        writeBytes.left === now.writeBytes.left && writeBytes.right === now.writeBytes.right;
+      return same ? { ...next, compare: { ...s.compare, review: { ...now, estimate } } } : next;
+    }
+    case "loadQueue":
+      return { ...s, queue: a.queue };
+    case "loadSchedules":
+      return { ...s, schedules: a.schedules };
+    case "queued":
+      return {
+        ...s,
+        view: { name: "start" },
+        compare: null,
+        confirming: false,
+        measuring: false,
+        banner: null,
+        queue: a.queue,
+        // Free for the next pair. These folders are taken until it has run.
+        panels: { left: emptyPanel, right: emptyPanel },
+        options: { ...s.options, keepOld: true },
+      };
+    case "notQueued": {
+      if (s.compare === null) return s;
+      const review = { ...s.compare.review, guards: a.guards ?? s.compare.review.guards };
+      return {
+        ...s,
+        compare: { ...s.compare, review },
+        confirming: a.ask,
+        confirmingFor: "queue",
+        banner: a.banner,
+      };
+    }
+    case "opened":
+      return {
+        ...s,
+        view: { name: "compare" },
+        comparing: { run: a.run, sides: a.view.sides },
+        compare: a.view,
+        rowsByParent: { "": a.view.rows },
+        expanded: [""],
+        alwaysLeftOut: [],
+        optedInFolders: [],
+        outOfDate: false,
+        confirming: false,
+        measuring: false,
+        report: null,
+        banner: null,
+      };
+    case "jobLeft":
+      return {
+        ...endSync(s),
+        view: a.view,
+        compare: null,
+        progress: null,
+        job: null,
+        banner: a.banner,
+        panels: { left: toCheck(s.panels.left), right: toCheck(s.panels.right) },
+      };
     case "askConfirmation":
-      return { ...s, confirming: true };
+      return { ...s, confirming: true, confirmingFor: a.for };
     case "closeConfirmation":
       return { ...s, confirming: false };
     case "syncStarted":
       return {
         ...s,
         view: { name: "syncing" },
+        job: a.job ?? null,
         confirming: false,
+        measuring: false,
         banner: null,
         progress: null,
         stopping: false,
@@ -543,6 +651,7 @@ function applySyncOutcome(s: AppState, outcome: SyncOutcome): AppState {
         ...backToCompare(s, null),
         compare: { ...compare, review },
         confirming: outcome.type === "needsConfirmation",
+        confirmingFor: "sync",
       };
     }
     case "folderGone":

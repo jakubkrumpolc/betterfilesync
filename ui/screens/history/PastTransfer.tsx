@@ -115,7 +115,7 @@ export default function PastTransfer(p: {
             {end("right")}
             <span className="modechip">{modeLabel(past.mode)}</span>
           </header>
-          <p className="history-when">{fmtTime(past.startedMs)}</p>
+          <p className="history-when">{past.scheduled && "Scheduled, "}{fmtTime(past.startedMs)}</p>
           <h1>{doneLine(past, names, { past: true })}</h1>
           {stats.length > 0 && <Stats stats={stats} />}
         </div>

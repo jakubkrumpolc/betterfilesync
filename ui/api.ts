@@ -6,10 +6,12 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { isPermissionGranted, sendNotification } from "@tauri-apps/plugin-notification";
 import { createContext, useContext } from "react";
 import type { CompareOutcome } from "./bindings/CompareOutcome";
+import type { CompareView } from "./bindings/CompareView";
 import type { EjectOutcome } from "./bindings/EjectOutcome";
 import type { DeviceTile } from "./bindings/DeviceTile";
 import type { FolderRowView } from "./bindings/FolderRowView";
 import type { FolderStatus } from "./bindings/FolderStatus";
+import type { HealthView } from "./bindings/HealthView";
 import type { HistoryView } from "./bindings/HistoryView";
 import type { ItemPage } from "./bindings/ItemPage";
 import type { ItemQueryView } from "./bindings/ItemQueryView";
@@ -18,15 +20,22 @@ import type { LiveFolderPage } from "./bindings/LiveFolderPage";
 import type { LogPage } from "./bindings/LogPage";
 import type { LogQuery } from "./bindings/LogQuery";
 import type { ProgressView } from "./bindings/ProgressView";
+import type { QueueOutcome } from "./bindings/QueueOutcome";
+import type { QueueView } from "./bindings/QueueView";
 import type { RecentResult } from "./bindings/RecentResult";
 import type { RecentView } from "./bindings/RecentView";
 import type { Resolution } from "./bindings/Resolution";
+import type { ReviewView } from "./bindings/ReviewView";
 import type { ScanProgressView } from "./bindings/ScanProgressView";
+import type { ScheduleResult } from "./bindings/ScheduleResult";
+import type { ScheduleStart } from "./bindings/ScheduleStart";
+import type { ScheduleView } from "./bindings/ScheduleView";
 import type { SelectionResult } from "./bindings/SelectionResult";
 import type { SettingsResult } from "./bindings/SettingsResult";
 import type { SettingsView } from "./bindings/SettingsView";
 import type { Side } from "./bindings/Side";
 import type { Sides } from "./bindings/Sides";
+import type { SpeedTestOutcome } from "./bindings/SpeedTestOutcome";
 import type { SpeedView } from "./bindings/SpeedView";
 import type { SyncOutcome } from "./bindings/SyncOutcome";
 import type { ThemeChoice } from "./bindings/ThemeChoice";
@@ -34,6 +43,7 @@ import type { TransferOptions } from "./bindings/TransferOptions";
 import type { UpdateCheck } from "./bindings/UpdateCheck";
 import type { UpdateFailure } from "./bindings/UpdateFailure";
 import type { UpdateProgress } from "./bindings/UpdateProgress";
+import type { When } from "./bindings/When";
 import type { WindowLook } from "./bindings/WindowLook";
 
 export type DropEvent =
@@ -89,6 +99,42 @@ export interface Api {
   openRestoreFolder(side: Side): Promise<void>;
   /** Makes an external drive of the last compare safe to unplug. */
   ejectDrive(side: Side): Promise<EjectOutcome>;
+  /** What the drive at `root` (`DeviceTile.root`) says about itself; null for nothing. */
+  driveHealth(root: string): Promise<HealthView | null>;
+  /** Writes test files to the drive, and deletes them. Takes some seconds. */
+  testSpeed(root: string): Promise<SpeedTestOutcome>;
+  /** Stops that, and `measureSpeed`. */
+  stopSpeedTest(): Promise<void>;
+  /** For a compare that says `measure`: its review with an estimate, or null. */
+  measureSpeed(): Promise<ReviewView | null>;
+  queueList(): Promise<QueueView[]>;
+  /** Moves the last compare to the end of the queue. */
+  queueAdd(confirmed: boolean): Promise<QueueOutcome>;
+  queueRemove(id: string): Promise<QueueView[]>;
+  /** Makes it the last compare again, to `run` it or to look at it. */
+  queueTake(id: string, run: boolean): Promise<CompareView>;
+  /** Back to the front of the queue, for one that didn't start. */
+  queuePutBack(): Promise<QueueView[]>;
+  scheduleList(): Promise<ScheduleView[]>;
+  scheduleAdd(
+    left: string,
+    right: string,
+    mode: Mode,
+    checkCopies: boolean,
+    when: When,
+  ): Promise<ScheduleResult>;
+  scheduleSetWhen(id: string, when: When): Promise<ScheduleResult>;
+  scheduleSetOn(id: string, on: boolean): Promise<ScheduleResult>;
+  scheduleRemove(id: string): Promise<ScheduleResult>;
+  /** The user has read how each ended. */
+  schedulesSeen(): Promise<void>;
+  /** Compares for a schedule. When it is ready, `startSync` runs it. */
+  scheduleStart(id: string): Promise<ScheduleStart>;
+  /** The schedules the system has started the app for, each once. */
+  takeDue(): Promise<string[]>;
+  onScheduleDue(cb: () => void): Promise<() => void>;
+  /** Closes an app that a schedule started and nobody has looked at. */
+  closeIfUnseen(): Promise<boolean>;
   /** Past transfers, newest first. */
   historyList(): Promise<HistoryView[]>;
   /** Where its folders are now; null for one whose drive isn't connected. */
@@ -110,6 +156,7 @@ export interface Api {
   settingsSetKeepScreenOn(on: boolean): Promise<SettingsResult>;
   settingsSetFindMoves(on: boolean): Promise<SettingsResult>;
   settingsSetCheckUpdates(on: boolean): Promise<SettingsResult>;
+  settingsSetMeasureSpeed(on: boolean): Promise<SettingsResult>;
   /** Unless the user `asked`, only when Settings allows it and the last one is a day ago. */
   updateCheck(asked: boolean): Promise<UpdateCheck>;
   /** The app closes and opens again before this answers, unless it fails. */
@@ -126,6 +173,7 @@ export interface Api {
   pickFolder(defaultPath: string | null): Promise<string | null>;
   /** Title "FastFileSync". Silently skipped without permission. */
   notify(body: string): Promise<void>;
+  /** Only on the taskbar, when a schedule started the app. */
   showWindow(): Promise<void>;
   /** Destroys the window, so the close handler does not run again. */
   closeWindow(): Promise<void>;
@@ -171,6 +219,26 @@ export const realApi: Api = {
   openLog: () => invoke("open_log"),
   openRestoreFolder: (side) => invoke("open_restore_folder", { side }),
   ejectDrive: (side) => invoke("eject_drive", { side }),
+  driveHealth: (root) => invoke("drive_health", { root }),
+  testSpeed: (root) => invoke("test_speed", { root }),
+  stopSpeedTest: () => invoke("stop_speed_test"),
+  measureSpeed: () => invoke("measure_speed"),
+  queueList: () => invoke("queue_list"),
+  queueAdd: (confirmed) => invoke("queue_add", { confirmed }),
+  queueRemove: (id) => invoke("queue_remove", { id }),
+  queueTake: (id, run) => invoke("queue_take", { id, run }),
+  queuePutBack: () => invoke("queue_put_back"),
+  scheduleList: () => invoke("schedule_list"),
+  scheduleAdd: (left, right, mode, checkCopies, when) =>
+    invoke("schedule_add", { left, right, mode, checkCopies, when }),
+  scheduleSetWhen: (id, when) => invoke("schedule_set_when", { id, when }),
+  scheduleSetOn: (id, on) => invoke("schedule_set_on", { id, on }),
+  scheduleRemove: (id) => invoke("schedule_remove", { id }),
+  schedulesSeen: () => invoke("schedules_seen"),
+  scheduleStart: (id) => invoke("schedule_start", { id }),
+  takeDue: () => invoke("take_due"),
+  onScheduleDue: (cb) => listen("schedule-due", () => cb()),
+  closeIfUnseen: () => invoke("close_if_unseen"),
   historyList: () => invoke("history_list"),
   historyFolders: (id) => invoke("history_folders", { id }),
   historyLog: (id, query) => invoke("history_log", { id, query }),
@@ -186,6 +254,7 @@ export const realApi: Api = {
   settingsSetKeepScreenOn: (on) => invoke("settings_set_keep_screen_on", { on }),
   settingsSetFindMoves: (on) => invoke("settings_set_find_moves", { on }),
   settingsSetCheckUpdates: (on) => invoke("settings_set_check_updates", { on }),
+  settingsSetMeasureSpeed: (on) => invoke("settings_set_measure_speed", { on }),
   updateCheck: (asked) => invoke("update_check", { asked }),
   updateInstall: () => invoke("update_install"),
   onUpdateProgress: (cb) => listen<UpdateProgress>("update-progress", (e) => cb(e.payload)),
@@ -216,7 +285,7 @@ export const realApi: Api = {
   notify: async (body) => {
     if (await isPermissionGranted()) sendNotification({ title: "FastFileSync", body });
   },
-  showWindow: () => getCurrentWindow().show(),
+  showWindow: () => invoke("show_window"),
   closeWindow: () => getCurrentWindow().destroy(),
 };
 
